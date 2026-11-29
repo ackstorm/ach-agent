@@ -90,8 +90,9 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 	sum := sha256.New()
-	// The bundle is fetched at sandbox start: a change to what it renders from replaces the sandbox.
-	_ = json.NewEncoder(sum).Encode([]any{env, h.Spec.Sandbox.OpenShell, h.Spec.Ach, h.Spec.Config})
+	// The bundle is fetched at sandbox start: a change to what it renders from, or to the start
+	// command, replaces the sandbox.
+	_ = json.NewEncoder(sum).Encode([]any{env, h.Spec.Sandbox.OpenShell, h.Spec.Ach, h.Spec.Config, openshell.HermesCommand})
 	ready, phase, err := r.Sandboxes.EnsureHermes(ctx, r.APIReader, r.Client, openshell.HermesSandbox{
 		Owner: client.ObjectKeyFromObject(&h), UID: h.UID, OpenShell: h.Spec.Sandbox.OpenShell,
 		Volume: h.Spec.Persistence.Volume, Env: env,
@@ -190,6 +191,12 @@ func buildHermesProxy(h *achv1alpha1.HermesAgent, userConfig string) *appsv1.Sta
 		{Name: "HERMES_MODEL", Value: h.Spec.Ach.Model.Name},
 		{Name: "HERMES_CONFIG", Value: userConfig},
 		secretEnv(hermesProxyBearer, workspaceKeySecretName(string(h.UID)), workspaceKeyDataKey),
+	}
+	if m := h.Spec.Ach.TTS; m != nil {
+		env = append(env, corev1.EnvVar{Name: "HERMES_TTS_MODEL", Value: m.Name})
+	}
+	if m := h.Spec.Ach.STT; m != nil {
+		env = append(env, corev1.EnvVar{Name: "HERMES_STT_MODEL", Value: m.Name})
 	}
 	volumes := []corev1.Volume{{Name: tmpVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	mounts := []corev1.VolumeMount{{Name: tmpVolumeName, MountPath: tmpMountDir}}

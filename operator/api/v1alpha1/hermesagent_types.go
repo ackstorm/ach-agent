@@ -9,7 +9,7 @@ import (
 
 // HermesAchSpec is the HermesAgent's ACH Environment and credential, with the Agent's field names
 // and rules (AchServerSpec). The credential proxy hydrates the Environment into Hermes' config:
-// the model, the MCP servers, the skills (plugins as skills) and the instructions.
+// the models (chat, TTS, STT), the MCP servers, the skills (plugins as skills) and the instructions.
 // +kubebuilder:validation:XValidation:rule="!has(self.keyFrom.tokenExchange) || self.baseUrl.startsWith('https://')",message="ach.baseUrl must be https:// with keyFrom.tokenExchange"
 type HermesAchSpec struct {
 	// BaseURL is ACH's public URL. With tokenExchange it is also the projected token's audience.
@@ -24,6 +24,12 @@ type HermesAchSpec struct {
 	KeyFrom AchKeyFrom `json:"keyFrom"`
 	// +kubebuilder:validation:Required
 	Model HermesModelSpec `json:"model"`
+	// TTS is the Environment model Hermes speaks with (OpenAI /v1/audio/speech).
+	// +optional
+	TTS *HermesModelSpec `json:"tts,omitempty"`
+	// STT is the Environment model Hermes transcribes voice with (OpenAI /v1/audio/transcriptions).
+	// +optional
+	STT *HermesModelSpec `json:"stt,omitempty"`
 }
 
 // HermesModelSpec is the Environment model Hermes uses, over the OpenAI wire.

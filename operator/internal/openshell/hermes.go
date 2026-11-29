@@ -22,12 +22,12 @@ const (
 	hermesBinaries = "/opt/hermes/**"
 	hermesUnit     = "hermes"
 	specHashLabel  = "runtime.ach-agent.ackstorm.ai/spec-hash"
-	// hermesCommand bypasses the image's /init, which exits for any uid but root and 10000. It
+	// HermesCommand bypasses the image's /init, which exits for any uid but root and 10000. It
 	// downloads the hydrated bundle (config.yaml, ach-skills/, .ach/) from the credential proxy with
 	// Hermes' own interpreter (the one binary the reserved rule admits), runs .ach/start.py, which
 	// merges the Environment's instructions into SOUL.md, then starts the gateway. A failed step
 	// exits and the gateway restarts the sandbox. A proxy older than start.py serves no .ach/.
-	hermesCommand = `rm -rf "$HERMES_HOME/ach-skills" "$HERMES_HOME/.ach" && mkdir -p "$HERMES_HOME" "$HOME" && ` +
+	HermesCommand = `rm -rf "$HERMES_HOME/ach-skills" "$HERMES_HOME/.ach" && mkdir -p "$HERMES_HOME" "$HOME" && ` +
 		`/opt/hermes/.venv/bin/python -c "import os,io,tarfile,urllib.request as u; ` +
 		`r=u.Request(os.environ['ACH_PROXY_URL']+'/hermes/bundle', headers={'Authorization':'Bearer '+os.environ['ACH_PROXY_TOKEN']}); ` +
 		`tarfile.open(fileobj=io.BytesIO(u.urlopen(r,timeout=120).read())).extractall(os.environ['HERMES_HOME'], filter='data')" && ` +
@@ -87,7 +87,7 @@ func (o *OpenShell) EnsureHermes(ctx context.Context, reader client.Reader, writ
 	}
 	spec := &ostypes.SandboxSpec{
 		Environment:   h.Env,
-		Command:       []string{"sh", "-c", hermesCommand},
+		Command:       []string{"sh", "-c", HermesCommand},
 		Template:      &ostypes.SandboxTemplate{Image: h.OpenShell.Image, Resources: resources, DriverConfig: driverConfig(claim)},
 		RestartPolicy: ostypes.SandboxRestartAlways,
 		Policy:        policy,

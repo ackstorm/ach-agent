@@ -75,8 +75,10 @@ async def test_bundle_hydrates_config_skills_and_instructions_from_the_environme
     app = create_proxy_app("https://ach.example", keys, "b", ProcessIdentity(agent="hermes", environment="agent-hermes"),
                            httpx.AsyncClient(transport=httpx.MockTransport(ach)), model="ackstorm.smart",
                            user_config={"model": {"default": "ignored", "max_tokens": 8192},
-                                        "mcp_servers": {"mine": {"url": "https://mine.example/mcp"}}},
-                           ach_client=httpx.AsyncClient(transport=httpx.MockTransport(ach), auth=keys.auth))
+                                        "mcp_servers": {"mine": {"url": "https://mine.example/mcp"}},
+                                        "tts": {"provider": "edge", "openai": {"voice": "Kore", "api_key": "mine"}}},
+                           ach_client=httpx.AsyncClient(transport=httpx.MockTransport(ach), auth=keys.auth),
+                           audio={"tts": "ackstorm.tts", "stt": "ackstorm.stt"})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
         denied = await client.get("/hermes/bundle")
         response = await client.get("/hermes/bundle", headers={"Authorization": "Bearer b"})
@@ -91,6 +93,9 @@ async def test_bundle_hydrates_config_skills_and_instructions_from_the_environme
         "mcp-serper": {"url": "${ACH_PROXY_URL}/mcp/mcp-serper", "headers": {"Authorization": "Bearer ${ACH_PROXY_TOKEN}"}},
         "aws-devops": {"url": "${ACH_PROXY_URL}/a2a/aws-devops/mcp", "headers": {"Authorization": "Bearer ${ACH_PROXY_TOKEN}"}},
     }
+    ach_audio = {"base_url": "${ACH_PROXY_URL}/v1", "api_key": "${ACH_PROXY_TOKEN}"}
+    assert config["tts"] == {"provider": "openai", "openai": {"voice": "Kore", **ach_audio, "model": "ackstorm.tts"}}
+    assert config["stt"] == {"provider": "openai", "openai": {**ach_audio, "model": "ackstorm.stt"}}
     assert config["skills"]["external_dirs"] == ["${HERMES_HOME}/ach-skills"]
     assert "agent" not in config
     assert tar.extractfile(".ach/instructions.md").read() == b"## rules\n\nAnswer in Spanish."

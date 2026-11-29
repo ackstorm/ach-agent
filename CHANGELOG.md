@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `HermesAgent`: `spec.ach.tts` and `spec.ach.stt` name the Environment models Hermes speaks and transcribes with. The
+  credential proxy writes them into Hermes' `tts` and `stt` config (OpenAI provider, through the proxy), as it does
+  the chat model.
+
+### Fixed
+
+- `HermesAgent`: an operator upgrade that changes the sandbox start command replaces a running sandbox; before, it
+  applied only when something else replaced it.
+
 ## [0.8.11] - 2026-11-28
 
 ### Changed

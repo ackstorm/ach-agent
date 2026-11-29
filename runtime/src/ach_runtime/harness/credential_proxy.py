@@ -45,16 +45,22 @@ PROXY_URL, PROXY_TOKEN = "${ACH_PROXY_URL}", "${ACH_PROXY_TOKEN}"
 ACH_SKILLS = "ach-skills"
 
 
-def render_hermes_config(user: dict[str, Any], catalog: HydratedCatalog, base_url: str) -> dict[str, Any]:
-    """Hermes' config.yaml: spec.config with the ACH-owned keys (model, the Environment's MCP
-    servers and A2A agents, the ACH skills directory) set on top. ACH serves an A2A agent as an MCP
-    server at <its endpoint>/mcp."""
+def render_hermes_config(user: dict[str, Any], catalog: HydratedCatalog, base_url: str,
+                         audio: dict[str, str] | None = None) -> dict[str, Any]:
+    """Hermes' config.yaml: spec.config with the ACH-owned keys (model, the TTS and STT models in
+    `audio` by config section, the Environment's MCP servers and A2A agents, the ACH skills
+    directory) set on top. ACH serves an A2A agent as an MCP server at <its endpoint>/mcp."""
     config = copy.deepcopy(user)
     model = {"provider": "custom", "base_url": f"{PROXY_URL}/v1", "api_key": PROXY_TOKEN, "default": catalog.model.id}
     metadata = catalog.model.metadata
     if metadata is not None and metadata.context_limit:
         model["context_length"] = metadata.context_limit
     config["model"] = {**(config.get("model") or {}), **model}
+    for section, name in (audio or {}).items():
+        voice = dict(config.get(section) or {})
+        voice["provider"] = "openai"
+        voice["openai"] = {**(voice.get("openai") or {}), "base_url": f"{PROXY_URL}/v1", "api_key": PROXY_TOKEN, "model": name}
+        config[section] = voice
 
     servers = dict(config.get("mcp_servers") or {})
     ach_host = urlsplit(base_url).netloc
@@ -75,7 +81,8 @@ def render_hermes_config(user: dict[str, Any], catalog: HydratedCatalog, base_ur
     return config
 
 
-async def build_bundle(catalog: HydratedCatalog, base_url: str, user: dict[str, Any], client: httpx.AsyncClient) -> bytes:
+async def build_bundle(catalog: HydratedCatalog, base_url: str, user: dict[str, Any], client: httpx.AsyncClient,
+                       audio: dict[str, str] | None = None) -> bytes:
     """A tar.gz for HERMES_HOME: config.yaml (as JSON, which is YAML), ach-skills/, and .ach/ with
     the instructions and the start script that merges them into SOUL.md."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -88,7 +95,7 @@ async def build_bundle(catalog: HydratedCatalog, base_url: str, user: dict[str, 
             if text:
                 sections.append(f"## {item.name}\n\n{text}")
         files = {
-            "config.yaml": json.dumps(render_hermes_config(user, catalog, base_url), indent=1).encode(),
+            "config.yaml": json.dumps(render_hermes_config(user, catalog, base_url, audio), indent=1).encode(),
             ".ach/instructions.md": "\n\n".join(sections).encode(),
             ".ach/start.py": Path(__file__).with_name("hermes_start.py").read_bytes(),
         }
@@ -105,7 +112,7 @@ async def build_bundle(catalog: HydratedCatalog, base_url: str, user: dict[str, 
 
 def create_proxy_app(base_url: str, keys: KeySource, bearer: str, identity: ProcessIdentity,
                      client: httpx.AsyncClient, *, model: str = "", user_config: dict[str, Any] | None = None,
-                     ach_client: httpx.AsyncClient | None = None) -> Starlette:
+                     ach_client: httpx.AsyncClient | None = None, audio: dict[str, str] | None = None) -> Starlette:
     base_url = base_url.rstrip("/")
     expected = f"Bearer {bearer}".encode()
     # Hydration and context downloads go to ACH with the rotating credential.
@@ -123,7 +130,7 @@ def create_proxy_app(base_url: str, keys: KeySource, bearer: str, identity: Proc
         try:
             catalog = await Hydrator(resolve_ek=keys.current, client=ach).load(HydrationInput(
                 agent=identity.agent, base_url=base_url, environment=identity.environment, model=model))
-            body = await build_bundle(catalog, base_url, user_config or {}, ach)
+            body = await build_bundle(catalog, base_url, user_config or {}, ach, audio)
         except (HydrationError, httpx.HTTPError) as exc:
             log.warning("Hermes bundle failed: %s", exc)
             return JSONResponse({"error": f"hydration failed: {exc}"}, status_code=502)
@@ -163,7 +170,9 @@ def _from_env(env: os._Environ[str] | dict[str, str]) -> Starlette:
     identity = ProcessIdentity(agent=env["ACH_AGENT_NAME"], environment=env["ACH_ENVIRONMENT"])
     upstream = httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10))
     return create_proxy_app(base_url, keys, env["ACH_PROXY_TOKEN"], identity, upstream,
-                            model=env["HERMES_MODEL"], user_config=json.loads(env.get("HERMES_CONFIG") or "{}"))
+                            model=env["HERMES_MODEL"], user_config=json.loads(env.get("HERMES_CONFIG") or "{}"),
+                            audio={section: env[var] for section, var in (("tts", "HERMES_TTS_MODEL"), ("stt", "HERMES_STT_MODEL"))
+                                   if env.get(var)})
 
 
 def run_credential_proxy(host: str, port: int) -> None:

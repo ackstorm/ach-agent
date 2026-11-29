@@ -18,6 +18,8 @@ spec:
     baseUrl: https://api.ackstorm.ai
     environment: agent-hermes
     model: {name: ackstorm.smart}
+    tts: {name: ackstorm.tts}
+    stt: {name: ackstorm.stt}
     keyFrom: {tokenExchange: {identity: ai.run@ackstorm.com}}
   serviceAccountName: ach-agent-control
   proxy: {image: ghcr.io/ackstorm/ach-agent-control:<version>}
@@ -44,13 +46,14 @@ is kept:
 | From the Environment | In Hermes |
 |---|---|
 | the model `spec.ach.model.name` | `model` (provider `custom`, through the proxy; `context_length` from the model's metadata) |
+| the models `spec.ach.tts.name`, `spec.ach.stt.name` (optional) | `tts.openai`, `stt.openai` (provider `openai`, through the proxy); other keys there, such as `tts.openai.voice`, come from `spec.config` |
 | `mcpServers` | one `mcp_servers` entry each, through the proxy |
 | `a2aAgents` | one `mcp_servers` entry each, at ACH's `/a2a/<agent>/mcp` (a `send_message` tool), through the proxy |
 | `skills`, `plugins` (their skills only) | `skills.external_dirs` → `$HERMES_HOME/ach-skills`; skills Hermes writes itself stay in its home |
 | `instructions` | a block in `SOUL.md`, one section per instruction by name |
 
-An Environment change reaches Hermes at its next start. A change to `spec` or to a value of `spec.secretRef`
-replaces the sandbox (checked every 30 s); the PVC stays. Deleting the HermesAgent deletes the sandbox and the PVC.
+An Environment change reaches Hermes at its next start. A change to `spec`, to a value of `spec.secretRef` or to the
+operator's start command replaces the sandbox (checked every 30 s); the PVC stays. Deleting the HermesAgent deletes the sandbox and the PVC.
 
 Hermes has no list of instruction files like opencode's. `SOUL.md` is the only context file it loads for both chat
 and cron turns and trusts (a prompt-injection match warns instead of dropping the file), so the instructions go there,

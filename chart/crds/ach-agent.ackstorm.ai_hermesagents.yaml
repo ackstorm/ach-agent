@@ -55,7 +55,7 @@ spec:
                 description: |-
                   HermesAchSpec is the HermesAgent's ACH Environment and credential, with the Agent's field names
                   and rules (AchServerSpec). The credential proxy hydrates the Environment into Hermes' config:
-                  the model, the MCP servers, the skills (plugins as skills) and the instructions.
+                  the models (chat, TTS, STT), the MCP servers, the skills (plugins as skills) and the instructions.
                 properties:
                   baseUrl:
                     description: BaseURL is ACH's public URL. With tokenExchange it
@@ -108,6 +108,26 @@ spec:
                   model:
                     description: HermesModelSpec is the Environment model Hermes uses,
                       over the OpenAI wire.
+                    properties:
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  stt:
+                    description: STT is the Environment model Hermes transcribes voice
+                      with (OpenAI /v1/audio/transcriptions).
+                    properties:
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  tts:
+                    description: TTS is the Environment model Hermes speaks with (OpenAI
+                      /v1/audio/speech).
                     properties:
                       name:
                         minLength: 1

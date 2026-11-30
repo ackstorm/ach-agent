@@ -9,7 +9,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -37,20 +36,25 @@ func hermesA2APublicURL(h *achv1alpha1.HermesAgent, channel string) string {
 	return fmt.Sprintf("http://%s:%d/channels/%s/", hermesProxyHost(h), hermesProxyPort, channel)
 }
 
-// applyA2AService creates the ExternalName Service through which the proxy's URL for the
-// sandbox's A2A port resolves to the OpenShell gateway.
-func (r *HermesAgentReconciler) applyA2AService(ctx context.Context, h *achv1alpha1.HermesAgent, name string) error {
+// reconcileA2AService creates, with an a2a channel, the ExternalName Service through which the
+// proxy's URL for the sandbox's A2A port resolves to the OpenShell gateway, and deletes it
+// without one.
+func (r *HermesAgentReconciler) reconcileA2AService(ctx context.Context, h *achv1alpha1.HermesAgent, name string) error {
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: h.Namespace}}
+	if a2aChannel(h) == nil {
+		return pruneOwned(ctx, r.Client, h, svc)
+	}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
-		svc.Labels = hermesLabels(h)
+		svc.Labels = map[string]string{hermesLabelKey: h.Name, componentLabelKey: "a2a-sandbox"}
 		svc.Spec = corev1.ServiceSpec{Type: corev1.ServiceTypeExternalName, ExternalName: r.Sandboxes.Config.GatewayHost}
 		return controllerutil.SetControllerReference(h, svc, r.Scheme)
 	})
 	return err
 }
 
-// reconcileHermesRoute applies the HTTPRoute that publishes /channels/ of the proxy, or deletes it
-// when expose.route is unset. It returns a status reason and message when it cannot.
+// reconcileHermesRoute applies the HTTPRoute that publishes /channels/ of the proxy, or deletes
+// the one this HermesAgent owns when expose.route is unset. It returns a status reason and
+// message when it cannot.
 func (r *HermesAgentReconciler) reconcileHermesRoute(ctx context.Context, h *achv1alpha1.HermesAgent) (string, string, error) {
 	meta := metav1.ObjectMeta{Name: hermesProxyName(h), Namespace: h.Namespace, Labels: hermesLabels(h)}
 	e := h.Spec.Expose
@@ -58,7 +62,7 @@ func (r *HermesAgentReconciler) reconcileHermesRoute(ctx context.Context, h *ach
 		if !r.HTTPRouteAvailable {
 			return "", "", nil
 		}
-		return "", "", client.IgnoreNotFound(r.Client.Delete(ctx, &gatewayv1.HTTPRoute{ObjectMeta: meta}))
+		return "", "", pruneOwned(ctx, r.Client, h, &gatewayv1.HTTPRoute{ObjectMeta: meta})
 	}
 	if !r.HTTPRouteAvailable {
 		return "RouteUnsupported", "expose.route needs the Gateway API HTTPRoute CRD (gateway.networking.k8s.io/v1)", nil
@@ -68,10 +72,12 @@ func (r *HermesAgentReconciler) reconcileHermesRoute(ctx context.Context, h *ach
 	}
 	desired := httpRoute(e.Route, r.RouteParent, "/channels/", meta, hermesProxyName(h), hermesProxyPort)
 	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: meta.Name, Namespace: meta.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, route, func() error {
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, route, func() error {
 		route.Labels = desired.Labels
 		route.Spec = desired.Spec
 		return controllerutil.SetControllerReference(h, route, r.Scheme)
-	})
-	return "", "", err
+	}); err != nil {
+		return "RouteFailed", fmt.Sprintf("apply HTTPRoute %s: %v", meta.Name, err), nil
+	}
+	return "", "", nil
 }

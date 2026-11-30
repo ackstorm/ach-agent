@@ -90,6 +90,7 @@ type HermesChannelSpec struct {
 // HermesAgentSpec runs NousResearch Hermes Agent (`hermes gateway run`) as a long-running
 // OpenShell sandbox. Its model, MCP and voice calls go through a credential proxy that holds
 // every credential, with or without ACH, as an Agent's control pod does.
+// +kubebuilder:validation:XValidation:rule="!has(self.expose) || !has(self.expose.route) || (has(self.channels) && self.channels.exists(c, c.type == 'a2a'))",message="expose.route publishes the a2a channel: add one"
 // +kubebuilder:validation:XValidation:rule="self.capabilityServer == 'standalone' ? (has(self.standalone) && !has(self.ach)) : (has(self.ach) && !has(self.standalone))",message="capabilityServer selects exactly one of standalone/ach"
 type HermesAgentSpec struct {
 	// +kubebuilder:validation:Required

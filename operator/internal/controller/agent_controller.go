@@ -486,13 +486,18 @@ func (r *AgentReconciler) apply(ctx context.Context, owner *achv1alpha1.Agent, d
 // so convergence needs an explicit delete. Idempotent — NotFound is a no-op. An object the
 // Agent does not control (a user's own, same name) is left alone.
 func (r *AgentReconciler) prune(ctx context.Context, owner *achv1alpha1.Agent, obj client.Object) error {
-	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+	return pruneOwned(ctx, r.Client, owner, obj)
+}
+
+// pruneOwned deletes obj when it exists and owner controls it; anything else of that name is left.
+func pruneOwned(ctx context.Context, c client.Client, owner metav1.Object, obj client.Object) error {
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	if !metav1.IsControlledBy(obj, owner) {
 		return nil
 	}
-	return client.IgnoreNotFound(r.Delete(ctx, obj))
+	return client.IgnoreNotFound(c.Delete(ctx, obj))
 }
 
 // applyPVC creates the PVC once. When retainPolicy=Retain the PVC gets NO owner-ref, so it

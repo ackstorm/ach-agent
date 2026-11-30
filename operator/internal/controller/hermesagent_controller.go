@@ -156,19 +156,12 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	var a2aURL string
 	var exposePort int32
+	a2aService, url := r.Sandboxes.HermesEndpoint(client.ObjectKeyFromObject(&h), h.UID, hermesA2APort)
 	if a2aChannel(&h) != nil {
-		exposePort = hermesA2APort
-		var svc string
-		svc, a2aURL = r.Sandboxes.HermesEndpoint(client.ObjectKeyFromObject(&h), h.UID, hermesA2APort)
-		if err := r.applyA2AService(ctx, &h, svc); err != nil {
-			return ctrl.Result{}, err
-		}
+		exposePort, a2aURL = hermesA2APort, url
 	}
-	if reason, msg, err := r.reconcileHermesRoute(ctx, &h); err != nil || reason != "" {
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		return r.status(ctx, &h, reason, msg)
+	if err := r.reconcileA2AService(ctx, &h, a2aService); err != nil {
+		return ctrl.Result{}, err
 	}
 	proxyEnv := hermesProxyEnv(&h, resolved, userConfig, a2aURL, r.Sandboxes.Config.CA)
 	secretHash, err := hashSecrets(ctx, r.APIReader, h.Namespace, h.UID, hermesProxySecretRefs(&h, resolved))
@@ -206,6 +199,14 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	case !ready:
 		return r.status(ctx, &h, "SandboxNotReady", phase)
+	}
+	// Last, as for an Agent: a route that cannot be published leaves Hermes running.
+	reason, msg, err := r.reconcileHermesRoute(ctx, &h)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if reason != "" {
+		return r.status(ctx, &h, reason, msg)
 	}
 	return r.status(ctx, &h, "Ready", "Hermes is running")
 }

@@ -739,6 +739,9 @@ spec:
             - profileRef
             type: object
             x-kubernetes-validations:
+            - message: 'expose.route publishes the a2a channel: add one'
+              rule: '!has(self.expose) || !has(self.expose.route) || (has(self.channels)
+                && self.channels.exists(c, c.type == ''a2a''))'
             - message: capabilityServer selects exactly one of standalone/ach
               rule: 'self.capabilityServer == ''standalone'' ? (has(self.standalone)
                 && !has(self.ach)) : (has(self.ach) && !has(self.standalone))'

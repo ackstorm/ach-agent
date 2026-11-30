@@ -1386,7 +1386,7 @@ async def assemble(
     else:
         server = config.capability.standalone
         ach_key = None
-        catalog = standalone_catalog(config)
+        catalog = standalone_catalog(server, config.identity_environment)
         model_endpoint = server.model.base_url
         model_headers, model_secrets = resolve_headers(server.model.headers, env)
         resolved_mcp = {item.name: resolve_headers(item.headers, env) for item in server.mcp_servers}

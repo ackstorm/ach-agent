@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ACH credential proxy for a HermesAgent.
+"""Credential proxy for a HermesAgent.
 
-Hermes runs in a sandbox that holds no ACH credential. It sends its model (`/v1/...`), MCP
-(`/mcp/...`) and A2A-as-MCP (`/a2a/<agent>/mcp`) requests here with a per-HermesAgent bearer; the proxy checks it, replaces it with
-the ACH credential (`KeySource`: static ek_ or exchanged JWT, rotated) and streams the request
-to ACH unchanged otherwise.
+Hermes runs in a sandbox that holds no credential. It sends its model (`/v1/...`), MCP and A2A
+requests here with a per-HermesAgent bearer; the proxy checks it and forwards with the credential
+Hermes must not see. With `capability.server: ach`, `/v1/`, `/mcp/` and `/a2a/<agent>/mcp` go to
+ACH with the ACH credential (`KeySource`: static ek_ or exchanged JWT, rotated). With `standalone`,
+`/v1/<tail>` goes to the configured model endpoint with its headers. In both, `/servers/<name>`
+goes to a configured MCP server with its own headers, never the ACH credential.
 
-At every start Hermes downloads `/hermes/bundle`: its config.yaml, skills and instructions, hydrated
-from the ACH Environment as an Agent's are, and `hermes_start.py`, which puts the instructions into
-SOUL.md. What ACH writes is ACH's and is rewritten every time; what spec.config adds beside it is kept.
+At every start Hermes downloads `/hermes/bundle`: its config.yaml, skills and instructions (hydrated
+from the ACH Environment as an Agent's are, or the standalone block's model, servers and skills),
+and `hermes_start.py`, which puts the instructions into SOUL.md. What the proxy writes is rewritten
+every time; what spec.config adds beside it is kept.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ import logging
 import os
 import tarfile
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -33,9 +36,14 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from ach_runtime.facades._proxy import ProcessIdentity, forward
-from ach_runtime.harness.hydrate import HydratedCatalog, HydrationError, HydrationInput, Hydrator, stage_context
+from ach_runtime.config.schema import CapabilityBlock, ExchangeKey
+from ach_runtime.facades._proxy import ProcessIdentity, forward, has_encoded_body, join_tail
+from ach_runtime.harness.control import resolve_headers
+from ach_runtime.harness.hydrate import (
+    HydratedCatalog, HydrationError, HydrationInput, Hydrator, stage_context, standalone_catalog,
+)
 from ach_runtime.harness.keys import Exchange, KeySource
+from ach_runtime.harness.skills import SkillsError, fetch_skills
 
 log = logging.getLogger(__name__)
 
@@ -43,35 +51,69 @@ PREFIXES = ("/v1/", "/mcp/", "/a2a/")
 # Hermes expands ${VAR} in config.yaml; the sandbox sets these.
 PROXY_URL, PROXY_TOKEN = "${ACH_PROXY_URL}", "${ACH_PROXY_TOKEN}"
 ACH_SKILLS = "ach-skills"
+INLINE_TEMPLATE = "<instructions>{}</instructions>\n{}"  # ackstorm/habla internal/gateway: not read aloud
 
 
-def render_hermes_config(user: dict[str, Any], catalog: HydratedCatalog, base_url: str,
-                         audio: dict[str, str] | None = None) -> dict[str, Any]:
-    """Hermes' config.yaml: spec.config with the ACH-owned keys (model, the TTS and STT models in
-    `audio` by config section, the Environment's MCP servers and A2A agents, the ACH skills
-    directory) set on top. ACH serves an A2A agent as an MCP server at <its endpoint>/mcp."""
+def tts_body(body: bytes, tts: Mapping[str, str]) -> bytes:
+    """The speech request with the configured style and Hermes' per-call instructions joined, sent
+    as the `instructions` field or inline in `input`. Unchanged when there is nothing to send."""
+    data = json.loads(body)
+    inline = tts.get("instructionsMode") == "inline"
+    text = "\n".join(t for t in (tts.get("instructions", ""), data.get("instructions") or "") if t)
+    if not text or not (inline or tts.get("instructions")):
+        return body
+    if inline:
+        data.pop("instructions", None)
+        data["input"] = INLINE_TEMPLATE.format(text, data.get("input", ""))
+    else:
+        data["instructions"] = text
+    return json.dumps(data).encode()
+
+
+def render_hermes_config(user: dict[str, Any], catalog: HydratedCatalog, capability: CapabilityBlock,
+                         tts: Mapping[str, str] | None = None,
+                         stt: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Hermes' config.yaml: spec.config with the proxy-owned keys set on top: the model and its
+    fields, the TTS and STT models, the Environment's MCP servers and A2A agents, the configured MCP
+    servers, the skills directory. ACH serves an A2A agent as an MCP server at <its endpoint>/mcp."""
+    ach = capability.ach
+    configured = ach.model if ach else capability.standalone.model
     config = copy.deepcopy(user)
     model = {"provider": "custom", "base_url": f"{PROXY_URL}/v1", "api_key": PROXY_TOKEN, "default": catalog.model.id}
     metadata = catalog.model.metadata
-    if metadata is not None and metadata.context_limit:
+    if configured.limits is not None:
+        model["context_length"] = configured.limits.context
+    elif metadata is not None and metadata.context_limit:
         model["context_length"] = metadata.context_limit
     config["model"] = {**(config.get("model") or {}), **model}
-    for section, name in (audio or {}).items():
+    # Thinking off or unset keeps Hermes' default: the wire cannot tell the two apart.
+    if configured.thinking.enabled and configured.thinking.effort:
+        config["agent"] = {**(config.get("agent") or {}), "reasoning_effort": configured.thinking.effort}
+    for section, audio in (("tts", tts), ("stt", stt)):
+        if not audio:
+            continue
         voice = dict(config.get(section) or {})
         voice["provider"] = "openai"
-        voice["openai"] = {**(voice.get("openai") or {}), "base_url": f"{PROXY_URL}/v1", "api_key": PROXY_TOKEN, "model": name}
+        voice["openai"] = {**(voice.get("openai") or {}), "base_url": f"{PROXY_URL}/v1", "api_key": PROXY_TOKEN,
+                           "model": audio["model"]}
+        if audio.get("voice"):
+            voice["openai"]["voice"] = audio["voice"]
         config[section] = voice
 
     servers = dict(config.get("mcp_servers") or {})
-    ach_host = urlsplit(base_url).netloc
-    entries = [(s.id, s.endpoint or f"/mcp/{s.id}", "/mcp/") for s in catalog.mcp_servers]
-    entries += [(a.id, (a.endpoint or f"/a2a/{a.id}").rstrip("/") + "/mcp", "/a2a/") for a in catalog.a2a_agents]
-    for name, url, prefix in entries:
-        endpoint = urlsplit(url)
-        if endpoint.netloc not in ("", ach_host) or not endpoint.path.startswith(prefix):
-            log.warning("%s is not served by ACH at %s: not configured", name, ach_host)
-            continue
-        servers[name] = {"url": PROXY_URL + endpoint.path, "headers": {"Authorization": f"Bearer {PROXY_TOKEN}"}}
+    bearer = {"Authorization": f"Bearer {PROXY_TOKEN}"}
+    if ach is not None:
+        ach_host = urlsplit(ach.base_url).netloc
+        entries = [(s.id, s.endpoint or f"/mcp/{s.id}", "/mcp/") for s in catalog.mcp_servers]
+        entries += [(a.id, (a.endpoint or f"/a2a/{a.id}").rstrip("/") + "/mcp", "/a2a/") for a in catalog.a2a_agents]
+        for name, url, prefix in entries:
+            endpoint = urlsplit(url)
+            if endpoint.netloc not in ("", ach_host) or not endpoint.path.startswith(prefix):
+                log.warning("%s is not served by ACH at %s: not configured", name, ach_host)
+                continue
+            servers[name] = {"url": PROXY_URL + endpoint.path, "headers": bearer}
+    for server in ach.mcp_servers if ach else capability.standalone.mcp_servers:
+        servers[server.name] = {"url": f"{PROXY_URL}/servers/{server.name}", "headers": bearer}
     config["mcp_servers"] = servers
 
     skills = dict(config.get("skills") or {})
@@ -81,13 +123,17 @@ def render_hermes_config(user: dict[str, Any], catalog: HydratedCatalog, base_ur
     return config
 
 
-async def build_bundle(catalog: HydratedCatalog, base_url: str, user: dict[str, Any], client: httpx.AsyncClient,
-                       audio: dict[str, str] | None = None) -> bytes:
+async def build_bundle(catalog: HydratedCatalog, capability: CapabilityBlock, user: dict[str, Any],
+                       client: httpx.AsyncClient, env: Mapping[str, str], tts: Mapping[str, str] | None = None,
+                       stt: Mapping[str, str] | None = None) -> bytes:
     """A tar.gz for HERMES_HOME: config.yaml (as JSON, which is YAML), ach-skills/, and .ach/ with
     the instructions and the start script that merges them into SOUL.md."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        await stage_context(catalog, root, excluded_skills=(), client=client)
+        if capability.ach is not None:
+            await stage_context(catalog, root, excluded_skills=(), client=client)
+        else:
+            await fetch_skills(capability.standalone.skills, env, root, excluded=(), client=client)
         # One section per instruction, by name, in the order an Agent appends them.
         sections = []
         for item in sorted(p for p in (root / "instructions").glob("*") if p.is_dir()):
@@ -95,7 +141,7 @@ async def build_bundle(catalog: HydratedCatalog, base_url: str, user: dict[str, 
             if text:
                 sections.append(f"## {item.name}\n\n{text}")
         files = {
-            "config.yaml": json.dumps(render_hermes_config(user, catalog, base_url, audio), indent=1).encode(),
+            "config.yaml": json.dumps(render_hermes_config(user, catalog, capability, tts, stt), indent=1).encode(),
             ".ach/instructions.md": "\n\n".join(sections).encode(),
             ".ach/start.py": Path(__file__).with_name("hermes_start.py").read_bytes(),
         }
@@ -110,69 +156,108 @@ async def build_bundle(catalog: HydratedCatalog, base_url: str, user: dict[str, 
         return buffer.getvalue()
 
 
-def create_proxy_app(base_url: str, keys: KeySource, bearer: str, identity: ProcessIdentity,
-                     client: httpx.AsyncClient, *, model: str = "", user_config: dict[str, Any] | None = None,
-                     ach_client: httpx.AsyncClient | None = None, audio: dict[str, str] | None = None) -> Starlette:
-    base_url = base_url.rstrip("/")
+def create_proxy_app(capability: CapabilityBlock, bearer: str, identity: ProcessIdentity, client: httpx.AsyncClient,
+                     *, env: Mapping[str, str], keys: KeySource | None = None,
+                     user_config: dict[str, Any] | None = None, tts: Mapping[str, str] | None = None,
+                     stt: Mapping[str, str] | None = None, ach_client: httpx.AsyncClient | None = None) -> Starlette:
+    """`keys` is the ACH credential, set exactly when `capability.server` is `ach`."""
+    ach = capability.ach
+    model = ach.model if ach else capability.standalone.model
+    model_base, model_headers = (None, {}) if ach else (
+        model.base_url.rstrip("/"), resolve_headers(model.headers, env)[0])
+    configured = ach.mcp_servers if ach else capability.standalone.mcp_servers
+    servers = {s.name: (s.url.rstrip("/"), resolve_headers(s.headers, env)[0]) for s in configured}
     expected = f"Bearer {bearer}".encode()
-    # Hydration and context downloads go to ACH with the rotating credential.
-    ach = ach_client or httpx.AsyncClient(auth=keys.auth, timeout=60)
+    # Hydration and context downloads: to ACH with the rotating credential, or skill archives.
+    downloads = ach_client or httpx.AsyncClient(auth=keys.auth if keys else None, timeout=60)
 
     def authorized(request: Request) -> bool:
         return hmac.compare_digest(request.headers.get("authorization", "").encode(), expected)
 
     async def healthz(_: Request) -> Response:
-        return JSONResponse({"ready": keys.ready()}, status_code=200 if keys.ready() else 503)
+        ready = keys is None or keys.ready()
+        return JSONResponse({"ready": ready}, status_code=200 if ready else 503)
 
     async def bundle(request: Request) -> Response:
         if not authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
-            catalog = await Hydrator(resolve_ek=keys.current, client=ach).load(HydrationInput(
-                agent=identity.agent, base_url=base_url, environment=identity.environment, model=model))
-            body = await build_bundle(catalog, base_url, user_config or {}, ach, audio)
-        except (HydrationError, httpx.HTTPError) as exc:
+            if ach is not None:
+                catalog = await Hydrator(resolve_ek=keys.current, client=downloads).load(HydrationInput(
+                    agent=identity.agent, base_url=ach.base_url, environment=ach.environment, model=ach.model.name))
+            else:
+                catalog = standalone_catalog(capability.standalone, "")
+            body = await build_bundle(catalog, capability, user_config or {}, downloads, env, tts, stt)
+        except (HydrationError, SkillsError, httpx.HTTPError) as exc:
             log.warning("Hermes bundle failed: %s", exc)
             return JSONResponse({"error": f"hydration failed: {exc}"}, status_code=502)
         return Response(body, media_type="application/gzip")
+
+    async def server(request: Request) -> Response:
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        entry = servers.get(request.path_params["name"])
+        if entry is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        target = join_tail(entry[0], request.path_params.get("tail", ""))
+        if target is None:
+            return JSONResponse({"error": "path escapes the server endpoint"}, status_code=400)
+        return await forward(client, target, request, entry[1], identity=identity)
 
     async def proxy(request: Request) -> Response:
         if not authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         path = request.url.path
-        if not path.startswith(PREFIXES):
-            return JSONResponse({"error": "not found"}, status_code=404)
-        return await forward(client, base_url + path, request, {}, identity=identity, auth=keys.auth)
+        body = None
+        if path == "/v1/audio/speech" and tts and request.method == "POST" and not has_encoded_body(request.headers):
+            body = tts_body(await request.body(), tts)
+        if ach is not None and path.startswith(PREFIXES):
+            return await forward(client, ach.base_url.rstrip("/") + path, request, {}, identity=identity,
+                                 auth=keys.auth, body=body)
+        if ach is None and path.startswith("/v1/"):
+            target = join_tail(model_base, path.removeprefix("/v1/"))
+            if target is None:
+                return JSONResponse({"error": "path escapes the model endpoint"}, status_code=400)
+            return await forward(client, target, request, model_headers, identity=identity, body=body)
+        return JSONResponse({"error": "not found"}, status_code=404)
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
-        await keys.start()
+        if keys is not None:
+            await keys.start()
         try:
             yield
         finally:
-            await keys.close()
+            if keys is not None:
+                await keys.close()
             await client.aclose()
-            await ach.aclose()
+            await downloads.aclose()
 
     methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
     return Starlette(routes=[Route("/healthz", healthz), Route("/hermes/bundle", bundle),
+                             Route("/servers/{name}", server, methods=methods),
+                             Route("/servers/{name}/{tail:path}", server, methods=methods),
                              Route("/{path:path}", proxy, methods=methods)], lifespan=lifespan)
 
 
 def _from_env(env: os._Environ[str] | dict[str, str]) -> Starlette:
-    base_url = env["ACH_BASE_URL"]
-    if env.get("ACH_EXCHANGE_IDENTITY"):
-        keys = KeySource(exchange=Exchange(base_url, env["ACH_EXCHANGE_IDENTITY"], env["ACH_ENVIRONMENT"],
-                                           env["ACH_EXCHANGE_TOKEN_PATH"]),
-                         client=httpx.AsyncClient(timeout=30))
-    else:
-        keys = KeySource(env["ACH_KEY"])
-    identity = ProcessIdentity(agent=env["ACH_AGENT_NAME"], environment=env["ACH_ENVIRONMENT"])
-    upstream = httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10))
-    return create_proxy_app(base_url, keys, env["ACH_PROXY_TOKEN"], identity, upstream,
-                            model=env["HERMES_MODEL"], user_config=json.loads(env.get("HERMES_CONFIG") or "{}"),
-                            audio={section: env[var] for section, var in (("tts", "HERMES_TTS_MODEL"), ("stt", "HERMES_STT_MODEL"))
-                                   if env.get(var)})
+    capability = CapabilityBlock.model_validate_json(env["HERMES_CAPABILITY"])
+    keys = None
+    if (ach := capability.ach) is not None:
+        if isinstance(ach.key, ExchangeKey):
+            x = ach.key.exchange
+            keys = KeySource(exchange=Exchange(ach.base_url, x.identity, x.environment, x.token_path),
+                             client=httpx.AsyncClient(timeout=30))
+        else:
+            keys = KeySource(env[ach.key.env])
+    identity = ProcessIdentity(agent=env["ACH_AGENT_NAME"], environment=ach.environment if ach else "")
+
+    def loads(name: str) -> Any:
+        return json.loads(env[name]) if env.get(name) else None
+
+    return create_proxy_app(capability, env["ACH_PROXY_TOKEN"], identity,
+                            httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10)), env=env, keys=keys,
+                            user_config=loads("HERMES_CONFIG") or {}, tts=loads("HERMES_TTS"), stt=loads("HERMES_STT"))
 
 
 def run_credential_proxy(host: str, port: int) -> None:

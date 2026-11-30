@@ -10,11 +10,7 @@ import v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
 // which merges the two policies by its own rules.
 func ResolveProfile(p v1.AgentProfile, a v1.Agent) (v1.AgentProfile, v1.Agent) {
 	p, a = *p.DeepCopy(), *a.DeepCopy()
-	base := p.Spec.AgentDefaults
-	if d := p.Spec.Defaults; d != nil {
-		base = mergeDefaults(base, *d)
-	}
-	a.Spec.AgentDefaults = mergeDefaults(a.Spec.AgentDefaults, base)
+	a.Spec.AgentDefaults = mergeDefaults(a.Spec.AgentDefaults, p.Spec.AgentDefaults)
 	if s := a.Spec.Sandbox; s != nil {
 		p.Spec.Sandbox.OpenShell = ResolveOpenShell(p.Spec.Sandbox.OpenShell, s.OpenShell)
 	}

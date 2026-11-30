@@ -8,14 +8,11 @@ import (
 	v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
 )
 
-func TestResolveProfileFlatWinsOverDefaultsAndAgentWinsOverFlat(t *testing.T) {
-	p := v1.AgentProfile{Spec: v1.AgentProfileSpec{
-		AgentDefaults: v1.AgentDefaults{Limits: &v1.LimitsSpec{MaxSteps: ptr(int64(20))}},
-		Defaults: &v1.AgentDefaults{
-			Limits: &v1.LimitsSpec{MaxSteps: ptr(int64(10)), MaxQueuedTotal: ptr(int64(5))},
-			Engine: &v1.EngineSpec{Type: ptr("pi")},
-		},
-	}}
+func TestResolveProfileAgentWinsPerField(t *testing.T) {
+	p := v1.AgentProfile{Spec: v1.AgentProfileSpec{AgentDefaults: v1.AgentDefaults{
+		Limits: &v1.LimitsSpec{MaxSteps: ptr(int64(20)), MaxQueuedTotal: ptr(int64(5))},
+		Engine: &v1.EngineSpec{Type: ptr("pi")},
+	}}}
 	a := v1.Agent{Spec: v1.AgentSpec{AgentDefaults: v1.AgentDefaults{Limits: &v1.LimitsSpec{MaxQueuedTotal: ptr(int64(7))}}}}
 	_, got := ResolveProfile(p, a)
 	if *got.Spec.Limits.MaxSteps != 20 || *got.Spec.Limits.MaxQueuedTotal != 7 || *got.Spec.Engine.Type != "pi" {

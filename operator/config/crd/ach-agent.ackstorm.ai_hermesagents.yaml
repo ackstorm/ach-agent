@@ -48,24 +48,23 @@ spec:
           spec:
             description: |-
               HermesAgentSpec runs NousResearch Hermes Agent (`hermes gateway run`) as a long-running
-              OpenShell sandbox. Its model and MCP calls go through a credential proxy, so no ACH credential
-              enters the sandbox.
+              OpenShell sandbox. Its model, MCP and voice calls go through a credential proxy that holds
+              every credential, with or without ACH, as an Agent's control pod does.
             properties:
               ach:
-                description: |-
-                  HermesAchSpec is the HermesAgent's ACH Environment and credential, with the Agent's field names
-                  and rules (AchServerSpec). The credential proxy hydrates the Environment into Hermes' config:
-                  the models (chat, TTS, STT), the MCP servers, the skills (plugins as skills) and the instructions.
+                description: Ach hydrates the model, MCP servers, skills and instructions
+                  from an ACH Environment.
                 properties:
                   baseUrl:
-                    description: BaseURL is ACH's public URL. With tokenExchange it
-                      is also the projected token's audience.
+                    description: |-
+                      BaseURL is ACH's public URL. With tokenExchange it is also the projected token's
+                      audience (trailing slashes removed) and must equal ACH's ACH_BASE_URL.
+                    minLength: 1
                     pattern: ^https?://[^/\s]+
                     type: string
                   environment:
-                    description: Environment is the ACH Environment the credential
-                      acts in.
-                    minLength: 1
+                    description: Environment is the ACH Hub Environment name. Required
+                      with tokenExchange.
                     type: string
                   keyFrom:
                     description: |-
@@ -105,55 +104,136 @@ spec:
                     x-kubernetes-validations:
                     - message: 'ach.keyFrom: set exactly one of tokenExchange or secretKeyRef'
                       rule: has(self.tokenExchange) != has(self.secretKeyRef)
+                  mcpServers:
+                    description: |-
+                      McpServers are added to the Environment's MCP servers. They authenticate with their own
+                      headers and are never sent the ACH credential; a name the Environment already serves
+                      fails the control pod's start.
+                    items:
+                      description: |-
+                        StandaloneMcpServerSpec is one remote MCP server stated on the Agent (standalone, or added
+                        to an ACH Environment's).
+                      properties:
+                        headers:
+                          additionalProperties:
+                            description: 'HeaderValue is one HTTP header value: a
+                              Secret key or a literal.'
+                            properties:
+                              secretKeyRef:
+                                description: SecretKeyRef identifies a key in a same-namespace
+                                  Secret.
+                                properties:
+                                  key:
+                                    description: Key is the data key inside the Secret.
+                                    minLength: 1
+                                    type: string
+                                  name:
+                                    description: Name is the Kubernetes Secret name.
+                                    minLength: 1
+                                    type: string
+                                required:
+                                - key
+                                - name
+                                type: object
+                              value:
+                                type: string
+                            type: object
+                            x-kubernetes-validations:
+                            - message: exactly one of secretKeyRef or value must be
+                                set
+                              rule: has(self.secretKeyRef) != has(self.value)
+                          maxProperties: 64
+                          type: object
+                        name:
+                          pattern: ^[a-z0-9][a-z0-9_-]{0,62}$
+                          type: string
+                        url:
+                          minLength: 1
+                          pattern: ^https?://[^/\s]+
+                          type: string
+                      required:
+                      - name
+                      - url
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   model:
-                    description: HermesModelSpec is the Environment model Hermes uses,
-                      over the OpenAI wire.
+                    description: AchModelSpec selects the ACH-served model.
                     properties:
+                      api:
+                        default: openai
+                        description: API is the wire format of the ACH model route.
+                        enum:
+                        - openai
+                        - anthropic
+                        - gemini
+                        type: string
+                      limits:
+                        description: Limits overrides the context and output windows
+                          ACH reports for the model.
+                        properties:
+                          context:
+                            format: int64
+                            minimum: 1
+                            type: integer
+                          output:
+                            format: int64
+                            minimum: 1
+                            type: integer
+                        required:
+                        - context
+                        - output
+                        type: object
                       name:
                         minLength: 1
                         type: string
-                    required:
-                    - name
-                    type: object
-                  stt:
-                    description: STT is the Environment model Hermes transcribes voice
-                      with (OpenAI /v1/audio/transcriptions).
-                    properties:
-                      name:
-                        minLength: 1
-                        type: string
-                    required:
-                    - name
-                    type: object
-                  tts:
-                    description: TTS is the Environment model Hermes speaks with (OpenAI
-                      /v1/audio/speech).
-                    properties:
-                      name:
-                        minLength: 1
-                        type: string
+                      params:
+                        x-kubernetes-preserve-unknown-fields: true
+                      thinking:
+                        description: |-
+                          ThinkingSpec is the normalized reasoning intent each engine translates for itself
+                          (pi: models.json reasoning + --thinking; opencode: per-call providerOptions).
+                        properties:
+                          effort:
+                            type: string
+                          enabled:
+                            type: boolean
+                        type: object
                     required:
                     - name
                     type: object
                 required:
                 - baseUrl
-                - environment
                 - keyFrom
                 - model
                 type: object
                 x-kubernetes-validations:
+                - message: ach.environment is required with keyFrom.tokenExchange
+                  rule: '!has(self.keyFrom.tokenExchange) || (has(self.environment)
+                    && size(self.environment) > 0)'
                 - message: ach.baseUrl must be https:// with keyFrom.tokenExchange
                   rule: '!has(self.keyFrom.tokenExchange) || self.baseUrl.startsWith(''https://'')'
+              capabilityServer:
+                default: standalone
+                description: CapabilityServer selects where the model and tools come
+                  from.
+                enum:
+                - standalone
+                - ach
+                type: string
               config:
                 description: |-
-                  Config is Hermes-only config.yaml settings. At every sandbox start the keys ACH owns (model,
-                  the Environment's MCP servers, skills.external_dirs, agent.system_prompt when the Environment
-                  has instructions) are set on top of it; edits Hermes makes to config.yaml do not survive.
+                  Config is Hermes' config.yaml. The keys the operator sets (model, tts and stt endpoints and
+                  models, the capability's MCP servers, the skills directory) are rewritten on top of it at
+                  every sandbox start.
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
               persistence:
-                description: 'HermesPersistenceSpec is the PVC that holds Hermes''
-                  home: memory, skills, sessions, cron jobs.'
+                description: Persistence replaces the profile's whole. One of them
+                  must set it.
                 properties:
                   volume:
                     description: |-
@@ -188,40 +268,36 @@ spec:
                 required:
                 - volume
                 type: object
-              proxy:
-                description: HermesProxySpec is the per-HermesAgent pod that holds
-                  the ACH credential.
+              profileRef:
+                description: LocalObjectRef references a resource by name in the CR's
+                  namespace.
                 properties:
-                  image:
-                    description: Image is the ach-agent control image; the proxy runs
-                      `ach-runtime credential-proxy`.
+                  name:
                     minLength: 1
                     type: string
                 required:
-                - image
+                - name
                 type: object
               sandbox:
-                description: |-
-                  ProfileSandboxSpec selects the sandbox. OpenShell is the only one; another sandbox later
-                  becomes a sibling block.
+                description: Sandbox overrides the profile's sandbox, per field.
                 properties:
                   openshell:
-                    description: OpenShellSpec is the OpenShell sandbox every Workspace
-                      of the profile's Agents runs in.
+                    description: |-
+                      AgentOpenShellSpec overrides the profile's sandbox: a set field wins, an omitted one inherits.
+                      Policy merges with the profile's (network rules by name, filesystem lists unioned, landlock
+                      and process replaced).
                     properties:
                       image:
                         minLength: 1
                         type: string
                       policy:
                         description: |-
-                          Policy is the OpenShell sandbox policy (snake_case proto JSON), merged under the
-                          Agent's own policy. Rule names starting with ach-agent- are reserved.
+                          Policy is merged over the profile's policy: network rules by name, filesystem lists
+                          concatenated, scalars agent over profile. Rule names starting with ach-agent- are
+                          reserved.
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
                       readyTimeoutSeconds:
-                        description: |-
-                          ReadyTimeoutSeconds is how long a new sandbox has to become ready, rendered as the
-                          control config's workspace.readyTimeoutSeconds. Omitted: the runtime default.
                         format: int64
                         minimum: 1
                         type: integer
@@ -239,11 +315,7 @@ spec:
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             type: string
                         type: object
-                    required:
-                    - image
                     type: object
-                required:
-                - openshell
                 type: object
               secretRef:
                 description: |-
@@ -256,19 +328,276 @@ spec:
                 required:
                 - name
                 type: object
-              serviceAccountName:
+              standalone:
                 description: |-
-                  ServiceAccountName runs the proxy pod; with tokenExchange the KeyGrant names it as
-                  <namespace>/<serviceAccountName>.
-                minLength: 1
-                type: string
+                  Standalone is the model and MCP servers, configured directly. Only `api: openai` and no
+                  `params`: Hermes speaks the OpenAI wire.
+                properties:
+                  mcpServers:
+                    items:
+                      description: |-
+                        StandaloneMcpServerSpec is one remote MCP server stated on the Agent (standalone, or added
+                        to an ACH Environment's).
+                      properties:
+                        headers:
+                          additionalProperties:
+                            description: 'HeaderValue is one HTTP header value: a
+                              Secret key or a literal.'
+                            properties:
+                              secretKeyRef:
+                                description: SecretKeyRef identifies a key in a same-namespace
+                                  Secret.
+                                properties:
+                                  key:
+                                    description: Key is the data key inside the Secret.
+                                    minLength: 1
+                                    type: string
+                                  name:
+                                    description: Name is the Kubernetes Secret name.
+                                    minLength: 1
+                                    type: string
+                                required:
+                                - key
+                                - name
+                                type: object
+                              value:
+                                type: string
+                            type: object
+                            x-kubernetes-validations:
+                            - message: exactly one of secretKeyRef or value must be
+                                set
+                              rule: has(self.secretKeyRef) != has(self.value)
+                          maxProperties: 64
+                          type: object
+                        name:
+                          pattern: ^[a-z0-9][a-z0-9_-]{0,62}$
+                          type: string
+                        url:
+                          minLength: 1
+                          pattern: ^https?://[^/\s]+
+                          type: string
+                      required:
+                      - name
+                      - url
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  model:
+                    description: |-
+                      StandaloneModelSpec is the model endpoint of a standalone Agent. Every header is stated by
+                      the user; there are no defaults per api.
+                    properties:
+                      api:
+                        description: API is the wire format of the endpoint.
+                        enum:
+                        - openai
+                        - anthropic
+                        - gemini
+                        type: string
+                      baseUrl:
+                        minLength: 1
+                        pattern: ^https?://[^/\s]+
+                        type: string
+                      headers:
+                        additionalProperties:
+                          description: 'HeaderValue is one HTTP header value: a Secret
+                            key or a literal.'
+                          properties:
+                            secretKeyRef:
+                              description: SecretKeyRef identifies a key in a same-namespace
+                                Secret.
+                              properties:
+                                key:
+                                  description: Key is the data key inside the Secret.
+                                  minLength: 1
+                                  type: string
+                                name:
+                                  description: Name is the Kubernetes Secret name.
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - key
+                              - name
+                              type: object
+                            value:
+                              type: string
+                          type: object
+                          x-kubernetes-validations:
+                          - message: exactly one of secretKeyRef or value must be
+                              set
+                            rule: has(self.secretKeyRef) != has(self.value)
+                        description: |-
+                          Headers are sent to the endpoint by the control pod; the sandbox never sees them. Header
+                          names are case-insensitive and unique; host, content-length, transfer-encoding,
+                          connection, traceparent, tracestate, x-litellm-session-id, x-litellm-trace-id,
+                          x-ach-* and langfuse_* are reserved (rejected when the Agent is rendered).
+                        maxProperties: 64
+                        type: object
+                      limits:
+                        description: |-
+                          ModelLimitsSpec states the model's context and output windows when the endpoint does not
+                          advertise them.
+                        properties:
+                          context:
+                            format: int64
+                            minimum: 1
+                            type: integer
+                          output:
+                            format: int64
+                            minimum: 1
+                            type: integer
+                        required:
+                        - context
+                        - output
+                        type: object
+                      name:
+                        minLength: 1
+                        type: string
+                      params:
+                        description: Params is an open, unvalidated dict splatted
+                          to the model client.
+                        x-kubernetes-preserve-unknown-fields: true
+                      thinking:
+                        description: |-
+                          ThinkingSpec is the normalized reasoning intent each engine translates for itself
+                          (pi: models.json reasoning + --thinking; opencode: per-call providerOptions).
+                        properties:
+                          effort:
+                            type: string
+                          enabled:
+                            type: boolean
+                        type: object
+                    required:
+                    - api
+                    - baseUrl
+                    - name
+                    type: object
+                  skills:
+                    items:
+                      description: |-
+                        StandaloneSkillSpec is one archive of skills (config: capability.standalone.skills). type
+                        only builds the archive URL; headers are sent as written.
+                      properties:
+                        baseUrl:
+                          pattern: ^https?://[^/\s]+
+                          type: string
+                        headers:
+                          additionalProperties:
+                            description: 'HeaderValue is one HTTP header value: a
+                              Secret key or a literal.'
+                            properties:
+                              secretKeyRef:
+                                description: SecretKeyRef identifies a key in a same-namespace
+                                  Secret.
+                                properties:
+                                  key:
+                                    description: Key is the data key inside the Secret.
+                                    minLength: 1
+                                    type: string
+                                  name:
+                                    description: Name is the Kubernetes Secret name.
+                                    minLength: 1
+                                    type: string
+                                required:
+                                - key
+                                - name
+                                type: object
+                              value:
+                                type: string
+                            type: object
+                            x-kubernetes-validations:
+                            - message: exactly one of secretKeyRef or value must be
+                                set
+                              rule: has(self.secretKeyRef) != has(self.value)
+                          maxProperties: 64
+                          type: object
+                        name:
+                          pattern: ^[a-z0-9][a-z0-9_-]{0,62}$
+                          type: string
+                        ref:
+                          pattern: ^[A-Za-z0-9._/-]+$
+                          type: string
+                        repo:
+                          pattern: ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$
+                          type: string
+                        type:
+                          default: url
+                          enum:
+                          - url
+                          - gitlab
+                          - github
+                          - bitbucket
+                          type: string
+                        url:
+                          pattern: ^https?://[^/\s]+
+                          type: string
+                      required:
+                      - name
+                      type: object
+                      x-kubernetes-validations:
+                      - message: 'skills: type url takes url only; the other types
+                          take repo'
+                        rule: 'self.type == ''url'' ? (has(self.url) && !has(self.repo)
+                          && !has(self.ref) && !has(self.baseUrl)) : (has(self.repo)
+                          && !has(self.url))'
+                      - message: 'skills: type bitbucket is Bitbucket Cloud; use type
+                          url for a server'
+                        rule: self.type != 'bitbucket' || !has(self.baseUrl)
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - model
+                type: object
+              stt:
+                description: HermesSTTSpec is the model Hermes transcribes voice with
+                  (OpenAI /v1/audio/transcriptions).
+                properties:
+                  model:
+                    minLength: 1
+                    type: string
+                required:
+                - model
+                type: object
+              tts:
+                description: |-
+                  HermesTTSSpec is the model Hermes speaks with, served by the capability server
+                  (OpenAI /v1/audio/speech).
+                properties:
+                  instructions:
+                    description: Instructions is the speaking style. Hermes' own per-call
+                      instructions are appended to it.
+                    type: string
+                  instructionsMode:
+                    default: instructions
+                    description: |-
+                      InstructionsMode is how instructions reach the model: `instructions` sends the OpenAI field;
+                      `inline` prefixes the text with <instructions>…</instructions>, for models that ignore the
+                      field but follow inline markup (Gemini TTS behind LiteLLM).
+                    enum:
+                    - instructions
+                    - inline
+                    type: string
+                  model:
+                    minLength: 1
+                    type: string
+                  voice:
+                    type: string
+                required:
+                - model
+                type: object
             required:
-            - ach
-            - persistence
-            - proxy
-            - sandbox
-            - serviceAccountName
+            - profileRef
             type: object
+            x-kubernetes-validations:
+            - message: capabilityServer selects exactly one of standalone/ach
+              rule: 'self.capabilityServer == ''standalone'' ? (has(self.standalone)
+                && !has(self.ach)) : (has(self.ach) && !has(self.standalone))'
           status:
             properties:
               conditions:

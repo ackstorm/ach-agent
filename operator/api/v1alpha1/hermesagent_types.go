@@ -7,68 +7,64 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// HermesAchSpec is the HermesAgent's ACH Environment and credential, with the Agent's field names
-// and rules (AchServerSpec). The credential proxy hydrates the Environment into Hermes' config:
-// the models (chat, TTS, STT), the MCP servers, the skills (plugins as skills) and the instructions.
-// +kubebuilder:validation:XValidation:rule="!has(self.keyFrom.tokenExchange) || self.baseUrl.startsWith('https://')",message="ach.baseUrl must be https:// with keyFrom.tokenExchange"
-type HermesAchSpec struct {
-	// BaseURL is ACH's public URL. With tokenExchange it is also the projected token's audience.
-	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Pattern=`^https?://[^/\s]+`
-	BaseURL string `json:"baseUrl"`
-	// Environment is the ACH Environment the credential acts in.
-	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:MinLength=1
-	Environment string `json:"environment"`
-	// +kubebuilder:validation:Required
-	KeyFrom AchKeyFrom `json:"keyFrom"`
-	// +kubebuilder:validation:Required
-	Model HermesModelSpec `json:"model"`
-	// TTS is the Environment model Hermes speaks with (OpenAI /v1/audio/speech).
-	// +optional
-	TTS *HermesModelSpec `json:"tts,omitempty"`
-	// STT is the Environment model Hermes transcribes voice with (OpenAI /v1/audio/transcriptions).
-	// +optional
-	STT *HermesModelSpec `json:"stt,omitempty"`
-}
-
-// HermesModelSpec is the Environment model Hermes uses, over the OpenAI wire.
-type HermesModelSpec struct {
-	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:MinLength=1
-	Name string `json:"name"`
-}
-
 // HermesPersistenceSpec is the PVC that holds Hermes' home: memory, skills, sessions, cron jobs.
 type HermesPersistenceSpec struct {
 	// +kubebuilder:validation:Required
 	Volume WorkspaceVolumeSpec `json:"volume"`
 }
 
-// HermesProxySpec is the per-HermesAgent pod that holds the ACH credential.
-type HermesProxySpec struct {
-	// Image is the ach-agent control image; the proxy runs `ach-runtime credential-proxy`.
+// HermesTTSSpec is the model Hermes speaks with, served by the capability server
+// (OpenAI /v1/audio/speech).
+type HermesTTSSpec struct {
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
-	Image string `json:"image"`
+	Model string `json:"model"`
+	// +optional
+	Voice string `json:"voice,omitempty"`
+	// Instructions is the speaking style. Hermes' own per-call instructions are appended to it.
+	// +optional
+	Instructions string `json:"instructions,omitempty"`
+	// InstructionsMode is how instructions reach the model: `instructions` sends the OpenAI field;
+	// `inline` prefixes the text with <instructions>…</instructions>, for models that ignore the
+	// field but follow inline markup (Gemini TTS behind LiteLLM).
+	// +optional
+	// +kubebuilder:default=instructions
+	// +kubebuilder:validation:Enum=instructions;inline
+	InstructionsMode string `json:"instructionsMode,omitempty"`
+}
+
+// HermesSTTSpec is the model Hermes transcribes voice with (OpenAI /v1/audio/transcriptions).
+type HermesSTTSpec struct {
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	Model string `json:"model"`
 }
 
 // HermesAgentSpec runs NousResearch Hermes Agent (`hermes gateway run`) as a long-running
-// OpenShell sandbox. Its model and MCP calls go through a credential proxy, so no ACH credential
-// enters the sandbox.
+// OpenShell sandbox. Its model, MCP and voice calls go through a credential proxy that holds
+// every credential, with or without ACH, as an Agent's control pod does.
+// +kubebuilder:validation:XValidation:rule="self.capabilityServer == 'standalone' ? (has(self.standalone) && !has(self.ach)) : (has(self.ach) && !has(self.standalone))",message="capabilityServer selects exactly one of standalone/ach"
 type HermesAgentSpec struct {
 	// +kubebuilder:validation:Required
-	Ach HermesAchSpec `json:"ach"`
-	// ServiceAccountName runs the proxy pod; with tokenExchange the KeyGrant names it as
-	// <namespace>/<serviceAccountName>.
-	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:MinLength=1
-	ServiceAccountName string `json:"serviceAccountName"`
-	// +kubebuilder:validation:Required
-	Proxy HermesProxySpec `json:"proxy"`
-	// Config is Hermes-only config.yaml settings. At every sandbox start the keys ACH owns (model,
-	// the Environment's MCP servers, skills.external_dirs, agent.system_prompt when the Environment
-	// has instructions) are set on top of it; edits Hermes makes to config.yaml do not survive.
+	ProfileRef LocalObjectRef `json:"profileRef"`
+	// CapabilityServer selects where the model and tools come from.
+	// +kubebuilder:default=standalone
+	// +kubebuilder:validation:Enum=standalone;ach
+	CapabilityServer string `json:"capabilityServer,omitempty"`
+	// Standalone is the model and MCP servers, configured directly. Only `api: openai` and no
+	// `params`: Hermes speaks the OpenAI wire.
+	// +optional
+	Standalone *StandaloneSpec `json:"standalone,omitempty"`
+	// Ach hydrates the model, MCP servers, skills and instructions from an ACH Environment.
+	// +optional
+	Ach *AchServerSpec `json:"ach,omitempty"`
+	// +optional
+	TTS *HermesTTSSpec `json:"tts,omitempty"`
+	// +optional
+	STT *HermesSTTSpec `json:"stt,omitempty"`
+	// Config is Hermes' config.yaml. The keys the operator sets (model, tts and stt endpoints and
+	// models, the capability's MCP servers, the skills directory) are rewritten on top of it at
+	// every sandbox start.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +kubebuilder:validation:Schemaless
@@ -78,10 +74,12 @@ type HermesAgentSpec struct {
 	// (TELEGRAM_BOT_TOKEN, SLACK_BOT_TOKEN, ...).
 	// +optional
 	SecretRef *LocalObjectRef `json:"secretRef,omitempty"`
-	// +kubebuilder:validation:Required
-	Sandbox ProfileSandboxSpec `json:"sandbox"`
-	// +kubebuilder:validation:Required
-	Persistence HermesPersistenceSpec `json:"persistence"`
+	// Sandbox overrides the profile's sandbox, per field.
+	// +optional
+	Sandbox *AgentSandboxSpec `json:"sandbox,omitempty"`
+	// Persistence replaces the profile's whole. One of them must set it.
+	// +optional
+	Persistence *HermesPersistenceSpec `json:"persistence,omitempty"`
 }
 
 type HermesAgentStatus struct {

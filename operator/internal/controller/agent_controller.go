@@ -9,9 +9,6 @@ package controller
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -594,47 +591,9 @@ func (r *AgentReconciler) deriveWorkloadReady(ctx context.Context, a *achv1alpha
 	setCond(conds, condWorkloadReady, metav1.ConditionFalse, "PodNotReady", "no current-generation pod is Ready", a.Generation)
 }
 
-// hashSecrets returns a salted (HMAC keyed by the Agent UID) digest over the .Data of the
-// referenced Secret keys. A content rotation rolls the pod; the digest
-// is not reversible to the token values. Reads via APIReader (uncached).
+// hashSecrets digests the referenced Secret keys; see the package-level hashSecrets.
 func (r *AgentReconciler) hashSecrets(ctx context.Context, a *achv1alpha1.Agent, refSecrets map[string][]string) (string, error) {
-	// name → keys to hash (identity secret's key + each channel secret's referenced keys).
-	want := map[string]map[string]struct{}{}
-	add := func(name, key string) {
-		if want[name] == nil {
-			want[name] = map[string]struct{}{}
-		}
-		want[name][key] = struct{}{}
-	}
-	for name, keys := range refSecrets {
-		for _, k := range keys {
-			add(name, k)
-		}
-	}
-	names := slices.Sorted(maps.Keys(want))
-
-	mac := hmac.New(sha256.New, []byte(a.UID))
-	for _, name := range names {
-		var s corev1.Secret
-		if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: a.Namespace, Name: name}, &s); err != nil {
-			if apierrors.IsNotFound(err) {
-				mac.Write([]byte(name))
-				mac.Write([]byte("\x00missing\x00"))
-				continue
-			}
-			return "", err
-		}
-		keys := slices.Sorted(maps.Keys(want[name]))
-		for _, k := range keys {
-			mac.Write([]byte(name))
-			mac.Write([]byte{0})
-			mac.Write([]byte(k))
-			mac.Write([]byte{0})
-			mac.Write(s.Data[k]) // absent key → nil bytes; content rotation still changes the mac
-			mac.Write([]byte{0})
-		}
-	}
-	return hex.EncodeToString(mac.Sum(nil))[:16], nil
+	return hashSecrets(ctx, r.APIReader, a.Namespace, a.UID, refSecrets)
 }
 
 // finish merges this-pass conditions, forces any un-evaluated required condition to Unknown

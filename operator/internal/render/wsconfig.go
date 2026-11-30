@@ -356,12 +356,12 @@ func renderThinking(t *v1.ThinkingSpec) *ThinkingBlock {
 	return &ThinkingBlock{Enabled: t.Enabled, Effort: t.Effort}
 }
 
-// renderCapability builds capability{} and the env bindings its header and key aliases need.
-func renderCapability(a *v1.Agent) (WSCapabilityBlock, []EnvBinding, error) {
-	cap := WSCapabilityBlock{Server: a.Spec.CapabilityServer, Filter: renderFilterV1(a.Spec.Filter)}
-	switch a.Spec.CapabilityServer {
+// RenderCapability builds capability{} and the env bindings its header and key aliases need.
+func RenderCapability(server string, standalone *v1.StandaloneSpec, achSpec *v1.AchServerSpec, filter *v1.FilterSpec) (WSCapabilityBlock, []EnvBinding, error) {
+	cap := WSCapabilityBlock{Server: server, Filter: renderFilterV1(filter)}
+	switch server {
 	case "ach":
-		ach := a.Spec.Ach
+		ach := achSpec
 		if ach == nil {
 			return cap, nil, fmt.Errorf("capabilityServer ach needs spec.ach")
 		}
@@ -397,7 +397,7 @@ func renderCapability(a *v1.Agent) (WSCapabilityBlock, []EnvBinding, error) {
 		return cap, nil, fmt.Errorf("spec.ach.keyFrom needs tokenExchange or secretKeyRef")
 	case "standalone", "":
 		cap.Server = "standalone"
-		st := a.Spec.Standalone
+		st := standalone
 		if st == nil {
 			return cap, nil, fmt.Errorf("capabilityServer standalone needs spec.standalone")
 		}
@@ -431,7 +431,7 @@ func renderCapability(a *v1.Agent) (WSCapabilityBlock, []EnvBinding, error) {
 		cap.Standalone = &WSStandalone{Model: model, McpServers: servers, Skills: skills}
 		return cap, append(append(env, bindings...), skillEnv...), nil
 	}
-	return cap, nil, fmt.Errorf("unknown capabilityServer %q", a.Spec.CapabilityServer)
+	return cap, nil, fmt.Errorf("unknown capabilityServer %q", server)
 }
 
 // renderMcpServers renders the MCP servers stated on the Agent under spec.<where>, with the
@@ -490,7 +490,7 @@ func renderSkills(specs []v1.StandaloneSkillSpec) ([]WSSkill, []EnvBinding, erro
 // validation (ValidateRuntimeStorage) is a separate check the controller runs against the
 // resolved WSConfig.
 func Render(p v1.AgentProfile, a v1.Agent) (WSConfig, []EnvBinding, error) {
-	capability, bindings, err := renderCapability(&a)
+	capability, bindings, err := RenderCapability(a.Spec.CapabilityServer, a.Spec.Standalone, a.Spec.Ach, a.Spec.Filter)
 	if err != nil {
 		return WSConfig{}, nil, err
 	}

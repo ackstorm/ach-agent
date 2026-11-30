@@ -16,6 +16,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,6 +26,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	achv1alpha1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
 	"github.com/ackstorm/ach-agent/operator/internal/openshell"
@@ -34,6 +37,7 @@ import (
 // +kubebuilder:rbac:groups=ach-agent.ackstorm.ai,resources=hermesagents,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=ach-agent.ackstorm.ai,resources=hermesagents/finalizers,verbs=update
 // +kubebuilder:rbac:groups=ach-agent.ackstorm.ai,resources=hermesagents/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=ach-agent.ackstorm.ai,resources=hermesprofiles,verbs=get;list;watch
 
 const (
 	hermesOwnerKind    = "HermesAgent"
@@ -44,7 +48,52 @@ const (
 	hermesUserHome     = "/sandbox/ach/home"
 	condHermesReady    = "Ready"
 	hermesRequeueAfter = 30 * time.Second
+
+	hermesConfigHashAnnotation = "ach-agent.ackstorm.ai/config-hash"
 )
+
+// hermesResolved is a HermesAgent laid over its HermesProfile: what the proxy and the sandbox
+// are built from.
+type hermesResolved struct {
+	Proxy       achv1alpha1.HermesProxySpec
+	OpenShell   achv1alpha1.OpenShellSpec
+	AgentPolicy *apiextensionsv1.JSON
+	Persistence *achv1alpha1.HermesPersistenceSpec
+	Capability  render.WSCapabilityBlock
+	Bindings    []render.EnvBinding
+}
+
+func resolveHermes(p achv1alpha1.HermesProfile, h achv1alpha1.HermesAgent) (hermesResolved, error) {
+	r := hermesResolved{Proxy: p.Spec.Proxy, Persistence: p.Spec.Persistence}
+	var agentOS *achv1alpha1.AgentOpenShellSpec
+	if s := h.Spec.Sandbox; s != nil && s.OpenShell != nil {
+		agentOS, r.AgentPolicy = s.OpenShell, s.OpenShell.Policy
+	}
+	r.OpenShell = render.ResolveOpenShell(p.Spec.Sandbox.OpenShell, agentOS)
+	if h.Spec.Persistence != nil {
+		r.Persistence = h.Spec.Persistence
+	}
+	if r.Persistence == nil {
+		return r, errors.New("persistence: set it on the HermesAgent or its HermesProfile")
+	}
+	capability, bindings, err := render.RenderCapability(h.Spec.CapabilityServer, h.Spec.Standalone, h.Spec.Ach, nil)
+	if err != nil {
+		return r, err
+	}
+	if name, api, params := hermesModel(capability); api != render.DefaultModelType || len(params) > 0 {
+		return r, fmt.Errorf("model %s: Hermes needs api openai and no params", name)
+	}
+	r.Capability, r.Bindings = capability, bindings
+	return r, nil
+}
+
+// hermesModel is the name, wire type and params of the capability's chat model.
+func hermesModel(c render.WSCapabilityBlock) (name, api string, params map[string]any) {
+	if c.Ach != nil {
+		return c.Ach.Model.Name, c.Ach.Model.Type, c.Ach.Model.Params
+	}
+	return c.Standalone.Model.Name, c.Standalone.Model.Type, c.Standalone.Model.Params
+}
 
 // HermesAgentReconciler runs each HermesAgent as a credential-proxy StatefulSet plus one
 // OpenShell sandbox. Gateway sandboxes raise no Kubernetes events, so it requeues on a timer.
@@ -74,6 +123,17 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{Requeue: true}, r.Client.Update(ctx, &h)
 	}
 
+	var profile achv1alpha1.HermesProfile
+	if err := r.Client.Get(ctx, types.NamespacedName{Namespace: h.Namespace, Name: h.Spec.ProfileRef.Name}, &profile); err != nil {
+		if apierrors.IsNotFound(err) {
+			return r.status(ctx, &h, "ProfileNotFound", fmt.Sprintf("HermesProfile %q not found", h.Spec.ProfileRef.Name))
+		}
+		return ctrl.Result{}, err
+	}
+	resolved, err := resolveHermes(profile, h)
+	if err != nil {
+		return r.status(ctx, &h, "InvalidSpec", err.Error())
+	}
 	if err := ensureKeySecret(ctx, r.Client, r.APIReader, r.Scheme, &h, hermesOwnerKind, hermesLabels(&h)); err != nil {
 		return r.status(ctx, &h, "KeySecretFailed", err.Error())
 	}
@@ -85,17 +145,32 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err != nil {
 		return r.status(ctx, &h, "SecretsUnresolved", err.Error())
 	}
-	sts, err := r.applyProxy(ctx, &h, userConfig)
+	proxyEnv := hermesProxyEnv(&h, resolved, userConfig)
+	refs := map[string][]string{}
+	for _, b := range resolved.Bindings {
+		if b.SecretKeyRef != nil {
+			refs[b.SecretKeyRef.Name] = append(refs[b.SecretKeyRef.Name], b.SecretKeyRef.Key)
+		}
+	}
+	secretHash, err := hashSecrets(ctx, r.APIReader, h.Namespace, h.UID, refs)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	envJSON, err := json.Marshal(proxyEnv)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	sts, err := r.applyProxy(ctx, &h, resolved, proxyEnv, computeConfigHash(nil, envJSON, resolved.Proxy.Image, secretHash))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	sum := sha256.New()
-	// The bundle is fetched at sandbox start: a change to what it renders from, or to the start
-	// command, replaces the sandbox.
-	_ = json.NewEncoder(sum).Encode([]any{env, h.Spec.Sandbox.OpenShell, h.Spec.Ach, h.Spec.Config, openshell.HermesCommand})
+	// The bundle is fetched at sandbox start: a change to what the proxy renders it from, to the
+	// sandbox or to the start command replaces the sandbox. A rotated proxy Secret does not.
+	_ = json.NewEncoder(sum).Encode([]any{env, resolved.OpenShell, resolved.AgentPolicy, proxyEnv, openshell.HermesCommand})
 	ready, phase, err := r.Sandboxes.EnsureHermes(ctx, r.APIReader, r.Client, openshell.HermesSandbox{
-		Owner: client.ObjectKeyFromObject(&h), UID: h.UID, OpenShell: h.Spec.Sandbox.OpenShell,
-		Volume: h.Spec.Persistence.Volume, Env: env,
+		Owner: client.ObjectKeyFromObject(&h), UID: h.UID, OpenShell: resolved.OpenShell, AgentPolicy: resolved.AgentPolicy,
+		Volume: resolved.Persistence.Volume, Env: env,
 		ProxyHost: hermesProxyHost(&h), ProxyPort: uint32(hermesProxyPort),
 		Hash: hex.EncodeToString(sum.Sum(nil))[:16],
 	})
@@ -154,14 +229,14 @@ func hermesUserConfig(h *achv1alpha1.HermesAgent) (string, error) {
 	return cfg.String(), nil
 }
 
-func (r *HermesAgentReconciler) applyProxy(ctx context.Context, h *achv1alpha1.HermesAgent, userConfig string) (*appsv1.StatefulSet, error) {
+func (r *HermesAgentReconciler) applyProxy(ctx context.Context, h *achv1alpha1.HermesAgent, res hermesResolved, env []corev1.EnvVar, configHash string) (*appsv1.StatefulSet, error) {
 	svc := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: hermesProxyName(h), Namespace: h.Namespace, Labels: hermesLabels(h)},
 		Spec: corev1.ServiceSpec{Selector: hermesLabels(h), Ports: []corev1.ServicePort{{
 			Name: "http", Port: hermesProxyPort, TargetPort: intstr.FromInt32(hermesProxyPort),
 		}}},
 	}
-	sts := buildHermesProxy(h, userConfig)
+	sts := buildHermesProxy(h, res, env, configHash)
 	for _, desired := range []client.Object{svc, sts} {
 		existing := desired.DeepCopyObject().(client.Object)
 		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, existing, func() error {
@@ -177,43 +252,65 @@ func (r *HermesAgentReconciler) applyProxy(ctx context.Context, h *achv1alpha1.H
 	return sts, nil
 }
 
-func buildHermesProxy(h *achv1alpha1.HermesAgent, userConfig string) *appsv1.StatefulSet {
-	one, uid := int32(1), agentUID
-	falseVal, trueVal := false, true
-	secretEnv := func(name, secret, key string) corev1.EnvVar {
-		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: key}}}
+// hermesProxyEnv is the proxy container env: the capability block, Hermes' config and voice
+// models, the proxy bearer and one variable per capability env binding.
+func hermesProxyEnv(h *achv1alpha1.HermesAgent, res hermesResolved, userConfig string) []corev1.EnvVar {
+	compact := func(v any) string {
+		b, _ := json.Marshal(v) // plain structs and decoded JSON: Marshal cannot fail
+		return string(b)
 	}
 	env := []corev1.EnvVar{
-		{Name: "ACH_BASE_URL", Value: h.Spec.Ach.BaseURL},
-		{Name: "ACH_ENVIRONMENT", Value: h.Spec.Ach.Environment},
 		{Name: "ACH_AGENT_NAME", Value: h.Name},
-		{Name: "HERMES_MODEL", Value: h.Spec.Ach.Model.Name},
+		{Name: "HERMES_CAPABILITY", Value: compact(res.Capability)},
 		{Name: "HERMES_CONFIG", Value: userConfig},
-		secretEnv(hermesProxyBearer, workspaceKeySecretName(string(h.UID)), workspaceKeyDataKey),
 	}
-	if m := h.Spec.Ach.TTS; m != nil {
-		env = append(env, corev1.EnvVar{Name: "HERMES_TTS_MODEL", Value: m.Name})
+	if h.Spec.TTS != nil {
+		env = append(env, corev1.EnvVar{Name: "HERMES_TTS", Value: compact(h.Spec.TTS)})
 	}
-	if m := h.Spec.Ach.STT; m != nil {
-		env = append(env, corev1.EnvVar{Name: "HERMES_STT_MODEL", Value: m.Name})
+	if h.Spec.STT != nil {
+		env = append(env, corev1.EnvVar{Name: "HERMES_STT", Value: compact(h.Spec.STT)})
 	}
+	env = append(env, secretEnvVar(hermesProxyBearer, workspaceKeySecretName(string(h.UID)), workspaceKeyDataKey))
+	for _, b := range res.Bindings {
+		switch {
+		case b.SecretKeyRef != nil:
+			env = append(env, secretEnvVar(b.Name, b.SecretKeyRef.Name, b.SecretKeyRef.Key))
+		case b.Value != nil:
+			env = append(env, corev1.EnvVar{Name: b.Name, Value: *b.Value})
+		}
+	}
+	return env
+}
+
+func secretEnvVar(name, secret, key string) corev1.EnvVar {
+	return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: key}}}
+}
+
+// buildHermesProxy is the proxy StatefulSet. The config-hash pod annotation covers what the pod
+// template does not show: the contents of the Secrets its env references.
+func buildHermesProxy(h *achv1alpha1.HermesAgent, res hermesResolved, env []corev1.EnvVar, configHash string) *appsv1.StatefulSet {
+	one, uid := int32(1), agentUID
+	falseVal, trueVal := false, true
 	volumes := []corev1.Volume{{Name: tmpVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	mounts := []corev1.VolumeMount{{Name: tmpVolumeName, MountPath: tmpMountDir}}
-	if x := h.Spec.Ach.KeyFrom.TokenExchange; x != nil {
+	if ach := h.Spec.Ach; ach != nil && ach.KeyFrom.TokenExchange != nil {
 		exp := achTokenExpirationSeconds
-		env = append(env, corev1.EnvVar{Name: "ACH_EXCHANGE_IDENTITY", Value: x.Identity},
-			corev1.EnvVar{Name: "ACH_EXCHANGE_TOKEN_PATH", Value: render.AchTokenPath})
 		volumes = append(volumes, corev1.Volume{Name: achTokenVolumeName, VolumeSource: corev1.VolumeSource{
 			Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{
 				ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-					Audience: render.ExchangeAudience(h.Spec.Ach.BaseURL), ExpirationSeconds: &exp, Path: render.AchTokenFile,
+					Audience: render.ExchangeAudience(ach.BaseURL), ExpirationSeconds: &exp, Path: render.AchTokenFile,
 				},
 			}}},
 		}})
 		mounts = append(mounts, corev1.VolumeMount{Name: achTokenVolumeName, MountPath: render.AchTokenDir, ReadOnly: true})
-	} else if ref := h.Spec.Ach.KeyFrom.SecretKeyRef; ref != nil {
-		env = append(env, secretEnv("ACH_KEY", ref.Name, ref.Key))
+	}
+	resources := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: defaultCPURequest.DeepCopy(), corev1.ResourceMemory: defaultMemoryRequest.DeepCopy()},
+		Limits:   corev1.ResourceList{corev1.ResourceCPU: defaultCPULimit.DeepCopy(), corev1.ResourceMemory: defaultMemoryLimit.DeepCopy()},
+	}
+	if res.Proxy.Resources != nil {
+		resources = *res.Proxy.Resources.DeepCopy()
 	}
 	probe := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
 		Path: "/healthz", Port: intstr.FromInt32(hermesProxyPort)}}, PeriodSeconds: 5}
@@ -226,9 +323,12 @@ func buildHermesProxy(h *achv1alpha1.HermesAgent, userConfig string) *appsv1.Sta
 			ServiceName: hermesProxyName(h),
 			Selector:    &metav1.LabelSelector{MatchLabels: hermesLabels(h)},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: podLabels},
+				ObjectMeta: metav1.ObjectMeta{Labels: podLabels, Annotations: map[string]string{hermesConfigHashAnnotation: configHash}},
 				Spec: corev1.PodSpec{
-					ServiceAccountName:           h.Spec.ServiceAccountName,
+					ServiceAccountName:           res.Proxy.ServiceAccountName,
+					NodeSelector:                 res.Proxy.NodeSelector,
+					Tolerations:                  res.Proxy.Tolerations,
+					ImagePullSecrets:             res.Proxy.ImagePullSecrets,
 					AutomountServiceAccountToken: &falseVal,
 					EnableServiceLinks:           &falseVal,
 					SecurityContext: &corev1.PodSecurityContext{
@@ -238,15 +338,12 @@ func buildHermesProxy(h *achv1alpha1.HermesAgent, userConfig string) *appsv1.Sta
 					Volumes: volumes,
 					Containers: []corev1.Container{{
 						Name:    componentProxy,
-						Image:   h.Spec.Proxy.Image,
+						Image:   res.Proxy.Image,
 						Command: []string{"python", "-m", "ach_runtime", "credential-proxy", "--port", fmt.Sprint(hermesProxyPort)},
 						Ports:   []corev1.ContainerPort{{Name: "http", ContainerPort: hermesProxyPort, Protocol: corev1.ProtocolTCP}},
 						Env:     env, VolumeMounts: mounts,
 						ReadinessProbe: probe, LivenessProbe: probe,
-						Resources: corev1.ResourceRequirements{
-							Requests: corev1.ResourceList{corev1.ResourceCPU: defaultCPURequest.DeepCopy(), corev1.ResourceMemory: defaultMemoryRequest.DeepCopy()},
-							Limits:   corev1.ResourceList{corev1.ResourceCPU: defaultCPULimit.DeepCopy(), corev1.ResourceMemory: defaultMemoryLimit.DeepCopy()},
-						},
+						Resources: resources,
 						SecurityContext: &corev1.SecurityContext{
 							ReadOnlyRootFilesystem: &trueVal, AllowPrivilegeEscalation: &falseVal,
 							Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
@@ -305,6 +402,21 @@ func (r *HermesAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&achv1alpha1.HermesAgent{}).
 		Owns(&appsv1.StatefulSet{}).
+		Watches(&achv1alpha1.HermesProfile{}, handler.EnqueueRequestsFromMapFunc(r.hermesAgentsForProfile)).
 		Named("hermesagent").
 		Complete(r)
+}
+
+func (r *HermesAgentReconciler) hermesAgentsForProfile(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list achv1alpha1.HermesAgentList
+	if err := r.Client.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.ProfileRef.Name == obj.GetName() {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return reqs
 }

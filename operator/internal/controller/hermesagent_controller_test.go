@@ -3,12 +3,16 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
 )
@@ -100,5 +104,89 @@ func TestHermesProxySecretRefsIncludeKeySecret(t *testing.T) {
 	refs := hermesProxySecretRefs(&h, r)
 	if !slices.Contains(refs[workspaceKeySecretName(string(h.UID))], workspaceKeyDataKey) || !slices.Contains(refs["llm"], "token") {
 		t.Fatalf("refs %v", refs)
+	}
+}
+
+func telegramFixture() (v1.HermesProfile, v1.HermesAgent) {
+	p, h := hermesFixture()
+	h.Spec.Channels = []v1.HermesChannelSpec{{Name: "tg", Type: "telegram", Telegram: &v1.HermesTelegramSpec{
+		BotToken:     v1.ChannelTokenSpec{SecretRef: v1.SecretKeyRef{Name: "tg", Key: "token"}},
+		AllowedUsers: []string{"1", "2"}, HomeChannel: "1"}}}
+	return p, h
+}
+
+func TestTelegramTokenGoesToTheProxyOnly(t *testing.T) {
+	p, h := telegramFixture()
+	h.Spec.SecretRef = &v1.LocalObjectRef{Name: "extra"}
+	r, err := resolveHermes(p, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := envOf(buildHermesProxy(&h, r, hermesProxyEnv(&h, r, "{}"), "x").Spec.Template.Spec.Containers[0])
+	if ref := proxy["TELEGRAM_BOT_TOKEN"].ValueFrom; ref == nil || ref.SecretKeyRef.Name != "tg" || ref.SecretKeyRef.Key != "token" {
+		t.Fatalf("proxy token %+v", proxy["TELEGRAM_BOT_TOKEN"])
+	}
+	if refs := hermesProxySecretRefs(&h, r); !slices.Contains(refs["tg"], "token") {
+		t.Fatalf("rotation of the token must restart the proxy: %v", refs)
+	}
+
+	reader := fake.NewClientBuilder().WithObjects(
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: workspaceKeySecretName("u1"), Namespace: "ns"},
+			Data: map[string][]byte{workspaceKeyDataKey: []byte("bearer")}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "extra", Namespace: "ns"}, Data: map[string][]byte{"HERMES_X": []byte("1")}},
+	).Build()
+	rec := &HermesAgentReconciler{APIReader: reader}
+	env, err := rec.sandboxEnv(context.Background(), &h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"TELEGRAM_BOT_TOKEN": "bearer", "TELEGRAM_ALLOWED_USERS": "1,2", "TELEGRAM_HOME_CHANNEL": "1",
+		"HERMES_TELEGRAM_DISABLE_FALLBACK_IPS": "1", "HERMES_X": "1"}
+	for k, v := range want {
+		if env[k] != v {
+			t.Fatalf("sandbox env %s = %q, want %q", k, env[k], v)
+		}
+	}
+}
+
+func TestSecretRefCannotSetAChannelsEnv(t *testing.T) {
+	_, h := telegramFixture()
+	h.Spec.SecretRef = &v1.LocalObjectRef{Name: "extra"}
+	reader := fake.NewClientBuilder().WithObjects(
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "extra", Namespace: "ns"},
+			Data: map[string][]byte{"TELEGRAM_BOT_TOKEN": []byte("123:real")}},
+	).Build()
+	_, err := (&HermesAgentReconciler{APIReader: reader}).sandboxEnv(context.Background(), &h)
+	if !errors.Is(err, errChannelEnv) || strings.Contains(err.Error(), "123:real") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestHermesChannelsCEL(t *testing.T) {
+	tg := func(name string) v1.HermesChannelSpec {
+		return v1.HermesChannelSpec{Name: name, Type: "telegram", Telegram: &v1.HermesTelegramSpec{
+			BotToken: v1.ChannelTokenSpec{SecretRef: v1.SecretKeyRef{Name: "tg", Key: "token"}}}}
+	}
+	for name, tc := range map[string]struct {
+		channels []v1.HermesChannelSpec
+		ok       bool
+	}{
+		"one telegram":           {[]v1.HermesChannelSpec{tg("a")}, true},
+		"two telegram":           {[]v1.HermesChannelSpec{tg("a"), tg("b")}, false},
+		"telegram without block": {[]v1.HermesChannelSpec{{Name: "a", Type: "telegram"}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, h := hermesFixture()
+			h.ObjectMeta = metav1.ObjectMeta{Name: "h-cel", Namespace: WatchNamespace}
+			h.Spec.ProfileRef = v1.LocalObjectRef{Name: "none"}
+			h.Spec.Channels = tc.channels
+			err := k8sClient.Create(context.Background(), &h)
+			if err == nil {
+				_ = k8sClient.Delete(context.Background(), &h)
+			}
+			if (err == nil) != tc.ok {
+				t.Fatalf("accepted=%v want %v: %v", err == nil, tc.ok, err)
+			}
+		})
 	}
 }

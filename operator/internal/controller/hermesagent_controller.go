@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -142,6 +143,9 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return r.status(ctx, &h, "InvalidConfig", err.Error())
 	}
 	env, err := r.sandboxEnv(ctx, &h)
+	if errors.Is(err, errChannelEnv) {
+		return r.status(ctx, &h, "InvalidSpec", err.Error())
+	}
 	if err != nil {
 		return r.status(ctx, &h, "SecretsUnresolved", err.Error())
 	}
@@ -194,6 +198,11 @@ func (r *HermesAgentReconciler) sandboxEnv(ctx context.Context, h *achv1alpha1.H
 		if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: h.Namespace, Name: ref.Name}, &s); err != nil {
 			return nil, fmt.Errorf("secretRef %s: %w", ref.Name, err)
 		}
+		for k := range s.Data {
+			if owner := channelOwning(h, k); owner != "" {
+				return nil, fmt.Errorf("secretRef %s key %s: %w %s", ref.Name, k, errChannelEnv, owner)
+			}
+		}
 		for k, v := range s.Data {
 			env[k] = string(v)
 		}
@@ -208,7 +217,46 @@ func (r *HermesAgentReconciler) sandboxEnv(ctx context.Context, h *achv1alpha1.H
 		"ACH_PROXY_URL":   fmt.Sprintf("http://%s:%d", hermesProxyHost(h), hermesProxyPort),
 		hermesProxyBearer: string(key.Data[workspaceKeyDataKey]),
 	})
+	if tg := telegramChannel(h); tg != nil {
+		// Hermes sends the proxy's bearer as its bot token; the proxy swaps in the real one.
+		env["TELEGRAM_BOT_TOKEN"] = env[hermesProxyBearer]
+		setNonEmpty(env, "TELEGRAM_ALLOWED_USERS", strings.Join(tg.AllowedUsers, ","))
+		setNonEmpty(env, "TELEGRAM_HOME_CHANNEL", tg.HomeChannel)
+		// The adapter otherwise spends its connect timeout discovering api.telegram.org IPs over DoH.
+		env["HERMES_TELEGRAM_DISABLE_FALLBACK_IPS"] = "1"
+	}
 	return env, nil
+}
+
+// errChannelEnv refuses a secretRef key that a configured channel sets: the channel owns it.
+var errChannelEnv = errors.New("is set by spec.channels")
+
+// channelEnvPrefix is the sandbox env each channel type owns.
+var channelEnvPrefix = map[string]string{"telegram": "TELEGRAM_"}
+
+// channelOwning names the configured channel that owns env var k, "" when none does.
+func channelOwning(h *achv1alpha1.HermesAgent, k string) string {
+	for _, c := range h.Spec.Channels {
+		if strings.HasPrefix(k, channelEnvPrefix[c.Type]) {
+			return c.Name
+		}
+	}
+	return ""
+}
+
+func telegramChannel(h *achv1alpha1.HermesAgent) *achv1alpha1.HermesTelegramSpec {
+	for _, c := range h.Spec.Channels {
+		if c.Telegram != nil {
+			return c.Telegram
+		}
+	}
+	return nil
+}
+
+func setNonEmpty(env map[string]string, k, v string) {
+	if v != "" {
+		env[k] = v
+	}
 }
 
 // hermesUserConfig is spec.config as compact JSON for the proxy, "{}" when unset.
@@ -247,7 +295,7 @@ func (r *HermesAgentReconciler) applyProxy(ctx context.Context, h *achv1alpha1.H
 }
 
 // hermesProxyEnv is the proxy container env: the capability block, Hermes' config and voice
-// models, the proxy bearer and one variable per capability env binding.
+// models, the proxy bearer, the channel tokens and one variable per capability env binding.
 func hermesProxyEnv(h *achv1alpha1.HermesAgent, res hermesResolved, userConfig string) []corev1.EnvVar {
 	compact := func(v any) string {
 		b, _ := json.Marshal(v) // plain structs and decoded JSON: Marshal cannot fail
@@ -265,6 +313,9 @@ func hermesProxyEnv(h *achv1alpha1.HermesAgent, res hermesResolved, userConfig s
 		env = append(env, corev1.EnvVar{Name: "HERMES_STT", Value: compact(h.Spec.STT)})
 	}
 	env = append(env, secretEnvVar(hermesProxyBearer, workspaceKeySecretName(string(h.UID)), workspaceKeyDataKey))
+	if tg := telegramChannel(h); tg != nil {
+		env = append(env, secretEnvVar("TELEGRAM_BOT_TOKEN", tg.BotToken.SecretRef.Name, tg.BotToken.SecretRef.Key))
+	}
 	for _, b := range res.Bindings {
 		switch {
 		case b.SecretKeyRef != nil:
@@ -277,10 +328,14 @@ func hermesProxyEnv(h *achv1alpha1.HermesAgent, res hermesResolved, userConfig s
 }
 
 // hermesProxySecretRefs is every Secret key the proxy env references: the per-agent key behind
-// ACH_PROXY_TOKEN (recreated with a new value when deleted) and each capability binding.
+// ACH_PROXY_TOKEN (recreated with a new value when deleted), the channel tokens and each
+// capability binding.
 func hermesProxySecretRefs(h *achv1alpha1.HermesAgent, res hermesResolved) map[string][]string {
 	key := workspaceKeySecretName(string(h.UID))
 	refs := map[string][]string{key: {workspaceKeyDataKey}}
+	if tg := telegramChannel(h); tg != nil {
+		refs[tg.BotToken.SecretRef.Name] = append(refs[tg.BotToken.SecretRef.Name], tg.BotToken.SecretRef.Key)
+	}
 	for _, b := range res.Bindings {
 		if b.SecretKeyRef != nil {
 			refs[b.SecretKeyRef.Name] = append(refs[b.SecretKeyRef.Name], b.SecretKeyRef.Key)

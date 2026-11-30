@@ -40,7 +40,7 @@ from pydantic import BaseModel, Field, ValidationError
 from ach_runtime.facades._proxy import ProcessIdentity, with_identity_headers
 
 if TYPE_CHECKING:
-    from ach_runtime.config.schema import RuntimeConfig
+    from ach_runtime.config.schema import RuntimeConfig, StandaloneServer
 
 log = logging.getLogger(__name__)
 
@@ -378,15 +378,14 @@ class HydrationInput:
         )
 
 
-def standalone_catalog(config: RuntimeConfig) -> HydratedCatalog:
+def standalone_catalog(server: StandaloneServer, environment: str) -> HydratedCatalog:
     """Catalog for capability.server 'standalone': the configured model and MCP servers only."""
-    server = config.capability.standalone
     limits = server.model.limits
     metadata = (
         None if limits is None else ModelMetadata(context_limit=limits.context, output_limit=limits.output)
     )
     return HydratedCatalog(
-        environment=config.identity_environment,
+        environment=environment,
         model=HydratedModel(id=server.model.name, endpoint=server.model.base_url, metadata=metadata),
         mcp_servers=tuple(McpServerEntry(id=item.name, endpoint=item.url) for item in server.mcp_servers),
         skills=(),

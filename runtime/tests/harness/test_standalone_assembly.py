@@ -28,7 +28,8 @@ def _config():
 
 
 def test_standalone_catalog_comes_from_config():
-    catalog = standalone_catalog(_config())
+    config = _config()
+    catalog = standalone_catalog(config.capability.standalone, config.identity_environment)
     assert catalog.model.id == "anthropic/claude-sonnet-5.5"
     assert catalog.model.endpoint == "https://litellm.example.com/v1"
     assert catalog.model.metadata.context_limit == 200000

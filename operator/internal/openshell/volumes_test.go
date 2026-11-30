@@ -20,13 +20,13 @@ import (
 
 func days(n int64) *int64 { return &n }
 
-// volumeFixture is an osFixture whose profile resolves to persistence type volume and whose
+// volumeFixture is an osFixture whose resolved Agent has persistence type volume and whose
 // gateway connection has mTLS.
 func volumeFixture(t *testing.T, v achv1alpha1.WorkspaceVolumeSpec) *osFixture {
 	t.Helper()
 	f := newOSFixture(t)
 	f.o.Config.CA = []byte("test CA")
-	f.p.Spec.Defaults.Workspace = &achv1alpha1.WorkspaceSpec{Persistence: &achv1alpha1.WorkspacePersistenceSpec{
+	f.a.Spec.Workspace = &achv1alpha1.WorkspaceSpec{Persistence: &achv1alpha1.WorkspacePersistenceSpec{
 		Type: "volume", RetentionDays: days(7), Volume: &v}}
 	return f
 }
@@ -201,7 +201,7 @@ func TestOpenShell_SweepDeletesVolumesDetachedPastRetention(t *testing.T) {
 		t.Fatalf("after a 7-day sweep: %v, want old deleted only", got)
 	}
 	// Away from type volume no sandbox mounts these PVCs again: a detached one goes.
-	f.p.Spec.Defaults.Workspace.Persistence = &achv1alpha1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: days(7)}
+	f.a.Spec.Workspace.Persistence = &achv1alpha1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: days(7)}
 	if err := f.b.Sweep(ctx, f.a, f.p); err != nil {
 		t.Fatal(err)
 	}

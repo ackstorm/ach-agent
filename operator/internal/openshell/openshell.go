@@ -435,7 +435,7 @@ func (b *openShellUnits) Create(ctx context.Context, a *achv1alpha1.Agent, p *ac
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if persist := workspacePersistence(a, p); persist != nil && persist.Type == "volume" {
+	if persist := workspacePersistence(a); persist != nil && persist.Type == "volume" {
 		if len(b.Config.CA) == 0 {
 			return errVolumeNeedsTLS
 		}

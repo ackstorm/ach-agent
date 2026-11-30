@@ -16,7 +16,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	achv1alpha1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
-	"github.com/ackstorm/ach-agent/operator/internal/render"
 )
 
 const (
@@ -46,8 +45,8 @@ func VolumeName(agentUID, workspaceName string) string {
 }
 
 // workspacePersistence is the Agent's resolved workspace.persistence; nil means type none.
-func workspacePersistence(a *achv1alpha1.Agent, p *achv1alpha1.AgentProfile) *achv1alpha1.WorkspacePersistenceSpec {
-	if w := render.ResolveWorkspace(a.Spec.Workspace, p.Spec.Defaults.Workspace); w != nil {
+func workspacePersistence(a *achv1alpha1.Agent) *achv1alpha1.WorkspacePersistenceSpec {
+	if w := a.Spec.Workspace; w != nil {
 		return w.Persistence
 	}
 	return nil
@@ -139,7 +138,7 @@ func (b *openShellUnits) Sweep(ctx context.Context, a *achv1alpha1.Agent, p *ach
 	}
 	b.swept = time.Now()
 	var keep time.Duration
-	if persist := workspacePersistence(a, p); persist != nil && persist.Type == "volume" {
+	if persist := workspacePersistence(a); persist != nil && persist.Type == "volume" {
 		keep = time.Duration(*persist.RetentionDays) * 24 * time.Hour
 	}
 	for i := range pvcs.Items {

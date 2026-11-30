@@ -326,8 +326,11 @@ spec:
 The `delivery` and `skills` header values, Secrets included, are sent to whatever URL the entry names, so
 use an `https://` URL for any host outside the mesh.
 
-The AgentProfile holds the images, the sandbox resources and the defaults every Agent of the namespace
-inherits:
+The AgentProfile says how Agents run: the images, the sandbox resources and the runtime fields (`engine`, `limits`,
+`workspace`, `artifacts`) at the top of `spec`. The Agent says what it is and may override any runtime field, and the
+sandbox `image`, `resources` and `readyTimeoutSeconds`. Blocks merge per field; `workspace.persistence` and the policy
+`landlock` and `process` blocks are replaced whole; `env` and network rules merge by name; filesystem lists are
+unioned.
 
 ```yaml
 apiVersion: ach-agent.ackstorm.ai/v1alpha1
@@ -342,25 +345,37 @@ spec:
       image: ghcr.io/ackstorm/ach-agent-execution:0.8.12
       resources: {cpu: 500m, memory: 1Gi}
       readyTimeoutSeconds: 180
-  defaults:
-    limits:
-      maxActiveWorkspaces: 4
-      maxConcurrentInvocations: 4
-      maxConcurrentScripts: 2
-      maxInvocationSeconds: 300
-      maxQueuedTotal: 100
-      idempotencyWindowSeconds: 3600
-      maxSteps: 50
-    engine:
-      compaction: {auto: true, keep: {tokens: 8000}, buffer: 20000}
-    workspace:
-      idleTimeoutSeconds: 600
-      shutdownTimeoutSeconds: 30
-      maxConcurrentSessions: 1
-      persistence: {type: none}
-      session:
-        idleTimeoutSeconds: 300
-    artifacts: {enabled: false, maxArtifactBytes: 1048576, retentionDays: 1}
+  limits:
+    maxActiveWorkspaces: 4
+    maxConcurrentInvocations: 4
+    maxConcurrentScripts: 2
+    maxInvocationSeconds: 300
+    maxQueuedTotal: 100
+    idempotencyWindowSeconds: 3600
+    maxSteps: 50
+  engine:
+    compaction: {auto: true, keep: {tokens: 8000}, buffer: 20000}
+  workspace:
+    idleTimeoutSeconds: 600
+    shutdownTimeoutSeconds: 30
+    maxConcurrentSessions: 1
+    persistence: {type: none}
+    session:
+      idleTimeoutSeconds: 300
+  artifacts: {enabled: false, maxArtifactBytes: 1048576, retentionDays: 1}
+```
+
+An Agent overrides the sandbox and any runtime field in its own spec:
+
+```yaml
+spec:
+  profileRef: {name: default}
+  sandbox:
+    openshell:
+      image: ghcr.io/ackstorm/ach-agent-execution-pi:0.8.12
+      resources: {memory: 2Gi}
+      readyTimeoutSeconds: 300
+  limits: {maxSteps: 20}
 ```
 
 `test/e2e/fixtures/` holds tested examples of a standalone Agent and an ACH Agent.
@@ -376,7 +391,7 @@ cat profile.yaml agent.yaml | docker run --rm -i ghcr.io/ackstorm/ach-agent-oper
 
 ### Engine
 
-`defaults.engine.type` (AgentProfile) or `spec.engine.type` (Agent) selects `opencode` (default) or `pi`. The sandbox image
+`engine.type` (AgentProfile) or `spec.engine.type` (Agent) selects `opencode` (default) or `pi`. The sandbox image
 must contain the engine: for `pi`, set `sandbox.openshell.image` to
 `ghcr.io/ackstorm/ach-agent-execution-pi:<version>`, which ships PiG as `/opt/pi/pig` (181 MB against
 368 MB for `ghcr.io/ackstorm/ach-agent-execution`). `engine.type: pi` on an image without the binary

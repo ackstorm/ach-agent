@@ -1,9 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
+import json
+
 import httpx
 
+from ach_runtime.config.schema import CapabilityBlock
 from ach_runtime.facades._proxy import ProcessIdentity
-from ach_runtime.harness.credential_proxy import create_proxy_app
+from ach_runtime.harness.credential_proxy import create_proxy_app, render_hermes_config, tts_body
+from ach_runtime.harness.hydrate import standalone_catalog
 from ach_runtime.harness.keys import KeySource
+
+
+def _ach(base_url: str, environment: str, model: str = "ackstorm.smart") -> CapabilityBlock:
+    return CapabilityBlock.model_validate({"server": "ach", "ach": {
+        "baseUrl": base_url, "environment": environment, "key": {"env": "ACH_SECRET_IDENTITY"},
+        "model": {"name": model, "type": "openai"}}})
 
 
 async def test_proxy_swaps_bearer_for_ach_key_and_refuses_others() -> None:
@@ -13,9 +23,10 @@ async def test_proxy_swaps_bearer_for_ach_key_and_refuses_others() -> None:
         seen.append(request)
         return httpx.Response(200, json={"ok": True})
 
-    app = create_proxy_app("https://ach.example/", KeySource("ek_test"), "bearer-1",
+    app = create_proxy_app(_ach("https://ach.example/", "search"), "bearer-1",
                            ProcessIdentity(agent="hermes", environment="search"),
-                           httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+                           httpx.AsyncClient(transport=httpx.MockTransport(upstream)), env={},
+                           keys=KeySource("ek_test"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
         ok = await client.post("/v1/chat/completions", json={"m": 1},
                                headers={"Authorization": "Bearer bearer-1", "x-ach-key": "forged"})
@@ -46,7 +57,6 @@ def _tar_gz(files: dict[str, str]) -> bytes:
 
 async def test_bundle_hydrates_config_skills_and_instructions_from_the_environment() -> None:
     import io
-    import json
     import tarfile
 
     manifest = {
@@ -72,13 +82,14 @@ async def test_bundle_hydrates_config_skills_and_instructions_from_the_environme
         raise AssertionError(request.url.path)
 
     keys = KeySource("ek_test")
-    app = create_proxy_app("https://ach.example", keys, "b", ProcessIdentity(agent="hermes", environment="agent-hermes"),
-                           httpx.AsyncClient(transport=httpx.MockTransport(ach)), model="ackstorm.smart",
+    app = create_proxy_app(_ach("https://ach.example", "agent-hermes"), "b",
+                           ProcessIdentity(agent="hermes", environment="agent-hermes"),
+                           httpx.AsyncClient(transport=httpx.MockTransport(ach)), env={}, keys=keys,
                            user_config={"model": {"default": "ignored", "max_tokens": 8192},
                                         "mcp_servers": {"mine": {"url": "https://mine.example/mcp"}},
                                         "tts": {"provider": "edge", "openai": {"voice": "Kore", "api_key": "mine"}}},
                            ach_client=httpx.AsyncClient(transport=httpx.MockTransport(ach), auth=keys.auth),
-                           audio={"tts": "ackstorm.tts", "stt": "ackstorm.stt"})
+                           tts={"model": "ackstorm.tts"}, stt={"model": "ackstorm.stt"})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
         denied = await client.get("/hermes/bundle")
         response = await client.get("/hermes/bundle", headers={"Authorization": "Bearer b"})
@@ -126,3 +137,96 @@ def test_start_script_seeds_hermes_default_only_when_instructions_exist(tmp_path
     hermes_start.main()
     soul = (tmp_path / "SOUL.md").read_text()
     assert soul.startswith("You are Hermes Agent.\n\n<!-- ach:instructions") and "## rules\n\nX" in soul
+
+
+STANDALONE = CapabilityBlock.model_validate({
+    "server": "standalone",
+    "standalone": {
+        "model": {"name": "gpt", "type": "openai", "baseUrl": "https://llm.example/v1",
+                  "headers": {"Authorization": {"env": "ACH_AGENT_MODEL_H0"}},
+                  "thinking": {"enabled": True, "effort": "high"}, "limits": {"context": 64000, "output": 8000}},
+        "mcpServers": [{"name": "docs", "url": "https://mcp.example/mcp",
+                        "headers": {"X-Key": {"env": "ACH_AGENT_MCP_DOCS_H0"}}}],
+    },
+})
+ENV = {"ACH_AGENT_MODEL_H0": "Bearer sk-model", "ACH_AGENT_MCP_DOCS_H0": "k-docs"}
+
+
+def _app(handler, **kwargs):
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return create_proxy_app(STANDALONE, "tok", ProcessIdentity(agent="h", environment=""), upstream, env=ENV, **kwargs)
+
+
+async def _call(app, method, path, **kwargs):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as c:
+        return await c.request(method, path, headers={"authorization": "Bearer tok"}, **kwargs)
+
+
+async def test_standalone_model_goes_to_base_url_with_its_headers() -> None:
+    seen = []
+    app = _app(lambda r: seen.append(r) or httpx.Response(200, json={}))
+    assert (await _call(app, "POST", "/v1/chat/completions", json={})).status_code == 200
+    assert str(seen[0].url) == "https://llm.example/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer sk-model"
+
+
+async def test_standalone_mcp_server_routed_by_name_and_ach_paths_refused() -> None:
+    seen = []
+    app = _app(lambda r: seen.append(r) or httpx.Response(200, json={}))
+    assert (await _call(app, "POST", "/servers/docs", json={})).status_code == 200
+    assert str(seen[0].url) == "https://mcp.example/mcp" and seen[0].headers["x-key"] == "k-docs"
+    assert (await _call(app, "POST", "/servers/other", json={})).status_code == 404
+    assert (await _call(app, "POST", "/mcp/serper", json={})).status_code == 404
+    assert (await _call(app, "POST", "/v1/../../etc", json={})).status_code in (400, 404)
+
+
+def test_config_maps_model_fields_voice_and_servers() -> None:
+    catalog = standalone_catalog(STANDALONE.standalone, "")
+    tts = {"model": "tts-1", "voice": "Kore"}
+    config = render_hermes_config({"tts": {"openai": {"speed": 1.1}}}, catalog, STANDALONE, tts, {"model": "whisper"})
+    assert config["model"]["default"] == "gpt" and config["model"]["context_length"] == 64000
+    assert config["agent"]["reasoning_effort"] == "high"
+    assert config["tts"]["openai"] == {"speed": 1.1, "base_url": "${ACH_PROXY_URL}/v1",
+                                       "api_key": "${ACH_PROXY_TOKEN}", "model": "tts-1", "voice": "Kore"}
+    assert config["stt"]["provider"] == "openai" and config["stt"]["openai"]["model"] == "whisper"
+    assert config["mcp_servers"]["docs"]["url"] == "${ACH_PROXY_URL}/servers/docs"
+
+
+def test_tts_body_inline_and_field_modes() -> None:
+    body = json.dumps({"model": "tts", "input": "hola", "instructions": "susurra"}).encode()
+    inline = json.loads(tts_body(body, {"instructions": "acento andaluz", "instructionsMode": "inline"}))
+    assert inline["input"] == "<instructions>acento andaluz\nsusurra</instructions>\nhola"
+    assert "instructions" not in inline
+    field = json.loads(tts_body(body, {"instructions": "acento andaluz"}))
+    assert field["instructions"] == "acento andaluz\nsusurra" and field["input"] == "hola"
+    assert tts_body(json.dumps({"input": "hola"}).encode(), {}) == json.dumps({"input": "hola"}).encode()
+
+
+async def test_speech_request_is_rewritten_before_forwarding() -> None:
+    seen = []
+    app = _app(lambda r: seen.append(r) or httpx.Response(200, content=b"RIFF"),
+               tts={"model": "tts", "instructions": "calm", "instructionsMode": "inline"})
+    await _call(app, "POST", "/v1/audio/speech", json={"model": "tts", "input": "hi"})
+    assert json.loads(seen[0].content)["input"] == "<instructions>calm</instructions>\nhi"
+
+
+async def test_ach_mode_refuses_paths_that_resolve_outside_the_proxied_prefixes() -> None:
+    seen: list[httpx.Request] = []
+    app = create_proxy_app(_ach("https://ach.example/", "search"), "bearer-1",
+                           ProcessIdentity(agent="hermes", environment="search"),
+                           httpx.AsyncClient(transport=httpx.MockTransport(
+                               lambda r: seen.append(r) or httpx.Response(200, json={}))),
+                           env={}, keys=KeySource("ek_test"))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+        for path in ("/v1/%2e%2e/platform/admin", "/mcp/..%2Fplatform", "/a2a/%2e%2e/%2e%2e/platform",
+                     "/v1/%252e%252e/platform"):
+            resp = await client.get(path, headers={"Authorization": "Bearer bearer-1"})
+            assert resp.status_code in (400, 404), path
+    assert seen == []
+
+
+async def test_standalone_server_does_not_receive_the_proxy_bearer() -> None:
+    seen = []
+    app = _app(lambda r: seen.append(r) or httpx.Response(200, json={}))
+    assert (await _call(app, "POST", "/servers/docs", json={})).status_code == 200
+    assert "authorization" not in seen[0].headers

@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	achv1alpha1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
+	"github.com/ackstorm/ach-agent/operator/internal/render"
 )
 
 // ErrGatewayUnavailable marks a backend error caused by an unreachable sandbox gateway. While
@@ -89,6 +90,7 @@ type refusalKey struct {
 	generation      int64
 }
 
+// load reads the Agent and its profile and returns them resolved (ResolveProfile).
 func (h *Host) load(ctx context.Context) (*achv1alpha1.Agent, *achv1alpha1.AgentProfile, error) {
 	var a achv1alpha1.Agent
 	if err := h.Client.Get(ctx, h.Agent, &a); err != nil {
@@ -101,6 +103,7 @@ func (h *Host) load(ctx context.Context) (*achv1alpha1.Agent, *achv1alpha1.Agent
 	if err := h.Client.Get(ctx, types.NamespacedName{Namespace: a.Namespace, Name: a.Spec.ProfileRef.Name}, &p); err != nil {
 		return nil, nil, err
 	}
+	p, a = render.ResolveProfile(p, a)
 	return &a, &p, nil
 }
 

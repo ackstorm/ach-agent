@@ -50,6 +50,7 @@ rules:
   - ach-agent.ackstorm.ai
   resources:
   - agentprofiles
+  - hermesprofiles
   verbs:
   - get
   - list

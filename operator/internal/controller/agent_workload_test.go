@@ -548,12 +548,13 @@ func TestGraceBelowDrainPlus15IsRejected(t *testing.T) {
 	}
 	// The profile default workspace applies when the agent sets none.
 	a.Spec.Workspace = nil
-	p.Spec.Defaults.Workspace = &achv1alpha1.WorkspaceSpec{ShutdownTimeoutSeconds: ptrInt64(300)}
-	if err := checkGracePeriod(p, a); err == nil {
+	p.Spec.Workspace = &achv1alpha1.WorkspaceSpec{ShutdownTimeoutSeconds: ptrInt64(300)}
+	rp, ra := render.ResolveProfile(*p, *a)
+	if err := checkGracePeriod(&rp, &ra); err == nil {
 		t.Fatal("a 35s grace must be rejected against the profile's 300s drain")
 	}
-	p.Spec.Control.TerminationGracePeriodSeconds = nil // default 120
-	if err := checkGracePeriod(p, a); err == nil {
+	rp.Spec.Control.TerminationGracePeriodSeconds = nil // default 120
+	if err := checkGracePeriod(&rp, &ra); err == nil {
 		t.Fatal("the 120s default grace must be rejected against a 300s drain")
 	}
 }

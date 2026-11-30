@@ -82,7 +82,7 @@ func testProfile(name string) *achv1alpha1.AgentProfile {
 		Spec: achv1alpha1.AgentProfileSpec{
 			Control: achv1alpha1.ControlSpec{Image: "registry.test/control:0.1.0", TerminationGracePeriodSeconds: ptrInt64(330)},
 			Sandbox: testSandboxSpec(),
-			Defaults: achv1alpha1.AgentDefaults{
+			AgentDefaults: achv1alpha1.AgentDefaults{
 				Limits: testLimitsSpec(30), Workspace: testWorkspaceSpec(), Artifacts: testArtifactsSpec(), Engine: testEngineSpec(),
 			},
 		},

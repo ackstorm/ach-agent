@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
+)
+
+func hermesFixture() (v1.HermesProfile, v1.HermesAgent) {
+	p := v1.HermesProfile{Spec: v1.HermesProfileSpec{
+		Proxy:       v1.HermesProxySpec{Image: "ctl:0.8.13", ServiceAccountName: "sa"},
+		Sandbox:     v1.ProfileSandboxSpec{OpenShell: v1.OpenShellSpec{Image: "hermes:1", Resources: &v1.SandboxResources{Memory: "2Gi"}}},
+		Persistence: &v1.HermesPersistenceSpec{Volume: v1.WorkspaceVolumeSpec{}},
+	}}
+	h := v1.HermesAgent{ObjectMeta: metav1.ObjectMeta{Name: "h", Namespace: "ns", UID: "u1"}, Spec: v1.HermesAgentSpec{
+		CapabilityServer: "standalone",
+		Standalone: &v1.StandaloneSpec{Model: v1.StandaloneModelSpec{Name: "gpt", API: "openai", BaseURL: "https://llm.example/v1",
+			Headers: map[string]v1.HeaderValue{"Authorization": {SecretKeyRef: &v1.SecretKeyRef{Name: "llm", Key: "token"}}}}},
+		TTS:     &v1.HermesTTSSpec{Model: "tts", Voice: "Kore", Instructions: "calm", InstructionsMode: "inline"},
+		Sandbox: &v1.AgentSandboxSpec{OpenShell: &v1.AgentOpenShellSpec{Resources: &v1.SandboxResources{CPU: "1"}}},
+	}}
+	return p, h
+}
+
+func envOf(sts corev1.Container) map[string]corev1.EnvVar {
+	out := map[string]corev1.EnvVar{}
+	for _, e := range sts.Env {
+		out[e.Name] = e
+	}
+	return out
+}
+
+func TestResolveHermesMergesSandboxAndPersistence(t *testing.T) {
+	p, h := hermesFixture()
+	r, err := resolveHermes(p, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := r.OpenShell
+	if o.Image != "hermes:1" || o.Resources.CPU != "1" || o.Resources.Memory != "2Gi" || r.Persistence == nil {
+		t.Fatalf("%+v", r)
+	}
+	h.Spec.Persistence, p.Spec.Persistence = nil, nil
+	if _, err := resolveHermes(p, h); err == nil {
+		t.Fatal("missing persistence must be refused")
+	}
+}
+
+func TestResolveHermesRefusesNonOpenAIModel(t *testing.T) {
+	p, h := hermesFixture()
+	h.Spec.Standalone.Model.API = "anthropic"
+	if _, err := resolveHermes(p, h); err == nil {
+		t.Fatal("api anthropic must be refused")
+	}
+}
+
+func TestHermesProxyEnvCarriesCapabilityAndSecretBindings(t *testing.T) {
+	p, h := hermesFixture()
+	r, err := resolveHermes(p, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sts := buildHermesProxy(&h, r, hermesProxyEnv(&h, r, "{}"), "hash1")
+	c := sts.Spec.Template.Spec.Containers[0]
+	env := envOf(c)
+	var capability map[string]any
+	if err := json.Unmarshal([]byte(env["HERMES_CAPABILITY"].Value), &capability); err != nil || capability["server"] != "standalone" {
+		t.Fatalf("capability %v %v", capability, err)
+	}
+	if ref := env["ACH_AGENT_MODEL_H0"].ValueFrom; ref == nil || ref.SecretKeyRef.Name != "llm" || ref.SecretKeyRef.Key != "token" {
+		t.Fatalf("model header binding %+v", env["ACH_AGENT_MODEL_H0"])
+	}
+	var tts map[string]string
+	_ = json.Unmarshal([]byte(env["HERMES_TTS"].Value), &tts)
+	if tts["model"] != "tts" || tts["instructionsMode"] != "inline" {
+		t.Fatalf("tts %v", tts)
+	}
+	if _, ok := env["HERMES_STT"]; ok {
+		t.Fatal("no stt configured")
+	}
+	if c.Image != "ctl:0.8.13" || sts.Spec.Template.Spec.ServiceAccountName != "sa" ||
+		sts.Spec.Template.Annotations[hermesConfigHashAnnotation] != "hash1" {
+		t.Fatalf("image %s sa %s ann %v", c.Image, sts.Spec.Template.Spec.ServiceAccountName, sts.Spec.Template.Annotations)
+	}
+}
+
+func TestHermesProxySecretRefsIncludeKeySecret(t *testing.T) {
+	p, h := hermesFixture()
+	r, err := resolveHermes(p, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := hermesProxySecretRefs(&h, r)
+	if !slices.Contains(refs[workspaceKeySecretName(string(h.UID))], workspaceKeyDataKey) || !slices.Contains(refs["llm"], "token") {
+		t.Fatalf("refs %v", refs)
+	}
+}

@@ -1275,8 +1275,14 @@ spec:
                 description: AgentSandboxSpec holds the per-Agent sandbox overrides.
                 properties:
                   openshell:
-                    description: AgentOpenShellSpec is the Agent's own sandbox policy.
+                    description: |-
+                      AgentOpenShellSpec overrides the profile's sandbox: a set field wins, an omitted one inherits.
+                      Policy merges with the profile's (network rules by name, filesystem lists unioned, landlock
+                      and process replaced).
                     properties:
+                      image:
+                        minLength: 1
+                        type: string
                       policy:
                         description: |-
                           Policy is merged over the profile's policy: network rules by name, filesystem lists
@@ -1284,6 +1290,24 @@ spec:
                           reserved.
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
+                      readyTimeoutSeconds:
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      resources:
+                        description: SandboxResources maps onto the OpenShell sandbox
+                          template resources.
+                        properties:
+                          cpu:
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            type: string
+                          ephemeralStorage:
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            type: string
+                          memory:
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            type: string
+                        type: object
                     type: object
                 type: object
               standalone:

@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `HermesProfile`: the proxy, sandbox and persistence a class of HermesAgents shares.
+- `HermesAgent`: `capabilityServer` (`standalone` or `ach`) with `standalone`, so Hermes runs without ACH; `tts` and
+  `stt` with `voice`, `instructions` and `instructionsMode`.
+- `Agent`: `sandbox.openshell.image`, `resources` and `readyTimeoutSeconds` override the profile's.
+- `AgentProfile`: the runtime fields (`engine`, `limits`, `workspace`, `artifacts`) sit at the top of `spec`.
+
+### Changed
+
+- Breaking, `HermesAgent`: `spec.ach` is the Agent's `AchServerSpec`; `spec.ach.tts` and `spec.ach.stt` move to
+  `spec.tts` and `spec.stt` (`{model}`); `spec.proxy` and `spec.serviceAccountName` move to the `HermesProfile`'s
+  `proxy`; `spec.sandbox` and `spec.persistence` move to the `HermesProfile` and stay overridable.
+  Right after the operator rolls, create the HermesAgent's `HermesProfile` and update the HermesAgent; Hermes is
+  unavailable in between and its home volume is kept.
+
+### Deprecated
+
+- `AgentProfile.spec.defaults`: read as the base under the top-level fields; removed in the next release.
+
+### Fixed
+
+- The HermesAgent proxy restarts when a Secret it reads rotates.
+
 ## [0.8.12] - 2026-11-29
 
 ### Added

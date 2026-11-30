@@ -8,6 +8,7 @@ import (
 
 	osv1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	ostypes "github.com/ai-openshell/sdk-go/openshell/v1/types"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -40,10 +41,12 @@ type HermesSandbox struct {
 	Owner     types.NamespacedName
 	UID       types.UID
 	OpenShell achv1alpha1.OpenShellSpec
-	Volume    achv1alpha1.WorkspaceVolumeSpec
-	Env       map[string]string
-	ProxyHost string
-	ProxyPort uint32
+	// AgentPolicy is merged over OpenShell.Policy.
+	AgentPolicy *apiextensionsv1.JSON
+	Volume      achv1alpha1.WorkspaceVolumeSpec
+	Env         map[string]string
+	ProxyHost   string
+	ProxyPort   uint32
 	// Hash labels the sandbox; a sandbox with another hash is replaced.
 	Hash string
 }
@@ -77,7 +80,7 @@ func (o *OpenShell) EnsureHermes(ctx context.Context, reader client.Reader, writ
 	if err != nil {
 		return false, "", err
 	}
-	policy, err := buildPolicy(h.OpenShell.Policy, nil, h.ProxyHost, h.ProxyPort, []string{hermesBinaries})
+	policy, err := buildPolicy(h.OpenShell.Policy, h.AgentPolicy, h.ProxyHost, h.ProxyPort, []string{hermesBinaries})
 	if err != nil {
 		return false, "", err
 	}

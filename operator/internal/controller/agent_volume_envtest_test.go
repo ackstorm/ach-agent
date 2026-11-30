@@ -29,7 +29,7 @@ func applyVolumeAgent(t *testing.T, ns string) {
 	ctx := context.Background()
 	mustApply(t, ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "ek", Namespace: ns}, Data: map[string][]byte{"ek": []byte("v")}})
 	spec := minimalProfileSpec(false)
-	spec.Defaults.Workspace.Persistence = volumePersistence()
+	spec.Workspace.Persistence = volumePersistence()
 	mustApply(t, ctx, &achv1alpha1.AgentProfile{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: ns}, Spec: spec})
 	mustApply(t, ctx, &achv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: ns}, Spec: achv1alpha1.AgentSpec{
 		ProfileRef: achv1alpha1.LocalObjectRef{Name: "p"}, CapabilityServer: "standalone", Standalone: testStandalone(),

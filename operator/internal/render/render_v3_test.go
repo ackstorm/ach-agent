@@ -29,7 +29,7 @@ func standaloneFixture() (v1.AgentProfile, v1.Agent) {
 
 func TestRender_StandaloneProducesV3CapabilityAndEnvBindings(t *testing.T) {
 	p, a := standaloneFixture()
-	cfg, env, err := Render(p, a)
+	cfg, env, err := Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestRender_StandaloneProducesV3CapabilityAndEnvBindings(t *testing.T) {
 func TestRender_StandaloneLiteralHeaderIsOnTheWireWithoutAnEnvBinding(t *testing.T) {
 	p, a := standaloneFixture()
 	a.Spec.Standalone.Model.Headers = map[string]v1.HeaderValue{"Accept-Language": {Value: ptr("en")}}
-	cfg, env, err := Render(p, a)
+	cfg, env, err := Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestRender_AchProducesKeyAliasAndModelApi(t *testing.T) {
 	a.Spec.Standalone = nil
 	a.Spec.Ach = &v1.AchServerSpec{BaseURL: "https://api.example", Environment: "prod",
 		KeyFrom: v1.AchKeyFrom{SecretKeyRef: &v1.SecretKeyRef{Name: "ek", Key: "token"}}, Model: v1.AchModelSpec{Name: "ackstorm.smart", API: "anthropic"}}
-	cfg, env, err := Render(p, a)
+	cfg, env, err := Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestRender_AchModelApiDefaultsToOpenai(t *testing.T) {
 	p, a := minimalFixture()
 	a.Spec.CapabilityServer, a.Spec.Standalone = "ach", nil
 	a.Spec.Ach = &v1.AchServerSpec{BaseURL: "https://api.example", KeyFrom: v1.AchKeyFrom{SecretKeyRef: &v1.SecretKeyRef{Name: "ek", Key: "t"}}, Model: v1.AchModelSpec{Name: "m"}}
-	cfg, _, err := Render(p, a)
+	cfg, _, err := Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestRender_AchModelLimits(t *testing.T) {
 	a.Spec.Ach = &v1.AchServerSpec{BaseURL: "https://api.example", Environment: "prod",
 		KeyFrom: v1.AchKeyFrom{SecretKeyRef: &v1.SecretKeyRef{Name: "ek", Key: "token"}}, Model: v1.AchModelSpec{Name: "ackstorm.smart"}}
 
-	unset, _, err := Render(p, a)
+	unset, _, err := Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestRender_AchModelLimits(t *testing.T) {
 	}
 
 	a.Spec.Ach.Model.Limits = &v1.ModelLimitsSpec{Context: 524288, Output: 65536}
-	set, _, err := Render(p, a)
+	set, _, err := Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestRender_AchExtraMcpServersRenderWithTheirHeaderBindings(t *testing.T) {
 	a.Spec.CapabilityServer, a.Spec.Standalone = "ach", nil
 	a.Spec.Ach = &v1.AchServerSpec{BaseURL: "https://api.example", Environment: "prod",
 		KeyFrom: v1.AchKeyFrom{SecretKeyRef: &v1.SecretKeyRef{Name: "ek", Key: "token"}}, Model: v1.AchModelSpec{Name: "m"}}
-	plain, _, err := Render(p, a)
+	plain, _, err := Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestRender_AchExtraMcpServersRenderWithTheirHeaderBindings(t *testing.T) {
 		Name: "serper", URL: "https://mcp.serper.dev/mcp",
 		Headers: map[string]v1.HeaderValue{"X-API-KEY": {SecretKeyRef: &v1.SecretKeyRef{Name: "serper", Key: "apiKey"}}},
 	}}
-	cfg, env, err := Render(p, a)
+	cfg, env, err := Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestRender_McpEnvPrefixCollisionFails(t *testing.T) {
 	p, a := standaloneFixture()
 	a.Spec.Standalone.McpServers = append(a.Spec.Standalone.McpServers,
 		v1.StandaloneMcpServerSpec{Name: "a-b", URL: "https://x"}, v1.StandaloneMcpServerSpec{Name: "a_b", URL: "https://y"})
-	if _, _, err := Render(p, a); err == nil || !strings.Contains(err.Error(), "env prefix") {
+	if _, _, err := Render(ResolveProfile(p, a)); err == nil || !strings.Contains(err.Error(), "env prefix") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -204,7 +204,7 @@ func TestRender_StandaloneMemoryRules(t *testing.T) {
 			p, a := standaloneFixture()
 			m := tc.mem
 			a.Spec.Memory = &v1.MemorySpec{Type: "ach-memory", AchMemory: &m}
-			_, _, err := Render(p, a)
+			_, _, err := Render(ResolveProfile(p, a))
 			if tc.wantErr == "" && err != nil {
 				t.Fatal(err)
 			}
@@ -245,7 +245,7 @@ func TestRender_AchTokenExchangeRendersTheExchangeKeyAndNoSecret(t *testing.T) {
 	a.Spec.CapabilityServer, a.Spec.Standalone = "ach", nil
 	a.Spec.Ach = &v1.AchServerSpec{BaseURL: "https://api.example/", Environment: "prod",
 		KeyFrom: v1.AchKeyFrom{TokenExchange: &v1.AchTokenExchange{Identity: "ai.run@example.com"}}, Model: v1.AchModelSpec{Name: "m"}}
-	cfg, env, err := Render(p, a)
+	cfg, env, err := Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -162,6 +162,11 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// Hermes downloads its bundle from the proxy when its sandbox starts: a sandbox replaced before
+	// the proxy rolls gets the old proxy's bundle.
+	if !proxyRolledOut(sts) {
+		return r.status(ctx, &h, "ProxyNotReady", "credential proxy is rolling out")
+	}
 	sum := sha256.New()
 	// The bundle is fetched at sandbox start: a change to what the proxy renders it from, to the
 	// sandbox or to the start command replaces the sandbox. A rotated proxy Secret does not.
@@ -177,12 +182,16 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return r.status(ctx, &h, "SandboxRefused", err.Error())
 	case err != nil:
 		return ctrl.Result{}, err
-	case sts.Status.ReadyReplicas < 1:
-		return r.status(ctx, &h, "ProxyNotReady", "credential proxy is not ready")
 	case !ready:
 		return r.status(ctx, &h, "SandboxNotReady", phase)
 	}
 	return r.status(ctx, &h, "Ready", "Hermes is running")
+}
+
+// proxyRolledOut reports whether the proxy StatefulSet runs its current template and is ready.
+func proxyRolledOut(sts *appsv1.StatefulSet) bool {
+	st := sts.Status
+	return st.ObservedGeneration >= sts.Generation && st.UpdateRevision == st.CurrentRevision && st.ReadyReplicas >= 1
 }
 
 func hermesProxyHost(h *achv1alpha1.HermesAgent) string {
@@ -237,7 +246,7 @@ var channelEnvPrefix = map[string]string{"telegram": "TELEGRAM_"}
 // channelOwning names the configured channel that owns env var k, "" when none does.
 func channelOwning(h *achv1alpha1.HermesAgent, k string) string {
 	for _, c := range h.Spec.Channels {
-		if strings.HasPrefix(k, channelEnvPrefix[c.Type]) {
+		if p := channelEnvPrefix[c.Type]; p != "" && strings.HasPrefix(k, p) {
 			return c.Name
 		}
 	}

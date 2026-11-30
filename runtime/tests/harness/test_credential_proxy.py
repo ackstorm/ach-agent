@@ -245,6 +245,7 @@ async def test_telegram_swaps_the_bearer_in_the_path_for_the_bot_token() -> None
     assert [str(r.url) for r in seen] == ["https://api.telegram.org/bot123:real/sendMessage?x=1",
                                           "https://api.telegram.org/file/bot123:real/voice/file_7.oga"]
     assert json.loads(seen[0].content) == {"chat_id": 1, "text": "hi"}
+    assert not any(k.startswith("x-ach-") for k in seen[0].headers)
 
 
 async def test_telegram_route_absent_without_a_channel() -> None:

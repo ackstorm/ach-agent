@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -188,5 +189,25 @@ func TestHermesChannelsCEL(t *testing.T) {
 				t.Fatalf("accepted=%v want %v: %v", err == nil, tc.ok, err)
 			}
 		})
+	}
+}
+
+func TestProxyRolledOut(t *testing.T) {
+	sts := func(gen, observed int64, cur, upd string, ready int32) *appsv1.StatefulSet {
+		return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Generation: gen}, Status: appsv1.StatefulSetStatus{
+			ObservedGeneration: observed, CurrentRevision: cur, UpdateRevision: upd, ReadyReplicas: ready}}
+	}
+	for name, tc := range map[string]struct {
+		s    *appsv1.StatefulSet
+		want bool
+	}{
+		"rolled out":           {sts(2, 2, "r2", "r2", 1), true},
+		"spec not yet seen":    {sts(3, 2, "r2", "r2", 1), false},
+		"old pod still serves": {sts(2, 2, "r1", "r2", 1), false},
+		"not ready":            {sts(2, 2, "r2", "r2", 0), false},
+	} {
+		if got := proxyRolledOut(tc.s); got != tc.want {
+			t.Errorf("%s: got %v", name, got)
+		}
 	}
 }

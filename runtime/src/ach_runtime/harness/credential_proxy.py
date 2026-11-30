@@ -230,7 +230,8 @@ def create_proxy_app(capability: CapabilityBlock, bearer: str, identity: Process
         if target is None:
             return JSONResponse({"error": "path escapes the Bot API"}, status_code=400)
         try:
-            return await forward(client, target, request, {}, identity=identity)
+            # A third party: no ACH identity headers.
+            return await forward(client, target, request, {}, identity=None)
         except httpx.HTTPError as exc:
             # The exception carries the URL, and so the token: log its type only.
             log.warning("Telegram Bot API unreachable: %s", type(exc).__name__)
@@ -298,7 +299,7 @@ def _from_env(env: os._Environ[str] | dict[str, str]) -> Starlette:
     return create_proxy_app(capability, env["ACH_PROXY_TOKEN"], identity,
                             httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10)), env=env, keys=keys,
                             user_config=loads("HERMES_CONFIG") or {}, tts=loads("HERMES_TTS"), stt=loads("HERMES_STT"),
-                            telegram_token=env.get("TELEGRAM_BOT_TOKEN") or None)
+                            telegram_token=env.get("TELEGRAM_BOT_TOKEN", "").strip() or None)
 
 
 def run_credential_proxy(host: str, port: int) -> None:

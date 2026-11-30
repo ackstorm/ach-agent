@@ -251,7 +251,7 @@ async def forward(
     request: Request,
     inject_headers: dict[str, str],
     *,
-    identity: ProcessIdentity,
+    identity: ProcessIdentity | None,
     correlation: Mapping[str, str] | None = None,
     mcp: bool = False,
     body: bytes | None = None,
@@ -263,7 +263,7 @@ async def forward(
     (`text/event-stream`) is never fully buffered.
 
     `inject_headers` are the caller's upstream credentials (e.g. `{"x-ach-key": ek}`); they replace any inbound header of the same name, case-insensitively; `identity` is
-    always stamped on, replacing any caller-supplied value; `correlation` is an optional
+    stamped on, replacing any caller-supplied value; `None` (a third-party upstream) strips it instead; `correlation` is an optional
     trusted snapshot — its absence strips caller correlation and adds none, never a failure.
     `mcp=True` additionally injects `correlation` into a JSON-RPC request body's
     `params._meta` (SEP-414 style) since one streamable-HTTP session multiplexes many
@@ -293,7 +293,8 @@ async def forward(
         and not is_correlation_header(key)
     }
     headers.update(inject_headers)
-    headers = with_identity_headers(headers, identity)
+    headers = with_identity_headers(headers, identity) if identity else {
+        key: value for key, value in headers.items() if key.lower() not in _IDENTITY_HEADER_NAMES}
     if correlation:
         headers.update(correlation)
 

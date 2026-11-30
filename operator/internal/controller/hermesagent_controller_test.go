@@ -252,7 +252,7 @@ func TestA2AChannelWiresProxyAndSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"A2A_BEARER_TOKEN": "bearer", "A2A_HOST": "0.0.0.0", "A2A_PORT": "9900", "A2A_AGENT_NAME": "h",
+	want := map[string]string{"A2A_PEER_TOKENS": "ach-proxy:bearer", "A2A_TRUSTED_PEERS": "ach-proxy", "A2A_HOST": "0.0.0.0", "A2A_PORT": "9900", "A2A_AGENT_NAME": "h",
 		"A2A_PUBLIC_URL": "http://hermes-h.ns.svc.cluster.local:8081/channels/a2a/"}
 	for k, v := range want {
 		if env[k] != v {

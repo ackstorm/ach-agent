@@ -15,8 +15,12 @@ import (
 	achv1alpha1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
 )
 
-// hermesA2APort is where Hermes' A2A server listens in the sandbox.
-const hermesA2APort = 9900
+const (
+	// hermesA2APort is where Hermes' A2A server listens in the sandbox.
+	hermesA2APort = 9900
+	// hermesA2APeer is the name Hermes knows the proxy by.
+	hermesA2APeer = "ach-proxy"
+)
 
 func a2aChannel(h *achv1alpha1.HermesAgent) *achv1alpha1.HermesChannelSpec {
 	for i := range h.Spec.Channels {

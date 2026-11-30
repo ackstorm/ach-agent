@@ -134,7 +134,7 @@ credential proxy.
 
 | Type | Fields | In Hermes |
 |---|---|---|
-| `a2a` | `auth.header` (default `x-a2a-custom-api-key`), `auth.secretRef` | Hermes' A2A server (A2A v1.0: Agent Card, `message/send`, `message/stream`, `tasks/*`) on port 9900 of the sandbox, reached by the proxy through the OpenShell gateway with the proxy bearer (`A2A_BEARER_TOKEN`); `A2A_PUBLIC_URL` is the channel's URL below. Calls land in Hermes' live session |
+| `a2a` | `auth.header` (default `x-a2a-custom-api-key`), `auth.secretRef` | Hermes' A2A server (A2A v1.0: Agent Card, `message/send`, `message/stream`, `tasks/*`) on port 9900 of the sandbox, reached by the proxy through the OpenShell gateway as the named peer `ach-proxy` with the proxy bearer (`A2A_PEER_TOKENS`, `A2A_TRUSTED_PEERS`); `A2A_PUBLIC_URL` is the channel's URL below. Calls land in Hermes' live session |
 | `telegram` | `botToken.secretRef`, `allowedUsers`, `homeChannel` | `TELEGRAM_BOT_TOKEN` is the proxy bearer; `platforms.telegram.extra.base_url` and `base_file_url` point at the proxy, which calls the Bot API (methods and file downloads) with the real token; `TELEGRAM_ALLOWED_USERS`, `TELEGRAM_HOME_CHANNEL` |
 
 A configured channel owns its variables (`TELEGRAM_*`, `A2A_*`): a `spec.secretRef` that sets one is refused. The sandbox

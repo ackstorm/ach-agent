@@ -36,6 +36,13 @@ const (
 		`exec /opt/hermes/.venv/bin/hermes gateway run`
 )
 
+// HermesEndpoint is where a HermesAgent's sandbox serves port: the ExternalName Service to create
+// in the HermesAgent's namespace (pointing at GatewayHost) and the URL that resolves through it.
+func (o *OpenShell) HermesEndpoint(owner types.NamespacedName, uid types.UID, port int32) (service, url string) {
+	sandbox := SandboxName(owner.Name, string(uid), hermesUnit)
+	return o.serviceName(sandbox), o.url(owner.Namespace, sandbox, port)
+}
+
 // HermesSandbox is one HermesAgent's long-running sandbox.
 type HermesSandbox struct {
 	Owner     types.NamespacedName
@@ -47,6 +54,9 @@ type HermesSandbox struct {
 	Env         map[string]string
 	ProxyHost   string
 	ProxyPort   uint32
+	// ExposePort, when set, is the sandbox port the gateway serves at HermesEndpoint (Hermes' A2A
+	// server); the caller's bearer passes through to it.
+	ExposePort int32
 	// Hash labels the sandbox; a sandbox with another hash is replaced.
 	Hash string
 }
@@ -95,11 +105,17 @@ func (o *OpenShell) EnsureHermes(ctx context.Context, reader client.Reader, writ
 		RestartPolicy: ostypes.SandboxRestartAlways,
 		Policy:        policy,
 	}
+	opts := []ostypes.CreateOption{ostypes.WithLabels(map[string]string{
+		AgentUIDLabel: string(h.UID), NameLabel: hermesUnit, specHashLabel: h.Hash,
+	})}
+	if h.ExposePort > 0 {
+		opts = append(opts, ostypes.WithServiceExposures(ostypes.ServiceExposure{
+			TargetPort: uint32(h.ExposePort), AuthorizationMode: ostypes.ServiceAuthorizationModeBearerPassthrough,
+		}))
+	}
 	cctx, cancel = call(ctx)
 	defer cancel()
-	_, err = o.gw().Create(cctx, o.Config.Workspace, name, spec, ostypes.WithLabels(map[string]string{
-		AgentUIDLabel: string(h.UID), NameLabel: hermesUnit, specHashLabel: h.Hash,
-	}))
+	_, err = o.gw().Create(cctx, o.Config.Workspace, name, spec, opts...)
 	if err != nil && !osv1.IsAlreadyExists(err) {
 		return false, "", fmt.Errorf("create Hermes sandbox: %w", err)
 	}

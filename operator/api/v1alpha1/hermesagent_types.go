@@ -59,19 +59,32 @@ type HermesTelegramSpec struct {
 	HomeChannel string `json:"homeChannel,omitempty"`
 }
 
-// HermesChannelSpec is one messaging platform Hermes listens on.
-// +kubebuilder:validation:XValidation:rule="(self.type == 'telegram') == has(self.telegram)",message="channel sets exactly the block its type names"
+// HermesExposeSpec publishes Hermes' inbound channels outside the cluster. In the cluster they are
+// at the credential proxy's Service, /channels/<name>/.
+type HermesExposeSpec struct {
+	// Route publishes route.hostname + route.path + /channels/ of the credential proxy; nothing
+	// else of the proxy.
+	// +optional
+	Route *RouteSpec `json:"route,omitempty"`
+}
+
+// HermesChannelSpec is one platform Hermes listens on.
+// +kubebuilder:validation:XValidation:rule="(self.type == 'telegram') == has(self.telegram) && (self.type == 'a2a') == has(self.a2a)",message="channel sets exactly the block its type names"
 type HermesChannelSpec struct {
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	Name string `json:"name"`
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=telegram
+	// +kubebuilder:validation:Enum=telegram;a2a
 	// +kubebuilder:validation:MaxLength=32
 	Type string `json:"type"`
 	// +optional
 	Telegram *HermesTelegramSpec `json:"telegram,omitempty"`
+	// A2A makes Hermes callable over A2A at /channels/<name>/: callers authenticate at the
+	// credential proxy with auth.header; the proxy reaches Hermes' A2A server in the sandbox.
+	// +optional
+	A2A *A2ASpec `json:"a2a,omitempty"`
 }
 
 // HermesAgentSpec runs NousResearch Hermes Agent (`hermes gateway run`) as a long-running
@@ -104,14 +117,16 @@ type HermesAgentSpec struct {
 	// +kubebuilder:validation:Schemaless
 	// +kubebuilder:validation:Type=object
 	Config *apiextensionsv1.JSON `json:"config,omitempty"`
-	// Channels are the messaging platforms Hermes listens on, at most one per type. Their tokens
-	// stay in the credential proxy.
+	// Channels are the platforms Hermes listens on, at most one per type. Their credentials stay
+	// in the credential proxy.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=4
 	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, b.type == a.type))",message="at most one channel per type"
 	Channels []HermesChannelSpec `json:"channels,omitempty"`
+	// +optional
+	Expose *HermesExposeSpec `json:"expose,omitempty"`
 	// SecretRef names a Secret whose keys reach Hermes as environment variables. Its values are
 	// inside the sandbox: Hermes settings, not credentials. It cannot set the env of a configured
 	// channel.

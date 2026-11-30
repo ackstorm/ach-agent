@@ -257,6 +257,7 @@ async def forward(
     body: bytes | None = None,
     transform: Callable[[bytes], bytes] | None = None,
     auth: httpx.Auth | None = None,
+    drop: frozenset[str] = frozenset(),
     _responses: set[httpx.Response] | None = None,
 ) -> Response:
     """Forward `request` to `target`, streaming the response body chunk-by-chunk so SSE
@@ -277,6 +278,8 @@ async def forward(
 
     `auth` sets the upstream credential per request (`KeyAuth`), after `inject_headers`.
 
+    `drop` names inbound headers (lower case) never sent upstream, such as a caller's credential.
+
     `_responses` is a private, caller-owned tracking set (one per facade instance) that
     this response is added to immediately after the upstream send succeeds and removed
     from on cleanup — it lets the owning facade's `aclose()`/lifespan shutdown close a
@@ -290,6 +293,7 @@ async def forward(
         if key.lower() not in DROP_REQUEST_HEADERS
         and key.lower() not in HOP_BY_HOP_HEADERS
         and key.lower() not in injected
+        and key.lower() not in drop
         and not is_correlation_header(key)
     }
     headers.update(inject_headers)

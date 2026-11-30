@@ -171,6 +171,12 @@ func main() {
 	if err := (&controller.HermesAgentReconciler{
 		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
 		Sandboxes: sandboxes, SandboxNamespace: sandboxes.Config.PodNamespace,
+		RouteParent: achv1alpha1.ParentRef{
+			Name:        os.Getenv("ACH_AGENT_ROUTE_PARENT_NAME"),
+			Namespace:   os.Getenv("ACH_AGENT_ROUTE_PARENT_NAMESPACE"),
+			SectionName: os.Getenv("ACH_AGENT_ROUTE_PARENT_SECTION"),
+		},
+		HTTPRouteAvailable: routeAvailable,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "register HermesAgent controller")
 		os.Exit(1)

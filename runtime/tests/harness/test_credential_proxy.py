@@ -272,3 +272,55 @@ def test_config_points_telegram_at_the_proxy() -> None:
         "local_mode": False, "base_url": "${ACH_PROXY_URL}/telegram/bot",
         "base_file_url": "${ACH_PROXY_URL}/telegram/file/bot"}}
     assert "platforms" not in render_hermes_config({}, catalog, STANDALONE)
+
+
+A2A = {"channel": "a2a", "url": "https://ach-agent--hermes-1.ns.svc.cluster.local:8080", "header": "x-a2a-custom-api-key"}
+
+
+def _a2a_app(handler):
+    return _app(lambda r: httpx.Response(404), a2a=A2A, a2a_token="caller-secret",
+                a2a_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+
+async def test_a2a_caller_key_is_swapped_for_the_bearer() -> None:
+    seen = []
+    app = _a2a_app(lambda r: seen.append(r) or httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}}))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as c:
+        ok = await c.post("/channels/a2a/", json={"jsonrpc": "2.0", "id": 1, "method": "message/send"},
+                          headers={"x-a2a-custom-api-key": "caller-secret", "authorization": "Bearer forged"})
+        wrong = await c.post("/channels/a2a/", json={}, headers={"x-a2a-custom-api-key": "nope"})
+        missing = await c.post("/channels/a2a/", json={})
+        other = await c.post("/channels/telegram/", json={}, headers={"x-a2a-custom-api-key": "caller-secret"})
+        escape = await c.get("/channels/a2a/%2e%2e/%2e%2e/x", headers={"x-a2a-custom-api-key": "caller-secret"})
+    assert (ok.status_code, wrong.status_code, missing.status_code, other.status_code) == (200, 401, 401, 404)
+    # The sandbox URL has no path: dot segments stay on the same server.
+    assert escape.status_code in (200, 400)
+    assert (seen[0].url.scheme, seen[0].url.port, seen[0].url.path) == ("https", 8080, "/")
+    assert all(r.url.host == "ach-agent--hermes-1.ns.svc.cluster.local" for r in seen)
+    sent = seen[0].headers
+    assert sent["authorization"] == "Bearer tok" and "x-a2a-custom-api-key" not in sent
+    assert not any(k.startswith("x-ach-") for k in sent)
+
+
+async def test_a2a_agent_card_is_public() -> None:
+    seen = []
+    app = _a2a_app(lambda r: seen.append(r) or httpx.Response(200, json={"name": "hermes"}))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as c:
+        card = await c.get("/channels/a2a/.well-known/agent-card.json")
+        post = await c.post("/channels/a2a/.well-known/agent-card.json")
+    assert card.status_code == 200 and card.json() == {"name": "hermes"} and post.status_code == 401
+    assert str(seen[0].url).endswith("/.well-known/agent-card.json")
+
+
+async def test_a2a_stream_passes_through() -> None:
+    events = b'data: {"kind":"status-update"}\n\ndata: {"kind":"message"}\n\n'
+    app = _a2a_app(lambda r: httpx.Response(200, content=events, headers={"content-type": "text/event-stream"}))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as c:
+        resp = await c.post("/channels/a2a/", json={"method": "message/stream"},
+                            headers={"x-a2a-custom-api-key": "caller-secret"})
+    assert resp.headers["content-type"].startswith("text/event-stream") and resp.content == events
+
+
+async def test_a2a_route_absent_without_the_channel() -> None:
+    app = _app(lambda r: httpx.Response(200, json={}))
+    assert (await _call(app, "GET", "/channels/a2a/.well-known/agent-card.json")).status_code == 404

@@ -13,7 +13,7 @@ A `HermesProfile` says how HermesAgents run; the HermesAgent says what it is.
 | Where | Holds |
 |---|---|
 | `HermesProfile` | `proxy` (image, `serviceAccountName`, resources, nodeSelector, tolerations, imagePullSecrets), `sandbox.openshell` (image, resources, readyTimeoutSeconds, policy), `persistence.volume` |
-| `HermesAgent` | `profileRef`, `capabilityServer`, `standalone` or `ach`, `tts`, `stt`, `channels`, `config`, `secretRef`; optional `sandbox` and `persistence` overrides |
+| `HermesAgent` | `profileRef`, `capabilityServer`, `standalone` or `ach`, `tts`, `stt`, `channels`, `expose`, `config`, `secretRef`; optional `sandbox` and `persistence` overrides |
 
 The HermesAgent's `sandbox.openshell` overrides the profile's per field (policy: network rules by name, filesystem
 lists unioned, `landlock` and `process` replaced whole). Its `persistence` replaces the profile's whole; one of the
@@ -129,15 +129,33 @@ The proxy rewrites the body of `POST /v1/audio/speech` when `tts.instructions` i
 
 ## Channels
 
-`spec.channels` lists the messaging platforms Hermes listens on, at most one per type. Their tokens stay in the
+`spec.channels` lists the platforms Hermes listens on, at most one per type. Their credentials stay in the
 credential proxy.
 
 | Type | Fields | In Hermes |
 |---|---|---|
+| `a2a` | `auth.header` (default `x-a2a-custom-api-key`), `auth.secretRef` | Hermes' A2A server (A2A v1.0: Agent Card, `message/send`, `message/stream`, `tasks/*`) on port 9900 of the sandbox, reached by the proxy through the OpenShell gateway with the proxy bearer (`A2A_BEARER_TOKEN`); `A2A_PUBLIC_URL` is the channel's URL below. Calls land in Hermes' live session |
 | `telegram` | `botToken.secretRef`, `allowedUsers`, `homeChannel` | `TELEGRAM_BOT_TOKEN` is the proxy bearer; `platforms.telegram.extra.base_url` and `base_file_url` point at the proxy, which calls the Bot API (methods and file downloads) with the real token; `TELEGRAM_ALLOWED_USERS`, `TELEGRAM_HOME_CHANNEL` |
 
-A configured channel owns its variables (`TELEGRAM_*`): a `spec.secretRef` that sets one is refused. The sandbox
+A configured channel owns its variables (`TELEGRAM_*`, `A2A_*`): a `spec.secretRef` that sets one is refused. The sandbox
 needs no egress rule for a channel. Rotating the token restarts the proxy only.
+
+An A2A caller sends the key of `auth.secretRef` in `auth.header` to `/channels/<name>/` of the proxy; the proxy
+drops it and calls Hermes with its own bearer. The Agent Card (`/channels/<name>/.well-known/agent-card.json`) is
+public. In the cluster the URL is `http://hermes-<name>.<namespace>.svc.cluster.local:8081/channels/<name>/`;
+`spec.expose.route` (`hostname`, `path`, `parentRef`, as on an Agent) publishes `<path>/channels/` of the proxy
+through an HTTPRoute, and nothing else of it, and the Agent Card then advertises
+`https://<hostname><path>/channels/<name>/`.
+
+```yaml
+  channels:
+    - name: a2a
+      type: a2a
+      a2a:
+        auth: {secretRef: {name: hermes-a2a, key: token}}
+  expose:
+    route: {hostname: hermes.example.com}
+```
 
 Slack is not a channel type yet: Hermes calls `https://slack.com/api` directly, with no setting to point it at the
 proxy. Other platforms need an egress rule in the sandbox policy and their token in `spec.secretRef`, inside the
@@ -154,6 +172,7 @@ Hermes' sandbox has no credential. Everything goes through the proxy with the pe
 | `/servers/<name>/<tail>` | the `ach.mcpServers` entry, with its own headers, never the ACH credential | the `standalone.mcpServers` entry, with its headers |
 | `/hermes/bundle` | hydrated from the Environment | built from the standalone block |
 | `/telegram/bot<bearer>/<method>`, `/telegram/file/bot<bearer>/<path>` | the Bot API with the `telegram` channel's token | the same |
+| `/channels/<a2a channel>/<tail>` | inbound: Hermes' A2A server, for a caller with the channel's key | the same |
 
 The proxy restarts when a Secret it reads rotates.
 

@@ -258,14 +258,16 @@ func (r *HermesAgentReconciler) sandboxEnv(ctx context.Context, h *achv1alpha1.H
 		env["HERMES_TELEGRAM_DISABLE_FALLBACK_IPS"] = "1"
 	}
 	if c := a2aChannel(h); c != nil {
-		// Hermes' A2A server accepts the proxy's bearer, which the sandbox already holds; callers
-		// authenticate at the proxy.
+		// Hermes' A2A server accepts one named peer, the proxy, by the bearer the sandbox already
+		// holds; callers authenticate at the proxy. A shared A2A_BEARER_TOKEN would name the peer
+		// by its IP (the supervisor's loopback), which Hermes refuses on a network bind.
 		maps.Copy(env, map[string]string{
-			"A2A_BEARER_TOKEN": env[hermesProxyBearer],
-			"A2A_HOST":         "0.0.0.0",
-			"A2A_PORT":         fmt.Sprint(hermesA2APort),
-			"A2A_PUBLIC_URL":   hermesA2APublicURL(h, c.Name),
-			"A2A_AGENT_NAME":   h.Name,
+			"A2A_PEER_TOKENS":   hermesA2APeer + ":" + env[hermesProxyBearer],
+			"A2A_TRUSTED_PEERS": hermesA2APeer,
+			"A2A_HOST":          "0.0.0.0",
+			"A2A_PORT":          fmt.Sprint(hermesA2APort),
+			"A2A_PUBLIC_URL":    hermesA2APublicURL(h, c.Name),
+			"A2A_AGENT_NAME":    h.Name,
 		})
 	}
 	return env, nil

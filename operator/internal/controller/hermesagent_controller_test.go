@@ -13,7 +13,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
 )
@@ -72,7 +74,7 @@ func TestHermesProxyEnvCarriesCapabilityAndSecretBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sts := buildHermesProxy(&h, r, hermesProxyEnv(&h, r, "{}"), "hash1")
+	sts := buildHermesProxy(&h, r, hermesProxyEnv(&h, r, "{}", "", nil), "hash1")
 	c := sts.Spec.Template.Spec.Containers[0]
 	env := envOf(c)
 	var capability map[string]any
@@ -123,7 +125,7 @@ func TestTelegramTokenGoesToTheProxyOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy := envOf(buildHermesProxy(&h, r, hermesProxyEnv(&h, r, "{}"), "x").Spec.Template.Spec.Containers[0])
+	proxy := envOf(buildHermesProxy(&h, r, hermesProxyEnv(&h, r, "{}", "", nil), "x").Spec.Template.Spec.Containers[0])
 	if ref := proxy["TELEGRAM_BOT_TOKEN"].ValueFrom; ref == nil || ref.SecretKeyRef.Name != "tg" || ref.SecretKeyRef.Key != "token" {
 		t.Fatalf("proxy token %+v", proxy["TELEGRAM_BOT_TOKEN"])
 	}
@@ -172,9 +174,12 @@ func TestHermesChannelsCEL(t *testing.T) {
 		channels []v1.HermesChannelSpec
 		ok       bool
 	}{
-		"one telegram":           {[]v1.HermesChannelSpec{tg("a")}, true},
-		"two telegram":           {[]v1.HermesChannelSpec{tg("a"), tg("b")}, false},
-		"telegram without block": {[]v1.HermesChannelSpec{{Name: "a", Type: "telegram"}}, false},
+		"one telegram":            {[]v1.HermesChannelSpec{tg("a")}, true},
+		"two telegram":            {[]v1.HermesChannelSpec{tg("a"), tg("b")}, false},
+		"telegram without block":  {[]v1.HermesChannelSpec{{Name: "a", Type: "telegram"}}, false},
+		"a2a with telegram block": {[]v1.HermesChannelSpec{{Name: "a", Type: "a2a", Telegram: tg("x").Telegram}}, false},
+		"a2a and telegram": {[]v1.HermesChannelSpec{tg("t"), {Name: "a", Type: "a2a", A2A: &v1.A2ASpec{Auth: v1.A2AAuthSpec{
+			SecretRef: v1.SecretKeyRef{Name: "c", Key: "k"}}}}}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, h := hermesFixture()
@@ -209,5 +214,104 @@ func TestProxyRolledOut(t *testing.T) {
 		if got := proxyRolledOut(tc.s); got != tc.want {
 			t.Errorf("%s: got %v", name, got)
 		}
+	}
+}
+
+func a2aFixture() (v1.HermesProfile, v1.HermesAgent) {
+	p, h := hermesFixture()
+	h.Spec.Channels = []v1.HermesChannelSpec{{Name: "a2a", Type: "a2a", A2A: &v1.A2ASpec{Auth: v1.A2AAuthSpec{
+		Header: "x-a2a-custom-api-key", SecretRef: v1.SecretKeyRef{Name: "callers", Key: "token"}}}}}
+	return p, h
+}
+
+func TestA2AChannelWiresProxyAndSandbox(t *testing.T) {
+	p, h := a2aFixture()
+	r, err := resolveHermes(p, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := envOf(buildHermesProxy(&h, r, hermesProxyEnv(&h, r, "{}", "https://ach-agent--h.ns.svc.cluster.local:8080", []byte("CA")), "x").Spec.Template.Spec.Containers[0])
+	var a2a map[string]string
+	if err := json.Unmarshal([]byte(proxy["HERMES_A2A"].Value), &a2a); err != nil ||
+		a2a["channel"] != "a2a" || a2a["header"] != "x-a2a-custom-api-key" || a2a["url"] != "https://ach-agent--h.ns.svc.cluster.local:8080" {
+		t.Fatalf("HERMES_A2A %v %v", a2a, err)
+	}
+	if ref := proxy["HERMES_A2A_TOKEN"].ValueFrom; ref == nil || ref.SecretKeyRef.Name != "callers" {
+		t.Fatalf("caller key %+v", proxy["HERMES_A2A_TOKEN"])
+	}
+	if proxy["ACH_AGENT_EXECUTION_CA_PEM"].Value != "CA" {
+		t.Fatal("the proxy must trust the gateway CA")
+	}
+	if refs := hermesProxySecretRefs(&h, r); !slices.Contains(refs["callers"], "token") {
+		t.Fatalf("a rotated caller key must restart the proxy: %v", refs)
+	}
+
+	reader := fake.NewClientBuilder().WithObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: workspaceKeySecretName("u1"), Namespace: "ns"},
+		Data: map[string][]byte{workspaceKeyDataKey: []byte("bearer")}}).Build()
+	env, err := (&HermesAgentReconciler{APIReader: reader}).sandboxEnv(context.Background(), &h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"A2A_BEARER_TOKEN": "bearer", "A2A_HOST": "0.0.0.0", "A2A_PORT": "9900", "A2A_AGENT_NAME": "h",
+		"A2A_PUBLIC_URL": "http://hermes-h.ns.svc.cluster.local:8081/channels/a2a/"}
+	for k, v := range want {
+		if env[k] != v {
+			t.Fatalf("sandbox env %s = %q, want %q", k, env[k], v)
+		}
+	}
+	h.Spec.Expose = &v1.HermesExposeSpec{Route: &v1.RouteSpec{Hostname: "hermes.example.com", Path: "/team/"}}
+	if got := hermesA2APublicURL(&h, "a2a"); got != "https://hermes.example.com/team/channels/a2a/" {
+		t.Fatalf("public url %s", got)
+	}
+}
+
+func TestHermesRoutePublishesOnlyChannels(t *testing.T) {
+	route := &v1.RouteSpec{Hostname: "hermes.example.com", Path: "/team"}
+	got := httpRoute(route, v1.ParentRef{Name: "gw"}, "/channels/", metav1.ObjectMeta{Name: "hermes-h"}, "hermes-h", hermesProxyPort)
+	rule := got.Spec.Rules[0]
+	if *rule.Matches[0].Path.Value != "/team/channels/" || *rule.Filters[0].URLRewrite.Path.ReplacePrefixMatch != "/channels/" {
+		t.Fatalf("match %s rewrite %+v", *rule.Matches[0].Path.Value, rule.Filters)
+	}
+	root := httpRoute(&v1.RouteSpec{Hostname: "h"}, v1.ParentRef{Name: "gw"}, "/channels/", metav1.ObjectMeta{}, "hermes-h", hermesProxyPort)
+	if *root.Spec.Rules[0].Matches[0].Path.Value != "/channels/" || root.Spec.Rules[0].Filters != nil {
+		t.Fatalf("root route %+v", root.Spec.Rules[0])
+	}
+}
+
+func TestHermesExposeRouteNeedsA2AChannel(t *testing.T) {
+	_, h := hermesFixture()
+	h.ObjectMeta = metav1.ObjectMeta{Name: "h-route-cel", Namespace: WatchNamespace}
+	h.Spec.ProfileRef = v1.LocalObjectRef{Name: "none"}
+	h.Spec.Expose = &v1.HermesExposeSpec{Route: &v1.RouteSpec{Hostname: "hermes.example.com"}}
+	if err := k8sClient.Create(context.Background(), &h); err == nil {
+		_ = k8sClient.Delete(context.Background(), &h)
+		t.Fatal("expose.route without an a2a channel must be refused")
+	}
+	h.Spec.Channels = []v1.HermesChannelSpec{{Name: "a2a", Type: "a2a", A2A: &v1.A2ASpec{Auth: v1.A2AAuthSpec{
+		SecretRef: v1.SecretKeyRef{Name: "c", Key: "k"}}}}}
+	if err := k8sClient.Create(context.Background(), &h); err != nil {
+		t.Fatalf("expose.route with an a2a channel: %v", err)
+	}
+	_ = k8sClient.Delete(context.Background(), &h)
+}
+
+func TestPruneOwnedLeavesForeignObjects(t *testing.T) {
+	_, h := hermesFixture()
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = v1.AddToScheme(scheme)
+	owned := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "owned", Namespace: "ns"}}
+	_ = controllerutil.SetControllerReference(&h, owned, scheme)
+	foreign := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "foreign", Namespace: "ns"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(owned, foreign).Build()
+	for _, name := range []string{"owned", "foreign", "missing"} {
+		if err := pruneOwned(context.Background(), c, &h, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var svcs corev1.ServiceList
+	_ = c.List(context.Background(), &svcs)
+	if len(svcs.Items) != 1 || svcs.Items[0].Name != "foreign" {
+		t.Fatalf("left %v", svcs.Items)
 	}
 }

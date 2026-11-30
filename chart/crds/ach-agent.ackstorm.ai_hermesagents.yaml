@@ -226,12 +226,45 @@ spec:
                 type: string
               channels:
                 description: |-
-                  Channels are the messaging platforms Hermes listens on, at most one per type. Their tokens
-                  stay in the credential proxy.
+                  Channels are the platforms Hermes listens on, at most one per type. Their credentials stay
+                  in the credential proxy.
                 items:
-                  description: HermesChannelSpec is one messaging platform Hermes
-                    listens on.
+                  description: HermesChannelSpec is one platform Hermes listens on.
                   properties:
+                    a2a:
+                      description: |-
+                        A2A makes Hermes callable over A2A at /channels/<name>/: callers authenticate at the
+                        credential proxy with auth.header; the proxy reaches Hermes' A2A server in the sandbox.
+                      properties:
+                        auth:
+                          description: 'A2AAuthSpec configures a2a inbound auth (config:
+                            channels[].a2a.auth; secretRef → secretPath).'
+                          properties:
+                            header:
+                              default: x-a2a-custom-api-key
+                              type: string
+                            secretRef:
+                              description: SecretKeyRef identifies a key in a same-namespace
+                                Secret.
+                              properties:
+                                key:
+                                  description: Key is the data key inside the Secret.
+                                  minLength: 1
+                                  type: string
+                                name:
+                                  description: Name is the Kubernetes Secret name.
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - key
+                              - name
+                              type: object
+                          required:
+                          - secretRef
+                          type: object
+                      required:
+                      - auth
+                      type: object
                     name:
                       maxLength: 63
                       minLength: 1
@@ -279,6 +312,7 @@ spec:
                     type:
                       enum:
                       - telegram
+                      - a2a
                       maxLength: 32
                       type: string
                   required:
@@ -287,7 +321,8 @@ spec:
                   type: object
                   x-kubernetes-validations:
                   - message: channel sets exactly the block its type names
-                    rule: (self.type == 'telegram') == has(self.telegram)
+                    rule: (self.type == 'telegram') == has(self.telegram) && (self.type
+                      == 'a2a') == has(self.a2a)
                 maxItems: 4
                 type: array
                 x-kubernetes-list-map-keys:
@@ -303,6 +338,42 @@ spec:
                   every sandbox start.
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
+              expose:
+                description: |-
+                  HermesExposeSpec publishes Hermes' inbound channels outside the cluster. In the cluster they are
+                  at the credential proxy's Service, /channels/<name>/.
+                properties:
+                  route:
+                    description: |-
+                      Route publishes route.hostname + route.path + /channels/ of the credential proxy; nothing
+                      else of the proxy.
+                    properties:
+                      hostname:
+                        minLength: 1
+                        type: string
+                      parentRef:
+                        description: ParentRef defaults to the operator's configured
+                          Gateway.
+                        properties:
+                          name:
+                            minLength: 1
+                            type: string
+                          namespace:
+                            type: string
+                          sectionName:
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      path:
+                        default: /
+                        description: Path is the URL prefix on hostname; the HTTPRoute
+                          strips it before the control pod.
+                        type: string
+                    required:
+                    - hostname
+                    type: object
+                type: object
               persistence:
                 description: Persistence replaces the profile's whole. One of them
                   must set it.
@@ -668,6 +739,9 @@ spec:
             - profileRef
             type: object
             x-kubernetes-validations:
+            - message: 'expose.route publishes the a2a channel: add one'
+              rule: '!has(self.expose) || !has(self.expose.route) || (has(self.channels)
+                && self.channels.exists(c, c.type == ''a2a''))'
             - message: capabilityServer selects exactly one of standalone/ach
               rule: 'self.capabilityServer == ''standalone'' ? (has(self.standalone)
                 && !has(self.ach)) : (has(self.ach) && !has(self.standalone))'

@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	achv1alpha1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
 	"github.com/ackstorm/ach-agent/operator/internal/openshell"
@@ -104,6 +105,10 @@ type HermesAgentReconciler struct {
 	Scheme           *runtime.Scheme
 	Sandboxes        *openshell.OpenShell
 	SandboxNamespace string
+	// RouteParent is the default parentRef of the proxy's HTTPRoute (expose.route).
+	RouteParent achv1alpha1.ParentRef
+	// HTTPRouteAvailable reports whether the cluster serves gateway.networking.k8s.io/v1.
+	HTTPRouteAvailable bool
 }
 
 func hermesProxyName(h *achv1alpha1.HermesAgent) string { return "hermes-" + h.Name }
@@ -149,7 +154,16 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err != nil {
 		return r.status(ctx, &h, "SecretsUnresolved", err.Error())
 	}
-	proxyEnv := hermesProxyEnv(&h, resolved, userConfig)
+	var a2aURL string
+	var exposePort int32
+	a2aService, url := r.Sandboxes.HermesEndpoint(client.ObjectKeyFromObject(&h), h.UID, hermesA2APort)
+	if a2aChannel(&h) != nil {
+		exposePort, a2aURL = hermesA2APort, url
+	}
+	if err := r.reconcileA2AService(ctx, &h, a2aService); err != nil {
+		return ctrl.Result{}, err
+	}
+	proxyEnv := hermesProxyEnv(&h, resolved, userConfig, a2aURL, r.Sandboxes.Config.CA)
 	secretHash, err := hashSecrets(ctx, r.APIReader, h.Namespace, h.UID, hermesProxySecretRefs(&h, resolved))
 	if err != nil {
 		return ctrl.Result{}, err
@@ -175,7 +189,8 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		Owner: client.ObjectKeyFromObject(&h), UID: h.UID, OpenShell: resolved.OpenShell, AgentPolicy: resolved.AgentPolicy,
 		Volume: resolved.Persistence.Volume, Env: env,
 		ProxyHost: hermesProxyHost(&h), ProxyPort: uint32(hermesProxyPort),
-		Hash: hex.EncodeToString(sum.Sum(nil))[:16],
+		ExposePort: exposePort,
+		Hash:       hex.EncodeToString(sum.Sum(nil))[:16],
 	})
 	switch {
 	case errors.Is(err, openshell.ErrPolicyRejected), errors.Is(err, openshell.ErrResourcesUnsupported):
@@ -184,6 +199,14 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	case !ready:
 		return r.status(ctx, &h, "SandboxNotReady", phase)
+	}
+	// Last, as for an Agent: a route that cannot be published leaves Hermes running.
+	reason, msg, err := r.reconcileHermesRoute(ctx, &h)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if reason != "" {
+		return r.status(ctx, &h, reason, msg)
 	}
 	return r.status(ctx, &h, "Ready", "Hermes is running")
 }
@@ -234,6 +257,17 @@ func (r *HermesAgentReconciler) sandboxEnv(ctx context.Context, h *achv1alpha1.H
 		// The adapter otherwise spends its connect timeout discovering api.telegram.org IPs over DoH.
 		env["HERMES_TELEGRAM_DISABLE_FALLBACK_IPS"] = "1"
 	}
+	if c := a2aChannel(h); c != nil {
+		// Hermes' A2A server accepts the proxy's bearer, which the sandbox already holds; callers
+		// authenticate at the proxy.
+		maps.Copy(env, map[string]string{
+			"A2A_BEARER_TOKEN": env[hermesProxyBearer],
+			"A2A_HOST":         "0.0.0.0",
+			"A2A_PORT":         fmt.Sprint(hermesA2APort),
+			"A2A_PUBLIC_URL":   hermesA2APublicURL(h, c.Name),
+			"A2A_AGENT_NAME":   h.Name,
+		})
+	}
 	return env, nil
 }
 
@@ -241,7 +275,7 @@ func (r *HermesAgentReconciler) sandboxEnv(ctx context.Context, h *achv1alpha1.H
 var errChannelEnv = errors.New("is set by spec.channels")
 
 // channelEnvPrefix is the sandbox env each channel type owns.
-var channelEnvPrefix = map[string]string{"telegram": "TELEGRAM_"}
+var channelEnvPrefix = map[string]string{"telegram": "TELEGRAM_", "a2a": "A2A_"}
 
 // channelOwning names the configured channel that owns env var k, "" when none does.
 func channelOwning(h *achv1alpha1.HermesAgent, k string) string {
@@ -305,7 +339,7 @@ func (r *HermesAgentReconciler) applyProxy(ctx context.Context, h *achv1alpha1.H
 
 // hermesProxyEnv is the proxy container env: the capability block, Hermes' config and voice
 // models, the proxy bearer, the channel tokens and one variable per capability env binding.
-func hermesProxyEnv(h *achv1alpha1.HermesAgent, res hermesResolved, userConfig string) []corev1.EnvVar {
+func hermesProxyEnv(h *achv1alpha1.HermesAgent, res hermesResolved, userConfig, a2aURL string, ca []byte) []corev1.EnvVar {
 	compact := func(v any) string {
 		b, _ := json.Marshal(v) // plain structs and decoded JSON: Marshal cannot fail
 		return string(b)
@@ -324,6 +358,13 @@ func hermesProxyEnv(h *achv1alpha1.HermesAgent, res hermesResolved, userConfig s
 	env = append(env, secretEnvVar(hermesProxyBearer, workspaceKeySecretName(string(h.UID)), workspaceKeyDataKey))
 	if tg := telegramChannel(h); tg != nil {
 		env = append(env, secretEnvVar("TELEGRAM_BOT_TOKEN", tg.BotToken.SecretRef.Name, tg.BotToken.SecretRef.Key))
+	}
+	if c := a2aChannel(h); c != nil {
+		auth := c.A2A.Auth
+		env = append(env, corev1.EnvVar{Name: "HERMES_A2A", Value: compact(map[string]string{
+			"channel": c.Name, "url": a2aURL, "header": auth.Header})},
+			secretEnvVar("HERMES_A2A_TOKEN", auth.SecretRef.Name, auth.SecretRef.Key))
+		env = withExecutionCA(env, ca)
 	}
 	for _, b := range res.Bindings {
 		switch {
@@ -344,6 +385,10 @@ func hermesProxySecretRefs(h *achv1alpha1.HermesAgent, res hermesResolved) map[s
 	refs := map[string][]string{key: {workspaceKeyDataKey}}
 	if tg := telegramChannel(h); tg != nil {
 		refs[tg.BotToken.SecretRef.Name] = append(refs[tg.BotToken.SecretRef.Name], tg.BotToken.SecretRef.Key)
+	}
+	if c := a2aChannel(h); c != nil {
+		ref := c.A2A.Auth.SecretRef
+		refs[ref.Name] = append(refs[ref.Name], ref.Key)
 	}
 	for _, b := range res.Bindings {
 		if b.SecretKeyRef != nil {
@@ -470,12 +515,14 @@ func conditionsEqual(a, b []metav1.Condition) bool {
 }
 
 func (r *HermesAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&achv1alpha1.HermesAgent{}).
 		Owns(&appsv1.StatefulSet{}).
-		Watches(&achv1alpha1.HermesProfile{}, handler.EnqueueRequestsFromMapFunc(r.hermesAgentsForProfile)).
-		Named("hermesagent").
-		Complete(r)
+		Watches(&achv1alpha1.HermesProfile{}, handler.EnqueueRequestsFromMapFunc(r.hermesAgentsForProfile))
+	if r.HTTPRouteAvailable {
+		b = b.Owns(&gatewayv1.HTTPRoute{})
+	}
+	return b.Named("hermesagent").Complete(r)
 }
 
 func (r *HermesAgentReconciler) hermesAgentsForProfile(ctx context.Context, obj client.Object) []reconcile.Request {

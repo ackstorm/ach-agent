@@ -3,7 +3,9 @@
 package controller
 
 import (
+	"cmp"
 	"context"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -23,7 +25,14 @@ func needsRoute(a *achv1alpha1.Agent) bool {
 // non-root path so the control pod sees /channels/... at its root. The parentRef is
 // route.parentRef, else def.
 func buildHTTPRoute(a *achv1alpha1.Agent, def achv1alpha1.ParentRef) *gatewayv1.HTTPRoute {
-	route := a.Spec.Expose.Route
+	return httpRoute(a.Spec.Expose.Route, def, "", metav1.ObjectMeta{Name: render.ControlName(a.Name), Namespace: a.Namespace, Labels: agentLabels(a)},
+		httpServiceName(a.Name), controlProbePort)
+}
+
+// httpRoute routes route.hostname + route.path + under to port of the Service backend, rewriting
+// a non-root route.path away so the backend sees under at its root. The parentRef is
+// route.parentRef, else def.
+func httpRoute(route *achv1alpha1.RouteSpec, def achv1alpha1.ParentRef, under string, meta metav1.ObjectMeta, backend string, port int32) *gatewayv1.HTTPRoute {
 	parent := def
 	if route.ParentRef != nil {
 		parent = *route.ParentRef
@@ -39,29 +48,33 @@ func buildHTTPRoute(a *achv1alpha1.Agent, def achv1alpha1.ParentRef) *gatewayv1.
 	if path == "" {
 		path = "/"
 	}
+	match := path
+	if under != "" {
+		match = strings.TrimSuffix(path, "/") + under
+	}
 	var filters []gatewayv1.HTTPRouteFilter
 	if path != "/" {
 		filters = []gatewayv1.HTTPRouteFilter{{
 			Type: gatewayv1.HTTPRouteFilterURLRewrite,
 			URLRewrite: &gatewayv1.HTTPURLRewriteFilter{Path: &gatewayv1.HTTPPathModifier{
-				Type: gatewayv1.PrefixMatchHTTPPathModifier, ReplacePrefixMatch: ptr.To("/"),
+				Type: gatewayv1.PrefixMatchHTTPPathModifier, ReplacePrefixMatch: ptr.To(cmp.Or(under, "/")),
 			}},
 		}}
 	}
 	return &gatewayv1.HTTPRoute{
-		ObjectMeta: metav1.ObjectMeta{Name: render.ControlName(a.Name), Namespace: a.Namespace, Labels: agentLabels(a)},
+		ObjectMeta: meta,
 		Spec: gatewayv1.HTTPRouteSpec{
 			CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{ref}},
 			Hostnames:       []gatewayv1.Hostname{gatewayv1.Hostname(route.Hostname)},
 			Rules: []gatewayv1.HTTPRouteRule{{
 				Matches: []gatewayv1.HTTPRouteMatch{{Path: &gatewayv1.HTTPPathMatch{
-					Type: ptr.To(gatewayv1.PathMatchPathPrefix), Value: ptr.To(path),
+					Type: ptr.To(gatewayv1.PathMatchPathPrefix), Value: ptr.To(match),
 				}}},
 				Filters: filters,
 				BackendRefs: []gatewayv1.HTTPBackendRef{{BackendRef: gatewayv1.BackendRef{
 					BackendObjectReference: gatewayv1.BackendObjectReference{
-						Name: gatewayv1.ObjectName(httpServiceName(a.Name)),
-						Port: ptr.To(gatewayv1.PortNumber(controlProbePort)),
+						Name: gatewayv1.ObjectName(backend),
+						Port: ptr.To(gatewayv1.PortNumber(port)),
 					},
 				}}},
 			}},

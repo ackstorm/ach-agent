@@ -90,7 +90,7 @@ func minimalProfileSpec(persist bool) achv1alpha1.AgentProfileSpec {
 	}
 	return achv1alpha1.AgentProfileSpec{
 		Control: achv1alpha1.ControlSpec{Image: "img:test", TerminationGracePeriodSeconds: ptrInt64(330)},
-		Defaults: achv1alpha1.AgentDefaults{
+		AgentDefaults: achv1alpha1.AgentDefaults{
 			Limits: testLimitsSpec(10), Workspace: ws, Artifacts: testArtifactsSpec(), Engine: testEngineSpec(),
 		},
 		Sandbox: testSandboxSpec(),
@@ -182,7 +182,7 @@ func TestAgentsForSecret_GlobalStorageCredential(t *testing.T) {
 		{volatileProfile, volatileAgent, false},
 		{persistentProfile, persistentAgent, true},
 	} {
-		cfg, _, err := render.Render(*tc.profile, *tc.agent)
+		cfg, _, err := render.Render(render.ResolveProfile(*tc.profile, *tc.agent))
 		if err != nil {
 			t.Fatalf("Render(%s): %v", tc.agent.Name, err)
 		}

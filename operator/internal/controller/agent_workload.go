@@ -320,7 +320,7 @@ func buildStatefulSet(a *achv1alpha1.Agent, p *achv1alpha1.AgentProfile, configH
 	// startupProbe budget tracks engine.startupTimeoutSeconds; liveness only arms after startup
 	// succeeds, so a long hydration is not killed.
 	startupFail := int32(30) // 30 * 5s = 150s
-	if eng := render.ResolveEngine(a.Spec.Engine, p.Spec.Defaults.Engine); eng != nil && eng.StartupTimeoutSeconds != nil && *eng.StartupTimeoutSeconds > 0 {
+	if eng := a.Spec.Engine; eng != nil && eng.StartupTimeoutSeconds != nil && *eng.StartupTimeoutSeconds > 0 {
 		startupFail = int32(*eng.StartupTimeoutSeconds/5) + 1
 	}
 

@@ -113,10 +113,10 @@ func TestAgent_GlobalStorageConditional(t *testing.T) {
 
 	// Each enabled domain, missing bucket -> StorageUnavailable, before control launches.
 	newProfile("p-ws", func(s *achv1alpha1.AgentProfileSpec) {
-		s.Defaults.Workspace.Persistence = &achv1alpha1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: ptrInt64(90)}
+		s.Workspace.Persistence = &achv1alpha1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: ptrInt64(90)}
 	})
 	newAgent("a-ws", "p-ws", nil)
-	newProfile("p-art", func(s *achv1alpha1.AgentProfileSpec) { s.Defaults.Artifacts.Enabled = boolPtr(true) })
+	newProfile("p-art", func(s *achv1alpha1.AgentProfileSpec) { s.Artifacts.Enabled = boolPtr(true) })
 	newAgent("a-art", "p-art", nil)
 
 	emptyBucket := isolatedAgentReconciler(t, render.RuntimeStorageOptions{})
@@ -355,8 +355,8 @@ func TestWorkspacePersistence_CEL(t *testing.T) {
 		{"cel-ok", &achv1alpha1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: ptrInt64(30)}, ptrInt64(7), ""},
 	} {
 		spec := minimalProfileSpec(false)
-		spec.Defaults.Workspace.Persistence = tc.persist
-		spec.Defaults.Workspace.Session.RetentionDays = tc.session
+		spec.Workspace.Persistence = tc.persist
+		spec.Workspace.Session.RetentionDays = tc.session
 		err := k8sClient.Create(ctx, &achv1alpha1.AgentProfile{ObjectMeta: metav1.ObjectMeta{Name: tc.name, Namespace: ns}, Spec: spec})
 		if tc.want == "" {
 			if err != nil {

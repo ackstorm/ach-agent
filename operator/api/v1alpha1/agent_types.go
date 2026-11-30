@@ -622,8 +622,18 @@ type AchServerSpec struct {
 	McpServers []StandaloneMcpServerSpec `json:"mcpServers,omitempty"`
 }
 
-// AgentOpenShellSpec is the Agent's own sandbox policy.
+// AgentOpenShellSpec overrides the profile's sandbox: a set field wins, an omitted one inherits.
+// Policy merges with the profile's (network rules by name, filesystem lists unioned, landlock
+// and process replaced).
 type AgentOpenShellSpec struct {
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	Image string `json:"image,omitempty"`
+	// +optional
+	Resources *SandboxResources `json:"resources,omitempty"`
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	ReadyTimeoutSeconds *int64 `json:"readyTimeoutSeconds,omitempty"`
 	// Policy is merged over the profile's policy: network rules by name, filesystem lists
 	// concatenated, scalars agent over profile. Rule names starting with ach-agent- are
 	// reserved.
@@ -691,8 +701,8 @@ type AgentSpec struct {
 	// Filter is the governance gate above the model, in both modes.
 	// +optional
 	Filter *FilterSpec `json:"filter,omitempty"`
-	// AgentDefaults are the inline per-agent overrides of the profile's spec.defaults.
-	// Per-field deep merge: a set field here wins, an omitted one inherits the profile's.
+	// AgentDefaults override the profile's: a set field wins, an omitted one inherits (per
+	// field; workspace.persistence whole).
 	AgentDefaults `json:",inline"`
 	// Env are pod-level environment variables merged over AgentProfile.spec.control.env by
 	// name. An agent entry replaces the complete inherited EnvVar. Reserved ACH_* names are

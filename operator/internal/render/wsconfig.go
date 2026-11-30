@@ -482,7 +482,7 @@ func renderSkills(specs []v1.StandaloneSkillSpec) ([]WSSkill, []EnvBinding, erro
 	return skills, env, nil
 }
 
-// Render collapses profile + agent into the full workspace-v3 WSConfig, including
+// Render collapses a ResolveProfile pair into the full workspace-v3 WSConfig, including
 // configVersion, plus the env bindings the control pod needs for header and key aliases.
 // Fails closed (an error, never a fabricated value) on any wire-required policy block left
 // unresolved (limits/engine.compaction/workspace/artifacts — CRD admission should already
@@ -495,20 +495,20 @@ func Render(p v1.AgentProfile, a v1.Agent) (WSConfig, []EnvBinding, error) {
 		return WSConfig{}, nil, err
 	}
 	resolvedEnv := ResolveEnv(a.Spec.Env, p.Spec.Control.Env)
-	engine, err := RenderEngineV1(ResolveEngine(a.Spec.Engine, p.Spec.Defaults.Engine), resolvedEnv)
+	engine, err := RenderEngineV1(a.Spec.Engine, resolvedEnv)
 	if err != nil {
 		return WSConfig{}, nil, err
 	}
-	limits, err := RenderLimitsV1(ResolveLimits(a.Spec.Limits, p.Spec.Defaults.Limits))
+	limits, err := RenderLimitsV1(a.Spec.Limits)
 	if err != nil {
 		return WSConfig{}, nil, err
 	}
-	workspace, err := RenderWorkspaceV1(ResolveWorkspace(a.Spec.Workspace, p.Spec.Defaults.Workspace))
+	workspace, err := RenderWorkspaceV1(a.Spec.Workspace)
 	if err != nil {
 		return WSConfig{}, nil, err
 	}
 	workspace.ReadyTimeoutSeconds = p.Spec.Sandbox.OpenShell.ReadyTimeoutSeconds // nil: runtime default
-	artifacts, err := RenderArtifactsV1(ResolveArtifacts(a.Spec.Artifacts, p.Spec.Defaults.Artifacts))
+	artifacts, err := RenderArtifactsV1(a.Spec.Artifacts)
 	if err != nil {
 		return WSConfig{}, nil, err
 	}

@@ -26,7 +26,7 @@ func minimalFixture() (v1.AgentProfile, v1.Agent) {
 	profile := v1.AgentProfile{
 		Spec: v1.AgentProfileSpec{
 			Control: v1.ControlSpec{Image: "img"},
-			Defaults: v1.AgentDefaults{
+			AgentDefaults: v1.AgentDefaults{
 				Engine: &v1.EngineSpec{Compaction: &v1.CompactionSpec{Auto: ptr(true), Keep: &v1.CompactionKeepSpec{Tokens: ptr(int64(8000))}, Buffer: ptr(int64(20000))}},
 				Limits: &v1.LimitsSpec{
 					MaxActiveWorkspaces: ptr(int64(4)), MaxConcurrentInvocations: ptr(int64(4)), MaxInvocationSeconds: ptr(int64(900)),
@@ -64,7 +64,7 @@ func minimalFixture() (v1.AgentProfile, v1.Agent) {
 func TestRender_RejectsUnsupportedMemoryType(t *testing.T) {
 	profile, agent := minimalFixture()
 	agent.Spec.Memory = &v1.MemorySpec{Type: "codemem"}
-	if _, _, err := Render(profile, agent); err == nil {
+	if _, _, err := Render(ResolveProfile(profile, agent)); err == nil {
 		t.Fatal("expected rejection of memory.type=codemem under workspace-v3")
 	}
 }
@@ -125,7 +125,7 @@ func TestRender_FullOutputConformsToSchemaAndJCSHash(t *testing.T) {
 	for name, build := range fixtures {
 		t.Run(name, func(t *testing.T) {
 			profile, agent := build()
-			cfg, _, err := Render(profile, agent)
+			cfg, _, err := Render(ResolveProfile(profile, agent))
 			if err != nil {
 				t.Fatalf("Render: %v", err)
 			}
@@ -206,7 +206,7 @@ func sha8(s string) string {
 // agent.name is required on the wire and always rendered from metadata.name.
 func TestRender_AlwaysEmitsAgentName(t *testing.T) {
 	profile, agent := minimalFixture()
-	cfg, _, err := Render(profile, agent)
+	cfg, _, err := Render(ResolveProfile(profile, agent))
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -235,7 +235,7 @@ func TestRender_WorkspaceHooks(t *testing.T) {
 		t.Helper()
 		profile, agent := minimalFixture()
 		agent.Spec.Hooks = h
-		cfg, _, err := Render(profile, agent)
+		cfg, _, err := Render(ResolveProfile(profile, agent))
 		if err != nil {
 			t.Fatalf("Render: %v", err)
 		}
@@ -292,7 +292,7 @@ func TestRenderInfrastructureV2_FQDNFacadeEndpoint(t *testing.T) {
 
 func TestRender_InfrastructureIsFacadeEndpointOnly(t *testing.T) {
 	profile, agent := minimalFixture()
-	cfg, _, err := Render(profile, agent)
+	cfg, _, err := Render(ResolveProfile(profile, agent))
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -316,7 +316,7 @@ func TestRender_InfrastructureIsFacadeEndpointOnly(t *testing.T) {
 
 func TestRender_ReadyTimeoutComesFromTheProfileExecutionOrIsOmitted(t *testing.T) {
 	p, a := minimalFixture()
-	cfg, _, err := Render(p, a)
+	cfg, _, err := Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func TestRender_ReadyTimeoutComesFromTheProfileExecutionOrIsOmitted(t *testing.T
 	}
 	n := int64(90)
 	p.Spec.Sandbox.OpenShell.ReadyTimeoutSeconds = &n
-	cfg, _, err = Render(p, a)
+	cfg, _, err = Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +338,7 @@ func TestRender_ReadyTimeoutComesFromTheProfileExecutionOrIsOmitted(t *testing.T
 // renderDoc renders and returns the wire document as generic JSON plus the env bindings.
 func renderDoc(t *testing.T, p v1.AgentProfile, a v1.Agent) (map[string]any, map[string]EnvBinding) {
 	t.Helper()
-	cfg, env, err := Render(p, a)
+	cfg, env, err := Render(ResolveProfile(p, a))
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -443,7 +443,7 @@ func TestRender_StandaloneSkills(t *testing.T) {
 func TestRender_SkillEnvPrefixCollisionFails(t *testing.T) {
 	p, a := minimalFixture()
 	a.Spec.Standalone.Skills = []v1.StandaloneSkillSpec{{Name: "a-b", URL: "https://x"}, {Name: "a_b", URL: "https://y"}}
-	if _, _, err := Render(p, a); err == nil || !strings.Contains(err.Error(), "env prefix") {
+	if _, _, err := Render(ResolveProfile(p, a)); err == nil || !strings.Contains(err.Error(), "env prefix") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -454,7 +454,7 @@ func TestRender_DeliveryEnvPrefixCollisionFails(t *testing.T) {
 		return v1.ChannelSpec{Name: name, Type: "cron", Cron: &v1.CronSpec{Schedule: "* * * * *"}, Delivery: &v1.DeliverySpec{URL: "https://h"}}
 	}
 	a.Spec.Channels = []v1.ChannelSpec{cron("a-b"), cron("a.b")}
-	if _, _, err := Render(p, a); err == nil || !strings.Contains(err.Error(), "env prefix") {
+	if _, _, err := Render(ResolveProfile(p, a)); err == nil || !strings.Contains(err.Error(), "env prefix") {
 		t.Fatalf("err = %v", err)
 	}
 }

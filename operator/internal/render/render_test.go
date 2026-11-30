@@ -368,7 +368,7 @@ func TestRender_RejectsCollidingChannelSecretAliases(t *testing.T) {
 		},
 	}
 
-	_, _, err := Render(profile, agent)
+	_, _, err := Render(ResolveProfile(profile, agent))
 	if err == nil || !strings.Contains(err.Error(), "duplicate generated channel secret env alias") {
 		t.Fatalf("Render error = %v", err)
 	}
@@ -388,7 +388,7 @@ func TestRender_SecretRefNeverLeaks(t *testing.T) {
 		Name: "gitlab-mr-review", Type: "webhook", Source: "gitlab",
 		Webhook: &v1.WebhookSpec{Auth: v1.WebhookAuthSpec{Type: "gitlab_token", SecretRef: &v1.SecretKeyRef{Name: "gitlab-webhook", Key: "secret"}}},
 	}}
-	cfg, _, err := Render(profile, agent)
+	cfg, _, err := Render(ResolveProfile(profile, agent))
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -414,7 +414,7 @@ func TestRender_MemoryAchMemoryAuthRendered(t *testing.T) {
 		Endpoint: "http://m/mcp/", Project: "team-reviewer",
 		Auth: &v1.AchMemoryAuthSpec{Type: memoryAuthTypeBearer, Header: "x-litellm-api-key", SecretRef: &v1.SecretKeyRef{Name: "am", Key: "token"}},
 	}}
-	cfg, _, err := Render(profile, agent)
+	cfg, _, err := Render(ResolveProfile(profile, agent))
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -433,7 +433,7 @@ func TestRender_MemoryAchMemoryAuthRendered(t *testing.T) {
 func TestRender_PromptRendered(t *testing.T) {
 	profile, agent := minimalFixture()
 	agent.Spec.Prompt = &v1.AgentPromptSpec{System: v1.PromptSystemSpec{Type: "text", Text: "You are a reviewer."}, Compose: "append"}
-	cfg, _, err := Render(profile, agent)
+	cfg, _, err := Render(ResolveProfile(profile, agent))
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -467,7 +467,7 @@ func TestRender_PromptVariants(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			profile, agent := minimalFixture()
 			agent.Spec.Prompt = &c.prompt
-			cfg, _, err := Render(profile, agent)
+			cfg, _, err := Render(ResolveProfile(profile, agent))
 			if err != nil {
 				t.Fatalf("Render: %v", err)
 			}
@@ -504,7 +504,7 @@ func TestRender_WebhookScriptAuthScriptAndForwardEnv(t *testing.T) {
 		Script: &v1.PrepareSpec{Script: "payload=$(cat)", ForwardEnv: []string{"GITLAB_BASE_URL", "GITLAB_TOKEN"}},
 	}}
 
-	cfg, _, err := Render(profile, agent)
+	cfg, _, err := Render(ResolveProfile(profile, agent))
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}

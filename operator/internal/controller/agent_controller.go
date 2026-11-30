@@ -205,9 +205,9 @@ func (r *AgentReconciler) setGatewayCondition(ctx context.Context, a *achv1alpha
 // graceMarginSeconds is added to the runtime drain to get the minimum grace period.
 const graceMarginSeconds = 15
 
-// effectiveShutdownTimeout is workspace.shutdownTimeoutSeconds after the profile/agent merge.
-func effectiveShutdownTimeout(p *achv1alpha1.AgentProfile, a *achv1alpha1.Agent) int64 {
-	if w := render.ResolveWorkspace(a.Spec.Workspace, p.Spec.Defaults.Workspace); w != nil && w.ShutdownTimeoutSeconds != nil {
+// effectiveShutdownTimeout is the resolved Agent's workspace.shutdownTimeoutSeconds.
+func effectiveShutdownTimeout(a *achv1alpha1.Agent) int64 {
+	if w := a.Spec.Workspace; w != nil && w.ShutdownTimeoutSeconds != nil {
 		return *w.ShutdownTimeoutSeconds
 	}
 	return 0
@@ -220,7 +220,7 @@ func checkGracePeriod(p *achv1alpha1.AgentProfile, a *achv1alpha1.Agent) error {
 	if g := p.Spec.Control.TerminationGracePeriodSeconds; g != nil {
 		grace = *g
 	}
-	if min := effectiveShutdownTimeout(p, a) + graceMarginSeconds; grace < min {
+	if min := effectiveShutdownTimeout(a) + graceMarginSeconds; grace < min {
 		return fmt.Errorf("control terminationGracePeriodSeconds %d is below workspace.shutdownTimeoutSeconds + %d = %d", grace, graceMarginSeconds, min)
 	}
 	return nil
@@ -228,6 +228,7 @@ func checkGracePeriod(p *achv1alpha1.AgentProfile, a *achv1alpha1.Agent) error {
 
 // Validate runs the checks of Reconcile that need only the two objects.
 func Validate(p achv1alpha1.AgentProfile, a achv1alpha1.Agent) error {
+	p, a = render.ResolveProfile(p, a)
 	if _, _, err := render.Render(p, a); err != nil {
 		return err
 	}
@@ -266,6 +267,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		return ctrl.Result{}, fmt.Errorf("get agentprofile: %w", err)
 	}
+	// ra is the resolved Agent the render and build steps read; agent stays the object written back.
+	profile, ra := render.ResolveProfile(profile, agent)
 
 	// 1b. A profile-named control SA is external: it must already exist. Created later, the
 	// ServiceAccount watch (agentsForControlServiceAccount) re-enqueues this agent.
@@ -283,7 +286,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	setCond(&conds, condProfileResolved, metav1.ConditionTrue, "ProfileFound", "", agent.Generation)
 
 	// 2. Render (workspace-v3).
-	cfg, bindings, err := render.Render(profile, agent)
+	cfg, bindings, err := render.Render(profile, ra)
 	if err != nil {
 		setCond(&conds, condWorkloadApplied, metav1.ConditionFalse, "RenderFailed", err.Error(), agent.Generation)
 		return r.finish(ctx, &agent, conds)
@@ -304,7 +307,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	// 3. The control pod must outlive the runtime drain.
-	if err := checkGracePeriod(&profile, &agent); err != nil {
+	if err := checkGracePeriod(&profile, &ra); err != nil {
 		setCond(&conds, condWorkloadApplied, metav1.ConditionFalse, "InvalidGracePeriod", err.Error(), agent.Generation)
 		return r.finish(ctx, &agent, conds)
 	}
@@ -321,7 +324,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 	// 5. Referenced Secrets + keys (model/MCP headers, ACH key, channels, memory), merged with
 	// the global storage credential Secret's required keys when a bucket is configured.
-	refSecrets := render.ReferencedSecrets(profile, agent)
+	refSecrets := render.ReferencedSecrets(profile, ra)
 	checkSecrets, hashSecretsMap := refSecrets, refSecrets
 	if hasStorage && r.Storage.CredentialsSecretName != "" {
 		checkSecrets = mergeSecretKeys(refSecrets, r.Storage.CredentialsSecretName, requiredStorageCredentialKeys)
@@ -352,14 +355,14 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 	// 6. Env (once, with the private storage env merged in when a bucket is configured) + salted secret
 	// hash + config hash.
-	env := buildAgentEnv(&agent, &profile, bindings)
+	env := buildAgentEnv(&ra, &profile, bindings)
 	env = overrideEnv(env, []corev1.EnvVar{{Name: "ACH_SANDBOX_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: workspaceKeySecretName(string(agent.UID))}, Key: workspaceKeyDataKey,
 	}}}})
 	if hasStorage {
 		env = overrideEnv(env, render.RuntimeStorageEnv(r.Storage))
 	}
-	configMap := buildConfigMap(&agent, configJSON)
+	configMap := buildConfigMap(&ra, configJSON)
 	env = withExecutionCA(env, r.OpenShellCA)
 	envJSON, err := json.Marshal(env)
 	if err != nil {
@@ -371,18 +374,18 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	configHash := computeConfigHash(configJSON, envJSON, profile.Spec.Control.Image, secretHash)
 
-	sts := buildStatefulSet(&agent, &profile, configHash, env)
+	sts := buildStatefulSet(&ra, &profile, configHash, env)
 	// 7. Apply children.
 	if err := r.apply(ctx, &agent, configMap); err != nil {
 		return r.applyFail(ctx, &agent, conds, "ConfigMap", err)
 	}
 	// A profile-named control SA is pre-existing and external: never created/owned here.
 	if profile.Spec.Control.ServiceAccountName == "" {
-		if err := r.apply(ctx, &agent, buildControlServiceAccount(&agent)); err != nil {
+		if err := r.apply(ctx, &agent, buildControlServiceAccount(&ra)); err != nil {
 			return r.applyFail(ctx, &agent, conds, "ServiceAccount", err)
 		}
 	}
-	if err := r.apply(ctx, &agent, buildControlService(&agent)); err != nil {
+	if err := r.apply(ctx, &agent, buildControlService(&ra)); err != nil {
 		return r.applyFail(ctx, &agent, conds, "Service", err)
 	}
 	if profile.Spec.Control.Persistence != nil && profile.Spec.Control.Persistence.Enabled {
@@ -396,8 +399,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.replaceStaleControlPod(ctx, &agent); err != nil {
 		return r.applyFail(ctx, &agent, conds, "ControlPod", err)
 	}
-	if needsService(&agent) {
-		if err := r.apply(ctx, &agent, buildService(&agent, &profile)); err != nil {
+	if needsService(&ra) {
+		if err := r.apply(ctx, &agent, buildService(&ra, &profile)); err != nil {
 			return r.applyFail(ctx, &agent, conds, "Service", err)
 		}
 	} else if err := r.prune(ctx, &agent, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: httpServiceName(agent.Name), Namespace: agent.Namespace}}); err != nil {

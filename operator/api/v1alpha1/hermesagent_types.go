@@ -40,6 +40,40 @@ type HermesSTTSpec struct {
 	Model string `json:"model"`
 }
 
+// ChannelTokenSpec is a platform token. The credential proxy holds it; Hermes gets the proxy's
+// bearer in its place.
+type ChannelTokenSpec struct {
+	// +kubebuilder:validation:Required
+	SecretRef SecretKeyRef `json:"secretRef"`
+}
+
+// HermesTelegramSpec is a Telegram bot. Hermes reaches the Bot API, files included, through the
+// credential proxy.
+type HermesTelegramSpec struct {
+	// +kubebuilder:validation:Required
+	BotToken ChannelTokenSpec `json:"botToken"`
+	// AllowedUsers are the Telegram user ids Hermes answers.
+	// +optional
+	AllowedUsers []string `json:"allowedUsers,omitempty"`
+	// +optional
+	HomeChannel string `json:"homeChannel,omitempty"`
+}
+
+// HermesChannelSpec is one messaging platform Hermes listens on.
+// +kubebuilder:validation:XValidation:rule="(self.type == 'telegram') == has(self.telegram)",message="channel sets exactly the block its type names"
+type HermesChannelSpec struct {
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name"`
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Enum=telegram
+	// +kubebuilder:validation:MaxLength=32
+	Type string `json:"type"`
+	// +optional
+	Telegram *HermesTelegramSpec `json:"telegram,omitempty"`
+}
+
 // HermesAgentSpec runs NousResearch Hermes Agent (`hermes gateway run`) as a long-running
 // OpenShell sandbox. Its model, MCP and voice calls go through a credential proxy that holds
 // every credential, with or without ACH, as an Agent's control pod does.
@@ -70,8 +104,17 @@ type HermesAgentSpec struct {
 	// +kubebuilder:validation:Schemaless
 	// +kubebuilder:validation:Type=object
 	Config *apiextensionsv1.JSON `json:"config,omitempty"`
-	// SecretRef names a Secret whose keys reach Hermes as environment variables
-	// (TELEGRAM_BOT_TOKEN, SLACK_BOT_TOKEN, ...).
+	// Channels are the messaging platforms Hermes listens on, at most one per type. Their tokens
+	// stay in the credential proxy.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=4
+	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, b.type == a.type))",message="at most one channel per type"
+	Channels []HermesChannelSpec `json:"channels,omitempty"`
+	// SecretRef names a Secret whose keys reach Hermes as environment variables. Its values are
+	// inside the sandbox: Hermes settings, not credentials. It cannot set the env of a configured
+	// channel.
 	// +optional
 	SecretRef *LocalObjectRef `json:"secretRef,omitempty"`
 	// Sandbox overrides the profile's sandbox, per field.

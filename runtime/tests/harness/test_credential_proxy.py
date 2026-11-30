@@ -230,3 +230,45 @@ async def test_standalone_server_does_not_receive_the_proxy_bearer() -> None:
     app = _app(lambda r: seen.append(r) or httpx.Response(200, json={}))
     assert (await _call(app, "POST", "/servers/docs", json={})).status_code == 200
     assert "authorization" not in seen[0].headers
+
+
+async def test_telegram_swaps_the_bearer_in_the_path_for_the_bot_token() -> None:
+    seen = []
+    app = _app(lambda r: seen.append(r) or httpx.Response(200, json={"ok": True}), telegram_token="123:real")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as c:
+        api = await c.post("/telegram/bottok/sendMessage?x=1", json={"chat_id": 1, "text": "hi"})
+        file = await c.get("/telegram/file/bottok/voice/file_7.oga")
+        forged = await c.get("/telegram/botnope/getMe")
+        escape = await c.get("/telegram/bottok/%2e%2e/%2e%2e/bot999:other/getMe")
+    assert (api.status_code, file.status_code, forged.status_code) == (200, 200, 401)
+    assert escape.status_code == 400
+    assert [str(r.url) for r in seen] == ["https://api.telegram.org/bot123:real/sendMessage?x=1",
+                                          "https://api.telegram.org/file/bot123:real/voice/file_7.oga"]
+    assert json.loads(seen[0].content) == {"chat_id": 1, "text": "hi"}
+    assert not any(k.startswith("x-ach-") for k in seen[0].headers)
+
+
+async def test_telegram_route_absent_without_a_channel() -> None:
+    app = _app(lambda r: httpx.Response(200, json={}))
+    assert (await _call(app, "GET", "/telegram/bottok/getMe")).status_code == 404
+
+
+async def test_telegram_upstream_failure_does_not_echo_the_token(caplog) -> None:
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("unreachable " + str(request.url), request=request)
+
+    app = _app(down, telegram_token="123:real")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as c:
+        resp = await c.get("/telegram/bottok/getUpdates")
+    assert resp.status_code == 502 and "123:real" not in resp.text
+    assert "123:real" not in caplog.text
+
+
+def test_config_points_telegram_at_the_proxy() -> None:
+    catalog = standalone_catalog(STANDALONE.standalone, "")
+    user = {"platforms": {"telegram": {"reply_to_mode": "all", "extra": {"local_mode": False}}}}
+    config = render_hermes_config(user, catalog, STANDALONE, telegram=True)
+    assert config["platforms"]["telegram"] == {"reply_to_mode": "all", "extra": {
+        "local_mode": False, "base_url": "${ACH_PROXY_URL}/telegram/bot",
+        "base_file_url": "${ACH_PROXY_URL}/telegram/file/bot"}}
+    assert "platforms" not in render_hermes_config({}, catalog, STANDALONE)

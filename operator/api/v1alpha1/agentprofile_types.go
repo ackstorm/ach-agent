@@ -343,9 +343,6 @@ type AgentProfileSpec struct {
 	// +kubebuilder:validation:Required
 	Sandbox       ProfileSandboxSpec `json:"sandbox"`
 	AgentDefaults `json:",inline"`
-	// Defaults is read as the base under the inline fields. Move its fields up one level.
-	// +optional
-	Defaults *AgentDefaults `json:"defaults,omitempty"`
 }
 
 // AgentProfileStatus is minimal: profiles are read by Agent and have no side effects.
@@ -361,10 +358,10 @@ type AgentProfileStatus struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 50",message="AgentProfile name must be <= 50 chars (operator derives <=63-char child names)"
 // +kubebuilder:validation:XValidation:rule="has(self.spec.sandbox) && has(self.spec.sandbox.openshell) && has(self.spec.sandbox.openshell.image) && size(self.spec.sandbox.openshell.image) > 0",message="spec.sandbox.openshell.image is required (nonempty)"
-// +kubebuilder:validation:XValidation:rule="has(self.spec.limits) || (has(self.spec.defaults) && has(self.spec.defaults.limits))",message="spec.limits is required — it is the only place a profile is guaranteed to set limits.maxSteps, which the runtime requires on every agent (positive, never unlimited)"
-// +kubebuilder:validation:XValidation:rule="(has(self.spec.engine) && has(self.spec.engine.compaction)) || (has(self.spec.defaults) && has(self.spec.defaults.engine) && has(self.spec.defaults.engine.compaction))",message="spec.engine.compaction is required — the wire schema requires it unconditionally and no harness default is published"
-// +kubebuilder:validation:XValidation:rule="has(self.spec.workspace) || (has(self.spec.defaults) && has(self.spec.defaults.workspace))",message="spec.workspace is required — the wire schema requires every workspace.* field unconditionally"
-// +kubebuilder:validation:XValidation:rule="has(self.spec.artifacts) || (has(self.spec.defaults) && has(self.spec.defaults.artifacts))",message="spec.artifacts is required — the wire schema requires every artifacts.* field unconditionally"
+// +kubebuilder:validation:XValidation:rule="has(self.spec.limits)",message="spec.limits is required — it is the only place a profile is guaranteed to set limits.maxSteps, which the runtime requires on every agent (positive, never unlimited)"
+// +kubebuilder:validation:XValidation:rule="has(self.spec.engine) && has(self.spec.engine.compaction)",message="spec.engine.compaction is required — the wire schema requires it unconditionally and no harness default is published"
+// +kubebuilder:validation:XValidation:rule="has(self.spec.workspace)",message="spec.workspace is required — the wire schema requires every workspace.* field unconditionally"
+// +kubebuilder:validation:XValidation:rule="has(self.spec.artifacts)",message="spec.artifacts is required — the wire schema requires every artifacts.* field unconditionally"
 
 // AgentProfile is the reusable infrastructure and defaults for a class of Agents.
 type AgentProfile struct {

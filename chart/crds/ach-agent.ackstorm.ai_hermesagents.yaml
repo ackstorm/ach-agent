@@ -224,6 +224,78 @@ spec:
                 - standalone
                 - ach
                 type: string
+              channels:
+                description: |-
+                  Channels are the messaging platforms Hermes listens on, at most one per type. Their tokens
+                  stay in the credential proxy.
+                items:
+                  description: HermesChannelSpec is one messaging platform Hermes
+                    listens on.
+                  properties:
+                    name:
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    telegram:
+                      description: |-
+                        HermesTelegramSpec is a Telegram bot. Hermes reaches the Bot API, files included, through the
+                        credential proxy.
+                      properties:
+                        allowedUsers:
+                          description: AllowedUsers are the Telegram user ids Hermes
+                            answers.
+                          items:
+                            type: string
+                          type: array
+                        botToken:
+                          description: |-
+                            ChannelTokenSpec is a platform token. The credential proxy holds it; Hermes gets the proxy's
+                            bearer in its place.
+                          properties:
+                            secretRef:
+                              description: SecretKeyRef identifies a key in a same-namespace
+                                Secret.
+                              properties:
+                                key:
+                                  description: Key is the data key inside the Secret.
+                                  minLength: 1
+                                  type: string
+                                name:
+                                  description: Name is the Kubernetes Secret name.
+                                  minLength: 1
+                                  type: string
+                              required:
+                              - key
+                              - name
+                              type: object
+                          required:
+                          - secretRef
+                          type: object
+                        homeChannel:
+                          type: string
+                      required:
+                      - botToken
+                      type: object
+                    type:
+                      enum:
+                      - telegram
+                      maxLength: 32
+                      type: string
+                  required:
+                  - name
+                  - type
+                  type: object
+                  x-kubernetes-validations:
+                  - message: channel sets exactly the block its type names
+                    rule: (self.type == 'telegram') == has(self.telegram)
+                maxItems: 4
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: at most one channel per type
+                  rule: self.all(a, self.exists_one(b, b.type == a.type))
               config:
                 description: |-
                   Config is Hermes' config.yaml. The keys the operator sets (model, tts and stt endpoints and
@@ -319,8 +391,9 @@ spec:
                 type: object
               secretRef:
                 description: |-
-                  SecretRef names a Secret whose keys reach Hermes as environment variables
-                  (TELEGRAM_BOT_TOKEN, SLACK_BOT_TOKEN, ...).
+                  SecretRef names a Secret whose keys reach Hermes as environment variables. Its values are
+                  inside the sandbox: Hermes settings, not credentials. It cannot set the env of a configured
+                  channel.
                 properties:
                   name:
                     minLength: 1

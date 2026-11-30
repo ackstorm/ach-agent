@@ -6,7 +6,10 @@ requests here with a per-HermesAgent bearer; the proxy checks it and forwards wi
 Hermes must not see. With `capability.server: ach`, `/v1/`, `/mcp/` and `/a2a/<agent>/mcp` go to
 ACH with the ACH credential (`KeySource`: static ek_ or exchanged JWT, rotated). With `standalone`,
 `/v1/<tail>` goes to the configured model endpoint with its headers. In both, `/servers/<name>`
-goes to a configured MCP server with its own headers, never the ACH credential.
+goes to a configured MCP server with its own headers, never the ACH credential. With a Telegram
+channel, Hermes' Bot API base URLs point here and its bot token is the proxy bearer:
+`/telegram/bot<bearer>/<method>` and `/telegram/file/bot<bearer>/<path>` go to the Bot API with the
+real token in its place.
 
 At every start Hermes downloads `/hermes/bundle`: its config.yaml, skills and instructions (hydrated
 from the ACH Environment as an Agent's are, or the standalone block's model, servers and skills),
@@ -51,6 +54,7 @@ PREFIXES = ("/v1/", "/mcp/", "/a2a/")
 # Hermes expands ${VAR} in config.yaml; the sandbox sets these.
 PROXY_URL, PROXY_TOKEN = "${ACH_PROXY_URL}", "${ACH_PROXY_TOKEN}"
 ACH_SKILLS = "ach-skills"
+TELEGRAM_API = "https://api.telegram.org"
 INLINE_TEMPLATE = "<instructions>{}</instructions>\n{}"  # inline markup the TTS model follows but does not read aloud
 
 
@@ -72,10 +76,10 @@ def tts_body(body: bytes, tts: Mapping[str, str]) -> bytes:
 
 def render_hermes_config(user: dict[str, Any], catalog: HydratedCatalog, capability: CapabilityBlock,
                          tts: Mapping[str, str] | None = None,
-                         stt: Mapping[str, str] | None = None) -> dict[str, Any]:
+                         stt: Mapping[str, str] | None = None, *, telegram: bool = False) -> dict[str, Any]:
     """Hermes' config.yaml: spec.config with the proxy-owned keys set on top: the model and its
     fields, the TTS and STT models, the Environment's MCP servers and A2A agents, the configured MCP
-    servers, the skills directory. ACH serves an A2A agent as an MCP server at <its endpoint>/mcp."""
+    servers, the skills directory, the Telegram Bot API URLs. ACH serves an A2A agent as an MCP server at <its endpoint>/mcp."""
     ach = capability.ach
     configured = ach.model if ach else capability.standalone.model
     config = copy.deepcopy(user)
@@ -116,6 +120,14 @@ def render_hermes_config(user: dict[str, Any], catalog: HydratedCatalog, capabil
         servers[server.name] = {"url": f"{PROXY_URL}/servers/{server.name}", "headers": bearer}
     config["mcp_servers"] = servers
 
+    if telegram:
+        platforms = dict(config.get("platforms") or {})
+        channel = dict(platforms.get("telegram") or {})
+        channel["extra"] = {**(channel.get("extra") or {}), "base_url": f"{PROXY_URL}/telegram/bot",
+                            "base_file_url": f"{PROXY_URL}/telegram/file/bot"}
+        platforms["telegram"] = channel
+        config["platforms"] = platforms
+
     skills = dict(config.get("skills") or {})
     ach_dir = "${HERMES_HOME}/" + ACH_SKILLS
     skills["external_dirs"] = [d for d in skills.get("external_dirs") or [] if d != ach_dir] + [ach_dir]
@@ -125,7 +137,7 @@ def render_hermes_config(user: dict[str, Any], catalog: HydratedCatalog, capabil
 
 async def build_bundle(catalog: HydratedCatalog, capability: CapabilityBlock, user: dict[str, Any],
                        client: httpx.AsyncClient, env: Mapping[str, str], tts: Mapping[str, str] | None = None,
-                       stt: Mapping[str, str] | None = None) -> bytes:
+                       stt: Mapping[str, str] | None = None, *, telegram: bool = False) -> bytes:
     """A tar.gz for HERMES_HOME: config.yaml (as JSON, which is YAML), ach-skills/, and .ach/ with
     the instructions and the start script that merges them into SOUL.md."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -141,7 +153,7 @@ async def build_bundle(catalog: HydratedCatalog, capability: CapabilityBlock, us
             if text:
                 sections.append(f"## {item.name}\n\n{text}")
         files = {
-            "config.yaml": json.dumps(render_hermes_config(user, catalog, capability, tts, stt), indent=1).encode(),
+            "config.yaml": json.dumps(render_hermes_config(user, catalog, capability, tts, stt, telegram=telegram), indent=1).encode(),
             ".ach/instructions.md": "\n\n".join(sections).encode(),
             ".ach/start.py": Path(__file__).with_name("hermes_start.py").read_bytes(),
         }
@@ -159,8 +171,10 @@ async def build_bundle(catalog: HydratedCatalog, capability: CapabilityBlock, us
 def create_proxy_app(capability: CapabilityBlock, bearer: str, identity: ProcessIdentity, client: httpx.AsyncClient,
                      *, env: Mapping[str, str], keys: KeySource | None = None,
                      user_config: dict[str, Any] | None = None, tts: Mapping[str, str] | None = None,
-                     stt: Mapping[str, str] | None = None, ach_client: httpx.AsyncClient | None = None) -> Starlette:
-    """`keys` is the ACH credential, set exactly when `capability.server` is `ach`."""
+                     stt: Mapping[str, str] | None = None, ach_client: httpx.AsyncClient | None = None,
+                     telegram_token: str | None = None) -> Starlette:
+    """`keys` is the ACH credential, set exactly when `capability.server` is `ach`.
+    `telegram_token` is the bot token of a Telegram channel."""
     ach = capability.ach
     model = ach.model if ach else capability.standalone.model
     model_base, model_headers = (None, {}) if ach else (
@@ -187,7 +201,8 @@ def create_proxy_app(capability: CapabilityBlock, bearer: str, identity: Process
                     agent=identity.agent, base_url=ach.base_url, environment=ach.environment, model=ach.model.name))
             else:
                 catalog = standalone_catalog(capability.standalone, "")
-            body = await build_bundle(catalog, capability, user_config or {}, downloads, env, tts, stt)
+            body = await build_bundle(catalog, capability, user_config or {}, downloads, env, tts, stt,
+                                      telegram=telegram_token is not None)
         except (HydrationError, SkillsError, httpx.HTTPError) as exc:
             log.warning("Hermes bundle failed: %s", exc)
             return JSONResponse({"error": f"hydration failed: {exc}"}, status_code=502)
@@ -203,6 +218,24 @@ def create_proxy_app(capability: CapabilityBlock, bearer: str, identity: Process
         if target is None:
             return JSONResponse({"error": "path escapes the server endpoint"}, status_code=400)
         return await forward(client, target, request, entry[1], identity=identity)
+
+    async def telegram(request: Request) -> Response:
+        # PTB puts the bot token, here the proxy bearer, in the path; the Authorization header is unused.
+        if telegram_token is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if not hmac.compare_digest(request.path_params["token"].encode(), bearer.encode()):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        files = "file/" if request.url.path.startswith("/telegram/file/") else ""
+        target = join_tail(f"{TELEGRAM_API}/{files}bot{telegram_token}", request.path_params["tail"])
+        if target is None:
+            return JSONResponse({"error": "path escapes the Bot API"}, status_code=400)
+        try:
+            # A third party: no ACH identity headers.
+            return await forward(client, target, request, {}, identity=None)
+        except httpx.HTTPError as exc:
+            # The exception carries the URL, and so the token: log its type only.
+            log.warning("Telegram Bot API unreachable: %s", type(exc).__name__)
+            return JSONResponse({"error": "Telegram Bot API unreachable"}, status_code=502)
 
     async def proxy(request: Request) -> Response:
         if not authorized(request):
@@ -241,6 +274,8 @@ def create_proxy_app(capability: CapabilityBlock, bearer: str, identity: Process
 
     methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
     return Starlette(routes=[Route("/healthz", healthz), Route("/hermes/bundle", bundle),
+                             Route("/telegram/bot{token}/{tail:path}", telegram, methods=methods),
+                             Route("/telegram/file/bot{token}/{tail:path}", telegram, methods=methods),
                              Route("/servers/{name}", server, methods=methods),
                              Route("/servers/{name}/{tail:path}", server, methods=methods),
                              Route("/{path:path}", proxy, methods=methods)], lifespan=lifespan)
@@ -263,7 +298,8 @@ def _from_env(env: os._Environ[str] | dict[str, str]) -> Starlette:
 
     return create_proxy_app(capability, env["ACH_PROXY_TOKEN"], identity,
                             httpx.AsyncClient(timeout=httpx.Timeout(600, connect=10)), env=env, keys=keys,
-                            user_config=loads("HERMES_CONFIG") or {}, tts=loads("HERMES_TTS"), stt=loads("HERMES_STT"))
+                            user_config=loads("HERMES_CONFIG") or {}, tts=loads("HERMES_TTS"), stt=loads("HERMES_STT"),
+                            telegram_token=env.get("TELEGRAM_BOT_TOKEN", "").strip() or None)
 
 
 def run_credential_proxy(host: str, port: int) -> None:

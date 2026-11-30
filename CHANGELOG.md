@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `HermesAgent`: `spec.channels` with type `telegram`. The bot token stays in the credential proxy: Hermes gets
+  the proxy bearer as its token and reaches the Bot API, files included, through the proxy. A `spec.secretRef` key
+  that a configured channel owns (`TELEGRAM_*`) is refused.
+
+### Fixed
+
+- A HermesAgent's sandbox is replaced only once its credential proxy runs the new template, so Hermes never starts
+  with the old proxy's config.
+
+### Removed
+
+- Breaking, `AgentProfile`: `spec.defaults`. Set `engine`, `limits`, `workspace` and `artifacts` at the top of `spec`.
+
 ## [0.8.13] - 2026-11-30
 
 ### Added

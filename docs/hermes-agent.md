@@ -13,7 +13,7 @@ A `HermesProfile` says how HermesAgents run; the HermesAgent says what it is.
 | Where | Holds |
 |---|---|
 | `HermesProfile` | `proxy` (image, `serviceAccountName`, resources, nodeSelector, tolerations, imagePullSecrets), `sandbox.openshell` (image, resources, readyTimeoutSeconds, policy), `persistence.volume` |
-| `HermesAgent` | `profileRef`, `capabilityServer`, `standalone` or `ach`, `tts`, `stt`, `config`, `secretRef`; optional `sandbox` and `persistence` overrides |
+| `HermesAgent` | `profileRef`, `capabilityServer`, `standalone` or `ach`, `tts`, `stt`, `channels`, `config`, `secretRef`; optional `sandbox` and `persistence` overrides |
 
 The HermesAgent's `sandbox.openshell` overrides the profile's per field (policy: network rules by name, filesystem
 lists unioned, `landlock` and `process` replaced whole). Its `persistence` replaces the profile's whole; one of the
@@ -24,7 +24,7 @@ two must set it.
 | Sandbox | `sandbox.openshell.image` (for example `nousresearch/hermes-agent:v0.23.4`), started without the image's `/init`, as uid 10001 |
 | PVC | `persistence.volume`, mounted at `/sandbox/ach`; Hermes' home is `/sandbox/ach/hermes`. Use block storage: Hermes keeps SQLite databases there |
 | Credential proxy | StatefulSet `hermes-<name>` running `ach-runtime credential-proxy` from `proxy.image` as `proxy.serviceAccountName`. It holds every credential Hermes uses; Hermes holds only a per-agent bearer for the proxy |
-| Secrets | every key of `spec.secretRef` reaches Hermes as an environment variable (`TELEGRAM_BOT_TOKEN`, `SLACK_BOT_TOKEN`, ...) |
+| Settings | every key of `spec.secretRef` reaches Hermes as an environment variable, inside the sandbox: Hermes settings, not credentials. It cannot set the variables of a configured channel |
 
 ```yaml
 apiVersion: ach-agent.ackstorm.ai/v1alpha1
@@ -37,12 +37,6 @@ spec:
   sandbox:
     openshell:
       image: nousresearch/hermes-agent:v0.23.4
-      policy:
-        network_policies:
-          telegram:
-            name: telegram
-            endpoints: [{host: api.telegram.org, port: 443, tls: NETWORK_TLS_MODE_SKIP}]
-            binaries: [{path: "/**"}]
   persistence:
     volume: {size: 5Gi}
 ```
@@ -85,7 +79,6 @@ spec:
           Authorization: {secretKeyRef: {name: docs-mcp, key: authorization}}
   tts: {model: tts-1, voice: alloy}
   stt: {model: whisper-1}
-  secretRef: {name: hermes-telegram}
 ```
 
 ### ACH
@@ -112,7 +105,12 @@ spec:
     instructions: Speak warmly and slowly.
     instructionsMode: inline
   stt: {model: ackstorm.stt}
-  secretRef: {name: hermes-telegram}
+  channels:
+    - name: telegram
+      type: telegram
+      telegram:
+        botToken: {secretRef: {name: hermes-telegram, key: token}}
+        allowedUsers: ["123456789"]
   sandbox:
     openshell:
       resources: {memory: 2Gi}
@@ -129,6 +127,22 @@ spec:
 
 The proxy rewrites the body of `POST /v1/audio/speech` when `tts.instructions` is set.
 
+## Channels
+
+`spec.channels` lists the messaging platforms Hermes listens on, at most one per type. Their tokens stay in the
+credential proxy.
+
+| Type | Fields | In Hermes |
+|---|---|---|
+| `telegram` | `botToken.secretRef`, `allowedUsers`, `homeChannel` | `TELEGRAM_BOT_TOKEN` is the proxy bearer; `platforms.telegram.extra.base_url` and `base_file_url` point at the proxy, which calls the Bot API (methods and file downloads) with the real token; `TELEGRAM_ALLOWED_USERS`, `TELEGRAM_HOME_CHANNEL` |
+
+A configured channel owns its variables (`TELEGRAM_*`): a `spec.secretRef` that sets one is refused. The sandbox
+needs no egress rule for a channel. Rotating the token restarts the proxy only.
+
+Slack is not a channel type yet: Hermes calls `https://slack.com/api` directly, with no setting to point it at the
+proxy. Other platforms need an egress rule in the sandbox policy and their token in `spec.secretRef`, inside the
+sandbox.
+
 ## What the proxy holds
 
 Hermes' sandbox has no credential. Everything goes through the proxy with the per-agent bearer:
@@ -139,6 +153,7 @@ Hermes' sandbox has no credential. Everything goes through the proxy with the pe
 | `/mcp/...`, `/a2a/...` | ACH, with the ACH credential | 404 |
 | `/servers/<name>/<tail>` | the `ach.mcpServers` entry, with its own headers, never the ACH credential | the `standalone.mcpServers` entry, with its headers |
 | `/hermes/bundle` | hydrated from the Environment | built from the standalone block |
+| `/telegram/bot<bearer>/<method>`, `/telegram/file/bot<bearer>/<path>` | the Bot API with the `telegram` channel's token | the same |
 
 The proxy restarts when a Secret it reads rotates.
 
@@ -156,6 +171,7 @@ beside them is kept:
 | the Environment's `mcpServers` and `a2aAgents` (`ach`) | one `mcp_servers` entry each, at ACH's `/mcp/<server>` and `/a2a/<agent>/mcp` (a `send_message` tool), through the proxy |
 | `skills`, `plugins` (their skills only) | `skills.external_dirs` -> `$HERMES_HOME/ach-skills`; skills Hermes writes itself stay in its home |
 | `instructions` (`ach`) | a block in `SOUL.md`, one section per instruction by name |
+| `channels` (`telegram`) | `platforms.telegram.extra.base_url` and `base_file_url`, at `/telegram/` on the proxy |
 
 A change to the Environment reaches Hermes at its next start. A change to `spec`, to the profile, to a value of
 `spec.secretRef` or to the operator's start command replaces the sandbox (checked every 30 s); the PVC stays. Deleting
@@ -166,8 +182,8 @@ and cron turns and trusts (a prompt-injection match warns instead of dropping th
 between `<!-- ach:instructions -->` markers. The block is rewritten every start; the rest of `SOUL.md` (Hermes'
 default text, or yours) is kept. On a fresh PVC with instructions, `start.py` seeds Hermes' default text first.
 
-Messaging platforms need an egress rule in the sandbox policy, with `tls: NETWORK_TLS_MODE_SKIP` (Hermes does not
-trust the supervisor's re-signing CA), as in the profile above.
+A platform outside `spec.channels` needs an egress rule in the sandbox policy, with `tls: NETWORK_TLS_MODE_SKIP`
+(Hermes does not trust the supervisor's re-signing CA).
 
 Cost: Hermes sends about 40k prompt tokens per turn, and its cron jobs run turns on their own. With `ach`, its spend
 is capped only by the Environment's budget.

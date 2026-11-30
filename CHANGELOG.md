@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Breaking, `HermesAgent`: `spec.ach` is the Agent's `AchServerSpec`; `spec.ach.tts` and `spec.ach.stt` move to
   `spec.tts` and `spec.stt` (`{model}`); `spec.proxy` and `spec.serviceAccountName` move to the `HermesProfile`'s
   `proxy`; `spec.sandbox` and `spec.persistence` move to the `HermesProfile` and stay overridable.
+  Right after the operator rolls, create the HermesAgent's `HermesProfile` and update the HermesAgent; Hermes is
+  unavailable in between and its home volume is kept.
 
 ### Deprecated
 

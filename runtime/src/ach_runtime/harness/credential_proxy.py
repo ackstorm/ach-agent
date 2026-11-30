@@ -51,7 +51,7 @@ PREFIXES = ("/v1/", "/mcp/", "/a2a/")
 # Hermes expands ${VAR} in config.yaml; the sandbox sets these.
 PROXY_URL, PROXY_TOKEN = "${ACH_PROXY_URL}", "${ACH_PROXY_TOKEN}"
 ACH_SKILLS = "ach-skills"
-INLINE_TEMPLATE = "<instructions>{}</instructions>\n{}"  # ackstorm/habla internal/gateway: not read aloud
+INLINE_TEMPLATE = "<instructions>{}</instructions>\n{}"  # inline markup the TTS model follows but does not read aloud
 
 
 def tts_body(body: bytes, tts: Mapping[str, str]) -> bytes:
@@ -212,8 +212,14 @@ def create_proxy_app(capability: CapabilityBlock, bearer: str, identity: Process
         if path == "/v1/audio/speech" and tts and request.method == "POST" and not has_encoded_body(request.headers):
             body = tts_body(await request.body(), tts)
         if ach is not None and path.startswith(PREFIXES):
-            return await forward(client, ach.base_url.rstrip("/") + path, request, {}, identity=identity,
-                                 auth=keys.auth, body=body)
+            base = ach.base_url.rstrip("/")
+            target = join_tail(base, path.lstrip("/"))
+            if target is None:
+                return JSONResponse({"error": "path escapes the ACH endpoint"}, status_code=400)
+            # The resolved path, not the raw one, must stay under the proxied prefixes.
+            if not httpx.URL(target).path.removeprefix(httpx.URL(base).path.rstrip("/")).startswith(PREFIXES):
+                return JSONResponse({"error": "not found"}, status_code=404)
+            return await forward(client, target, request, {}, identity=identity, auth=keys.auth, body=body)
         if ach is None and path.startswith("/v1/"):
             target = join_tail(model_base, path.removeprefix("/v1/"))
             if target is None:

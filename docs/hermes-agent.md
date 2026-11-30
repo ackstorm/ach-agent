@@ -47,6 +47,15 @@ spec:
     volume: {size: 5Gi}
 ```
 
+## Upgrading to 0.8.13
+
+The 0.8.13 CRDs drop `spec.proxy`, `spec.serviceAccountName` and `spec.ach.tts`/`spec.ach.stt` from `HermesAgent`. A
+HermesAgent that still sets them loses those fields when the CRDs are applied, and the operator that is still
+running reconciles it without a proxy image: the proxy is down until the new operator runs. Right after the
+operator rolls, create the `HermesProfile` that holds the proxy and sandbox settings and update the HermesAgent to
+the new spec (`spec.tts` and `spec.stt` replace `spec.ach.tts` and `spec.ach.stt`). Hermes is unavailable in
+between; its home volume is kept.
+
 ## Capability server
 
 `spec.capabilityServer` is `standalone` (default) or `ach`; exactly one of `spec.standalone` and `spec.ach` is set.

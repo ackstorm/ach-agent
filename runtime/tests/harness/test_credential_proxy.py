@@ -208,3 +208,25 @@ async def test_speech_request_is_rewritten_before_forwarding() -> None:
                tts={"model": "tts", "instructions": "calm", "instructionsMode": "inline"})
     await _call(app, "POST", "/v1/audio/speech", json={"model": "tts", "input": "hi"})
     assert json.loads(seen[0].content)["input"] == "<instructions>calm</instructions>\nhi"
+
+
+async def test_ach_mode_refuses_paths_that_resolve_outside_the_proxied_prefixes() -> None:
+    seen: list[httpx.Request] = []
+    app = create_proxy_app(_ach("https://ach.example/", "search"), "bearer-1",
+                           ProcessIdentity(agent="hermes", environment="search"),
+                           httpx.AsyncClient(transport=httpx.MockTransport(
+                               lambda r: seen.append(r) or httpx.Response(200, json={}))),
+                           env={}, keys=KeySource("ek_test"))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+        for path in ("/v1/%2e%2e/platform/admin", "/mcp/..%2Fplatform", "/a2a/%2e%2e/%2e%2e/platform",
+                     "/v1/%252e%252e/platform"):
+            resp = await client.get(path, headers={"Authorization": "Bearer bearer-1"})
+            assert resp.status_code in (400, 404), path
+    assert seen == []
+
+
+async def test_standalone_server_does_not_receive_the_proxy_bearer() -> None:
+    seen = []
+    app = _app(lambda r: seen.append(r) or httpx.Response(200, json={}))
+    assert (await _call(app, "POST", "/servers/docs", json={})).status_code == 200
+    assert "authorization" not in seen[0].headers

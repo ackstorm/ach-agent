@@ -4,6 +4,7 @@ package controller
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -87,5 +88,17 @@ func TestHermesProxyEnvCarriesCapabilityAndSecretBindings(t *testing.T) {
 	if c.Image != "ctl:0.8.13" || sts.Spec.Template.Spec.ServiceAccountName != "sa" ||
 		sts.Spec.Template.Annotations[hermesConfigHashAnnotation] != "hash1" {
 		t.Fatalf("image %s sa %s ann %v", c.Image, sts.Spec.Template.Spec.ServiceAccountName, sts.Spec.Template.Annotations)
+	}
+}
+
+func TestHermesProxySecretRefsIncludeKeySecret(t *testing.T) {
+	p, h := hermesFixture()
+	r, err := resolveHermes(p, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := hermesProxySecretRefs(&h, r)
+	if !slices.Contains(refs[workspaceKeySecretName(string(h.UID))], workspaceKeyDataKey) || !slices.Contains(refs["llm"], "token") {
+		t.Fatalf("refs %v", refs)
 	}
 }

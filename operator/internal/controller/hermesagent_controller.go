@@ -146,13 +146,7 @@ func (r *HermesAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return r.status(ctx, &h, "SecretsUnresolved", err.Error())
 	}
 	proxyEnv := hermesProxyEnv(&h, resolved, userConfig)
-	refs := map[string][]string{}
-	for _, b := range resolved.Bindings {
-		if b.SecretKeyRef != nil {
-			refs[b.SecretKeyRef.Name] = append(refs[b.SecretKeyRef.Name], b.SecretKeyRef.Key)
-		}
-	}
-	secretHash, err := hashSecrets(ctx, r.APIReader, h.Namespace, h.UID, refs)
+	secretHash, err := hashSecrets(ctx, r.APIReader, h.Namespace, h.UID, hermesProxySecretRefs(&h, resolved))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -280,6 +274,19 @@ func hermesProxyEnv(h *achv1alpha1.HermesAgent, res hermesResolved, userConfig s
 		}
 	}
 	return env
+}
+
+// hermesProxySecretRefs is every Secret key the proxy env references: the per-agent key behind
+// ACH_PROXY_TOKEN (recreated with a new value when deleted) and each capability binding.
+func hermesProxySecretRefs(h *achv1alpha1.HermesAgent, res hermesResolved) map[string][]string {
+	key := workspaceKeySecretName(string(h.UID))
+	refs := map[string][]string{key: {workspaceKeyDataKey}}
+	for _, b := range res.Bindings {
+		if b.SecretKeyRef != nil {
+			refs[b.SecretKeyRef.Name] = append(refs[b.SecretKeyRef.Name], b.SecretKeyRef.Key)
+		}
+	}
+	return refs
 }
 
 func secretEnvVar(name, secret, key string) corev1.EnvVar {

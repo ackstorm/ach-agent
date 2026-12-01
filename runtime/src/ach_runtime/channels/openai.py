@@ -9,6 +9,7 @@ channel gave; otherwise it starts a new session with the visible conversation in
 from __future__ import annotations
 
 import asyncio
+import logging
 import base64
 import binascii
 import hashlib
@@ -24,7 +25,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
-import structlog
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -46,7 +46,7 @@ from ach_runtime.harness.admission import (
 from ach_runtime.harness.refs import session_ref
 from ach_runtime.harness.workspaces import WorkspaceAssemblyUnavailable
 
-log = structlog.get_logger(__name__)
+log = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 32 * 1024 * 1024  # ponytail: fixed cap; each file is also bound by artifacts.maxArtifactBytes
 KEEPALIVE_SECONDS = 15.0  # under the 60 s idle timeout of common load balancers
@@ -234,7 +234,7 @@ class FingerprintStore:
                 return None
             return Continuation(doc["session"], doc["workspace"], doc["instance"])
         except Exception as exc:
-            log.warning("openai fingerprint lookup failed", error=str(exc))
+            log.warning("openai fingerprint lookup failed: %s", exc)
             return None
 
     async def remember(self, messages: list[dict[str, Any]], reply: str, continuation: Continuation) -> None:
@@ -249,7 +249,7 @@ class FingerprintStore:
         try:
             await self._storage.put_record(self._name(key), json.dumps(doc).encode())
         except Exception as exc:
-            log.warning("openai fingerprint save failed", error=str(exc))
+            log.warning("openai fingerprint save failed: %s", exc)
 
     async def prune(self) -> None:
         """Delete the records older than the session retention."""
@@ -260,7 +260,7 @@ class FingerprintStore:
                 if modified < self._clock() - self._retention:
                     await self._storage.delete_record(name)
         except Exception as exc:
-            log.warning("openai fingerprint prune failed", error=str(exc))
+            log.warning("openai fingerprint prune failed: %s", exc)
 
 
 def prompt_text(request: ChatRequest, *, continued: bool) -> str:
@@ -375,7 +375,7 @@ async def _continues(control: Any, found: Continuation | None) -> bool:
         status, _ = await control._mini_json(
             endpoint, "GET", f"/sessions/{session_ref(found.workspace_ref, found.session_key)}/info")
     except Exception as exc:
-        log.warning("openai session lookup failed", error=str(exc))
+        log.warning("openai session lookup failed: %s", exc)
         return False
     return status == 200
 

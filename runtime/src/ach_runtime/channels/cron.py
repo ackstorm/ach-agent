@@ -4,11 +4,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import structlog
 from croniter import croniter
 
 from ach_runtime.channels.event import Event
@@ -17,7 +17,7 @@ from ach_runtime.channels.routing import route
 from ach_runtime.config.schema import ChannelConfig
 from ach_runtime.observability import alarm
 
-log = structlog.get_logger(__name__)
+log = logging.getLogger(__name__)
 
 
 class CronScheduler:
@@ -81,7 +81,7 @@ class CronScheduler:
         try:
             last = await journal.last_tick(channel.name)
         except Exception as exc:  # noqa: BLE001
-            log.warning("cron: last tick unreadable", channel=channel.name, error=str(exc))
+            log.warning("cron: last tick unreadable: %s", exc, extra={"channel": channel.name})
             alarm("journal_unavailable")
             return
         now = datetime.now(ZoneInfo(channel.cron.timezone))
@@ -107,13 +107,10 @@ class CronScheduler:
             await asyncio.shield(ticket.started)
         except Exception as exc:  # noqa: BLE001
             log.warning(
-                "cron: tick dropped before Started",
-                channel=channel.name,
-                tick=utc_tick,
-                error=str(exc),
+                "cron: tick dropped before Started: tick=%s: %s", utc_tick, exc, extra={"channel": channel.name}
             )
             return
-        log.info("cron: tick started", channel=channel.name, tick=utc_tick)
+        log.info("cron: tick started: tick=%s", utc_tick, extra={"channel": channel.name})
 
     async def _record_tick(self, channel: ChannelConfig, tick: datetime) -> None:
         journal = getattr(self._control, "journal", None)
@@ -122,5 +119,5 @@ class CronScheduler:
         try:
             await journal.record_tick(channel.name, tick)
         except Exception as exc:  # noqa: BLE001
-            log.warning("cron: tick not recorded", channel=channel.name, error=str(exc))
+            log.warning("cron: tick not recorded: %s", exc, extra={"channel": channel.name})
             alarm("journal_unavailable")

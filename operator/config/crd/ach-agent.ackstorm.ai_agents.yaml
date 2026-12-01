@@ -406,11 +406,6 @@ spec:
                                     happens with the run.
                                   maxProperties: 16
                                   type: object
-                                  x-kubernetes-validations:
-                                  - message: 'on: keys are exit codes 0-255 in decimal
-                                      without leading zeros'
-                                    rule: self.all(k, k.matches('^(0|[1-9][0-9]{0,2})$')
-                                      && int(k) <= 255)
                                 script:
                                   description: Script is a static /bin/sh program,
                                     run as sh -eu -c.
@@ -455,11 +450,6 @@ spec:
                                     happens with the run.
                                   maxProperties: 16
                                   type: object
-                                  x-kubernetes-validations:
-                                  - message: 'on: keys are exit codes 0-255 in decimal
-                                      without leading zeros'
-                                    rule: self.all(k, k.matches('^(0|[1-9][0-9]{0,2})$')
-                                      && int(k) <= 255)
                                 script:
                                   description: Script is a static /bin/sh program,
                                     run as sh -eu -c in the session's HOME.

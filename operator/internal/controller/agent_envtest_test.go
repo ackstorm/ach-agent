@@ -519,15 +519,6 @@ func TestAgent_CEL_Rejections(t *testing.T) {
 		"header with neither": func(a *achv1alpha1.Agent) {
 			a.Spec.Standalone.Model.Headers = map[string]achv1alpha1.HeaderValue{"x-a": {}}
 		},
-		"on key with a leading zero": func(a *achv1alpha1.Agent) {
-			a.Spec.Channels[0].Hooks = runStartOn(achv1alpha1.ExitActions{"00": "skip"})
-		},
-		"on key past 255": func(a *achv1alpha1.Agent) {
-			a.Spec.Channels[0].Hooks = runStartOn(achv1alpha1.ExitActions{"256": "skip"})
-		},
-		"on key not a number": func(a *achv1alpha1.Agent) {
-			a.Spec.Channels[0].Hooks = runStartOn(achv1alpha1.ExitActions{"x": "skip"})
-		},
 		"on action not in the enum": func(a *achv1alpha1.Agent) {
 			a.Spec.Channels[0].Hooks = runStartOn(achv1alpha1.ExitActions{"0": "retry"})
 		},

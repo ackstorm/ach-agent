@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -108,12 +110,42 @@ type WSDelivery struct {
 	Headers map[string]WSHeader `json:"headers"`
 }
 
+var exitCodeRE = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})$`)
+
+// checkExitCodes refuses an on key that is not an exit code 0-255 in canonical decimal, so "0" and
+// "00" cannot both map success. Here, not in CEL: a rule over map keys exceeds the cost budget.
+func checkExitCodes(ch *v1.ChannelSpec) error {
+	if ch.Hooks == nil || ch.Hooks.RunStart == nil {
+		return nil
+	}
+	check := func(place string, on v1.ExitActions) error {
+		for code := range on {
+			if n, err := strconv.Atoi(code); !exitCodeRE.MatchString(code) || err != nil || n > 255 {
+				return fmt.Errorf("channels[%s].hooks.runStart.%s.on: %q is not an exit code 0-255 in decimal without leading zeros", ch.Name, place, code)
+			}
+		}
+		return nil
+	}
+	if c := ch.Hooks.RunStart.Control; c != nil {
+		if err := check("control", c.On); err != nil {
+			return err
+		}
+	}
+	if s := ch.Hooks.RunStart.Sandbox; s != nil {
+		return check("sandbox", s.On)
+	}
+	return nil
+}
+
 // RenderChannelV1 maps one ChannelSpec to the wire shape, reusing the legacy CronBlock
 // (unchanged), the webhook/routing/script mappers above and the channel's hooks verbatim, plus
 // the env bindings of its delivery headers.
 func RenderChannelV1(ch *v1.ChannelSpec, resolvedEnv []corev1.EnvVar) (WSChannelBlock, []EnvBinding, error) {
 	script, err := RenderScriptV1(ch, resolvedEnv)
 	if err != nil {
+		return WSChannelBlock{}, nil, err
+	}
+	if err := checkExitCodes(ch); err != nil {
 		return WSChannelBlock{}, nil, err
 	}
 	cb := WSChannelBlock{

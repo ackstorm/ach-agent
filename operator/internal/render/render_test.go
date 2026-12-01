@@ -797,3 +797,25 @@ func TestRender_SandboxForwardEnvFillsEngineEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckExitCodes(t *testing.T) {
+	hooks := func(on v1.ExitActions) *v1.ChannelSpec {
+		return &v1.ChannelSpec{Name: "tick", Hooks: &v1.ChannelHooks{RunStart: &v1.RunStartHooks{
+			Sandbox: &v1.SandboxRunStartHook{Script: "true", On: on}}}}
+	}
+	for _, code := range []string{"0", "78", "255"} {
+		if err := checkExitCodes(hooks(v1.ExitActions{code: "skip"})); err != nil {
+			t.Errorf("%q: %v", code, err)
+		}
+	}
+	for _, code := range []string{"00", "01", "256", "x", "-1", ""} {
+		if err := checkExitCodes(hooks(v1.ExitActions{code: "skip"})); err == nil {
+			t.Errorf("%q: expected an error", code)
+		}
+	}
+	ctl := &v1.ChannelSpec{Name: "c", Hooks: &v1.ChannelHooks{RunStart: &v1.RunStartHooks{
+		Control: &v1.ControlRunStartHook{Script: "true", On: v1.ExitActions{"007": "answer"}}}}}
+	if err := checkExitCodes(ctl); err == nil || !strings.Contains(err.Error(), "runStart.control.on") {
+		t.Errorf("control key: %v", err)
+	}
+}

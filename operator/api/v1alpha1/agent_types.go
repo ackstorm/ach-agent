@@ -345,9 +345,9 @@ type RunStartAction string
 
 // ExitActions maps an exit code (decimal, 0-255) to an action; a code not in the map fails the
 // run. Unset, the runtime uses {"0": continue}. Write the key quoted ("on"): a YAML 1.1 parser
-// reads a bare on as the boolean true. MaxProperties bounds the CEL cost of the key rule.
+// reads a bare on as the boolean true. The keys are checked when the Agent is rendered: a CEL rule
+// over map keys exceeds the API server's cost budget.
 // +kubebuilder:validation:MaxProperties=16
-// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^(0|[1-9][0-9]{0,2})$') && int(k) <= 255)",message="on: keys are exit codes 0-255 in decimal without leading zeros"
 type ExitActions map[string]RunStartAction
 
 // ControlRunStartHook runs in the control role for each event before the run reaches the

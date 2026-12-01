@@ -126,3 +126,8 @@ async def test_hook_timeout_covers_a_process_that_closed_its_pipes(tmp_path) -> 
             env={},
         )
     assert asyncio.get_running_loop().time() - started_at < 10
+
+
+async def test_gate_hook_that_ignores_a_large_stdin_still_finishes(tmp_path):
+    result = await run_gate_hook(HookBlock(script="echo done"), cwd=tmp_path, env={}, stdin=b"x" * 1_000_000)
+    assert (result.returncode, result.stdout.strip()) == (0, "done")

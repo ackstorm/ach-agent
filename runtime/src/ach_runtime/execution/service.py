@@ -413,6 +413,7 @@ class ExecutionService:
                 gate = await run_gate_hook(
                     hook, cwd=session.home, env=env,
                     timeout_seconds=min(float(hook.timeout_seconds), _remaining_seconds(deadline)),
+                    stdin=request.prompt.encode(),
                 )
         except SessionHookFailed as exc:
             self._finish_without_engine(inv, "failed", f"sessionStart {exc}")

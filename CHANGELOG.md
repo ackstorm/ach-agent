@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `ACH_MCP_HEADERS`. A hook can call the Agent's model as the agent, with no credential of its own.
 - A `sessionStart` hook that exits 78 and prints something answers the run with that output: the run ends
   `completed` without an engine call. With no output it is still `skipped`.
+- `sessionStart` reads the invocation's rendered prompt (the channel's prompt template applied) on stdin, as
+  `webhook-script` reads its payload. A hook that does not read stdin is unaffected.
 
 ## [0.8.16] - 2026-11-30
 

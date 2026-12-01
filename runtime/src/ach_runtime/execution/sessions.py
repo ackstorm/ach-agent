@@ -210,25 +210,42 @@ class HookResult:
     stdout_overflow: bool = False
 
 
-async def _run_supervised(script: str, *, cwd: Path, env: dict[str, str], bound: float) -> HookResult:
+async def _run_supervised(
+    script: str, *, cwd: Path, env: dict[str, str], bound: float, stdin: bytes | None = None
+) -> HookResult:
     """Run one hook script under owned process-group supervision.
 
     A timeout (or cancellation) kills and joins the whole process group, not just the shell
     leader — a hook that backgrounds a child must not leave it mutating state after
     rejection (finding #12). Output is drained fully but retained only up to
-    `MAX_HOOK_OUTPUT_BYTES`; `stdout_overflow` reports a truncated stdout.
+    `MAX_HOOK_OUTPUT_BYTES`; `stdout_overflow` reports a truncated stdout. `stdin`, when
+    given, is written to the hook's stdin while its output drains.
     """
     proc = await asyncio.create_subprocess_shell(
         script,
         cwd=str(cwd),
         env={**env, "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        stdin=asyncio.subprocess.PIPE if stdin is not None else None,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
     )
     assert proc.stdout is not None and proc.stderr is not None
+
+    async def feed() -> None:
+        if proc.stdin is None:
+            return
+        try:
+            proc.stdin.write(stdin or b"")
+            await proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # a hook that never reads its stdin
+        finally:
+            proc.stdin.close()
+
     async def drain_and_wait(out_r: asyncio.StreamReader, err_r: asyncio.StreamReader) -> tuple[bytes, bytes]:
-        out = await asyncio.gather(
+        _, *out = await asyncio.gather(
+            feed(),
             _read_bounded(out_r, cap=MAX_HOOK_OUTPUT_BYTES + 1),
             _read_bounded(err_r, cap=MAX_HOOK_OUTPUT_BYTES),
         )
@@ -262,6 +279,7 @@ async def run_gate_hook(
     cwd: Path,
     env: dict[str, str],
     timeout_seconds: float | None = None,
+    stdin: bytes | None = None,
 ) -> HookResult:
     """Run a hook whose exit code the caller interprets (sessionStart: 0 continue, 78 skip).
 
@@ -269,7 +287,7 @@ async def run_gate_hook(
     stdout becomes prompt text, so it is never silently truncated.
     """
     bound = timeout_seconds if timeout_seconds is not None else float(hook.timeout_seconds)
-    result = await _run_supervised(hook.script, cwd=cwd, env=env, bound=bound)
+    result = await _run_supervised(hook.script, cwd=cwd, env=env, bound=bound, stdin=stdin)
     if result.stdout_overflow:
         raise SessionHookFailed(f"hook stdout exceeds {MAX_HOOK_OUTPUT_BYTES} bytes")
     return result

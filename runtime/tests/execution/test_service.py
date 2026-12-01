@@ -396,6 +396,15 @@ async def test_session_start_exit_78_with_stdout_answers_without_the_engine(tmp_
     assert engine.start_calls == []
 
 
+async def test_session_start_reads_the_prompt_on_stdin(tmp_path, public_config_fixture):
+    service, _ = _service(tmp_path, public_config_fixture)
+    service.configure(_with_session_start(public_config_fixture, 'printf "drew: "; cat; exit 78'))
+    await service.start(_request(public_config_fixture.config_version))
+    status = await service.status("inv-1")
+    assert status.state == "completed"
+    assert status.result["text"] == "drew: do the thing"
+
+
 async def test_session_start_stdout_is_appended_to_the_prompt(tmp_path, public_config_fixture):
     prompts: list[str] = []
 
@@ -664,7 +673,7 @@ async def test_cancel_stops_preparing_owner_before_prompt_submission(
         )
         service.configure(public)
 
-        async def _blocking_hook(hook, *, cwd, env, timeout_seconds=None):
+        async def _blocking_hook(hook, *, cwd, env, timeout_seconds=None, stdin=None):
             entered.set()
             try:
                 await permit.wait()
@@ -1736,7 +1745,7 @@ async def test_original_watchdog_claims_cleanup_despite_cancellation_resistant_o
 
         resisted_once = False
 
-        async def _resistant_hook(hook, *, cwd, env, timeout_seconds=None):
+        async def _resistant_hook(hook, *, cwd, env, timeout_seconds=None, stdin=None):
             nonlocal resisted_once
             if resisted_once:
                 return
@@ -1822,7 +1831,7 @@ async def test_release_waits_for_owner_join_not_just_engine_cancel(
 
     resisted_once = False
 
-    async def _resistant_hook(hook, *, cwd, env, timeout_seconds=None):
+    async def _resistant_hook(hook, *, cwd, env, timeout_seconds=None, stdin=None):
         nonlocal resisted_once
         if resisted_once:
             return

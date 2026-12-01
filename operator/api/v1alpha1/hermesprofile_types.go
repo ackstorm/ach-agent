@@ -28,13 +28,20 @@ type HermesProxySpec struct {
 	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
 }
 
+// HermesProfileSandboxSpec selects the sandbox. OpenShell is the only one.
+type HermesProfileSandboxSpec struct {
+	// +kubebuilder:validation:Required
+	OpenShell OpenShellSpec `json:"openshell"`
+}
+
 // HermesProfileSpec is how its HermesAgents run. A HermesAgent overrides the sandbox and the
 // persistence; what it is (capability, voice, config, secrets) is set on the HermesAgent only.
 type HermesProfileSpec struct {
 	// +kubebuilder:validation:Required
 	Proxy HermesProxySpec `json:"proxy"`
+	// Sandbox is the OpenShell sandbox every HermesAgent of the profile runs in.
 	// +kubebuilder:validation:Required
-	Sandbox ProfileSandboxSpec `json:"sandbox"`
+	Sandbox HermesProfileSandboxSpec `json:"sandbox"`
 	// +optional
 	Persistence *HermesPersistenceSpec `json:"persistence,omitempty"`
 }

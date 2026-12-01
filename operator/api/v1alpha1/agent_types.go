@@ -340,6 +340,86 @@ type DeliverySpec struct {
 	Headers map[string]HeaderValue `json:"headers,omitempty"`
 }
 
+// RunStartAction is what an exit code of a runStart hook does: continue to the next step,
+// answer with stdout, skip the run, or fail it.
+// +kubebuilder:validation:Enum=continue;answer;skip;fail
+type RunStartAction string
+
+// ExitActions maps an exit code (decimal, 0-255) to an action; a code not in the map fails the
+// run. Unset, the runtime uses {"0": continue}. Write the key quoted ("on"): a YAML 1.1 parser
+// reads a bare on as the boolean true. MaxProperties bounds the CEL cost of the key rule.
+// +kubebuilder:validation:MaxProperties=16
+// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^(0|[1-9][0-9]{0,2})$') && int(k) <= 255)",message="on: keys are exit codes 0-255 in decimal without leading zeros"
+type ExitActions map[string]RunStartAction
+
+// ControlRunStartHook runs in the control role for each event before the run reaches the
+// sandbox, with the Agent's declared env (spec.env over the profile's control.env, secrets
+// included), in an empty $ACH_HANDOFF_DIR.
+type ControlRunStartHook struct {
+	// Script is a static /bin/sh program, run as sh -eu -c.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	Script string `json:"script"`
+	// TimeoutSeconds bounds the script, never past the invocation's deadline. Unset: 120.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3600
+	TimeoutSeconds *int64 `json:"timeoutSeconds,omitempty"`
+	// Stdin is what the script reads: none (unset) or prompt, the invocation's rendered prompt.
+	// +optional
+	// +kubebuilder:validation:Enum=none;prompt
+	Stdin string `json:"stdin,omitempty"`
+	// On maps the script's exit code to what happens with the run.
+	// +optional
+	On ExitActions `json:"on,omitempty"`
+	// Files handoff: at continue, what the script leaves in $ACH_HANDOFF_DIR replaces the
+	// workspace's handoff/ directory; at any other result it is discarded.
+	// +optional
+	// +kubebuilder:validation:Enum=handoff
+	Files string `json:"files,omitempty"`
+}
+
+// SandboxRunStartHook runs in the sandbox for each event, after the session is ready and before
+// the prompt reaches the engine, with sandbox.forwardEnv and the facades.
+type SandboxRunStartHook struct {
+	// Script is a static /bin/sh program, run as sh -eu -c in the session's HOME.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	Script string `json:"script"`
+	// TimeoutSeconds bounds the script, never past the invocation's deadline. Unset: 120.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3600
+	TimeoutSeconds *int64 `json:"timeoutSeconds,omitempty"`
+	// Stdin is what the script reads: none (unset) or prompt, the invocation's rendered prompt.
+	// +optional
+	// +kubebuilder:validation:Enum=none;prompt
+	Stdin string `json:"stdin,omitempty"`
+	// Stdout is what continue does with stdout: log (unset) or prompt, appended to the prompt.
+	// answer always replies with stdout.
+	// +optional
+	// +kubebuilder:validation:Enum=log;prompt
+	Stdout string `json:"stdout,omitempty"`
+	// On maps the script's exit code to what happens with the run.
+	// +optional
+	On ExitActions `json:"on,omitempty"`
+}
+
+// RunStartHooks are the scripts run once per attempt to start a run for an event, by place:
+// control first, then sandbox.
+type RunStartHooks struct {
+	// +optional
+	Control *ControlRunStartHook `json:"control,omitempty"`
+	// +optional
+	Sandbox *SandboxRunStartHook `json:"sandbox,omitempty"`
+}
+
+// ChannelHooks are the hooks of each event a channel receives.
+type ChannelHooks struct {
+	// +optional
+	RunStart *RunStartHooks `json:"runStart,omitempty"`
+}
+
 // ChannelSpec is one inbound channel (config: channels[]).
 // +kubebuilder:validation:XValidation:rule="((self.type=='webhook' || self.type=='webhook-script') && has(self.webhook)) || (self.type=='cron' && has(self.cron)) || (self.type=='queue' && has(self.queue)) || (self.type=='a2a' && has(self.a2a)) || (self.type=='openai' && has(self.openai))",message="channels: the block matching type is required"
 // +kubebuilder:validation:XValidation:rule="self.type=='webhook' || self.type=='webhook-script' || !has(self.source)",message="channels.source is only valid for webhook channels"
@@ -398,22 +478,44 @@ type ChannelSpec struct {
 	// temporary and removed after each event.
 	// +optional
 	Script *PrepareSpec `json:"script,omitempty"`
+	// Hooks run for each event this channel receives: runStart.control in the control role, then
+	// runStart.sandbox in the sandbox before the prompt reaches the engine.
+	// +optional
+	Hooks *ChannelHooks `json:"hooks,omitempty"`
 	// Delivery POSTs the final result of each run to a URL.
 	// +optional
 	Delivery *DeliverySpec `json:"delivery,omitempty"`
 }
 
-// HookSpec is a script run inside the agent's execution environment (the mini-harness),
-// with only engine.forwardEnv variables. It carries no forwardEnv of its own: a hook never
-// gets channel credentials.
-type HookSpec struct {
+// LifecycleScript is the script a lifecycle hook runs at its place.
+type LifecycleScript struct {
+	// Script is a static /bin/sh program, run as sh -eu -c.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
 	Script string `json:"script"`
+	// TimeoutSeconds bounds the script. Unset: 120.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=3600
 	TimeoutSeconds *int64 `json:"timeoutSeconds,omitempty"`
+}
+
+// HookSpec is one lifecycle hook, by place: sandbox runs it in the execution role with
+// sandbox.forwardEnv and the facades. Script and TimeoutSeconds are the old form: still
+// declared, refused by the operator (reason RemovedFields), deleted in the next release.
+// +kubebuilder:validation:XValidation:rule="has(self.script) != has(self.sandbox)",message="hooks: set exactly one of sandbox or the old script"
+type HookSpec struct {
+	// Old form; use sandbox.script.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	Script string `json:"script,omitempty"`
+	// Old form; use sandbox.timeoutSeconds.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3600
+	TimeoutSeconds *int64 `json:"timeoutSeconds,omitempty"`
+	// +optional
+	Sandbox *LifecycleScript `json:"sandbox,omitempty"`
 }
 
 // HooksSpec configures the agent's workspace and session lifecycle hooks. Agent-level
@@ -648,6 +750,12 @@ type AgentOpenShellSpec struct {
 type AgentSandboxSpec struct {
 	// +optional
 	OpenShell *AgentOpenShellSpec `json:"openshell,omitempty"`
+	// ForwardEnv selects literal-valued names from the merged env (the profile's control.env and
+	// spec.env) for the sandbox: the engine and the sandbox hooks get them. A secretKeyRef, a
+	// reserved name or a name absent from the merged env is a configuration error. Set, it
+	// replaces the profile's list whole.
+	// +optional
+	ForwardEnv []string `json:"forwardEnv,omitempty"`
 }
 
 // ParentRef is the Gateway an HTTPRoute attaches to.

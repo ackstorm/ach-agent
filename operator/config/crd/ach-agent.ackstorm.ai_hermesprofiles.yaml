@@ -226,9 +226,8 @@ spec:
                 - serviceAccountName
                 type: object
               sandbox:
-                description: |-
-                  ProfileSandboxSpec selects the sandbox. OpenShell is the only one; another sandbox later
-                  becomes a sibling block.
+                description: Sandbox is the OpenShell sandbox every HermesAgent of
+                  the profile runs in.
                 properties:
                   openshell:
                     description: OpenShellSpec is the OpenShell sandbox every Workspace

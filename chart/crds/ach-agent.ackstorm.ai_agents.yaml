@@ -372,6 +372,132 @@ spec:
                       - destination
                       - script
                       type: object
+                    hooks:
+                      description: |-
+                        Hooks run for each event this channel receives: runStart.control in the control role, then
+                        runStart.sandbox in the sandbox before the prompt reaches the engine.
+                      properties:
+                        runStart:
+                          description: |-
+                            RunStartHooks are the scripts run once per attempt to start a run for an event, by place:
+                            control first, then sandbox.
+                          properties:
+                            control:
+                              description: |-
+                                ControlRunStartHook runs in the control role for each event before the run reaches the
+                                sandbox, with the Agent's declared env (spec.env over the profile's control.env, secrets
+                                included), in an empty $ACH_HANDOFF_DIR.
+                              properties:
+                                files:
+                                  description: |-
+                                    Files handoff: at continue, what the script leaves in $ACH_HANDOFF_DIR replaces the
+                                    workspace's handoff/ directory; at any other result it is discarded.
+                                  enum:
+                                  - handoff
+                                  type: string
+                                "on":
+                                  additionalProperties:
+                                    description: |-
+                                      RunStartAction is what an exit code of a runStart hook does: continue to the next step,
+                                      answer with stdout, skip the run, or fail it.
+                                    enum:
+                                    - continue
+                                    - answer
+                                    - skip
+                                    - fail
+                                    type: string
+                                  description: On maps the script's exit code to what
+                                    happens with the run.
+                                  maxProperties: 16
+                                  type: object
+                                  x-kubernetes-validations:
+                                  - message: 'on: keys are exit codes 0-255 in decimal
+                                      without leading zeros'
+                                    rule: self.all(k, k.matches('^(0|[1-9][0-9]{0,2})$')
+                                      && int(k) <= 255)
+                                script:
+                                  description: Script is a static /bin/sh program,
+                                    run as sh -eu -c.
+                                  minLength: 1
+                                  type: string
+                                stdin:
+                                  description: 'Stdin is what the script reads: none
+                                    (unset) or prompt, the invocation''s rendered
+                                    prompt.'
+                                  enum:
+                                  - none
+                                  - prompt
+                                  type: string
+                                timeoutSeconds:
+                                  description: 'TimeoutSeconds bounds the script,
+                                    never past the invocation''s deadline. Unset:
+                                    120.'
+                                  format: int64
+                                  maximum: 3600
+                                  minimum: 1
+                                  type: integer
+                              required:
+                              - script
+                              type: object
+                            sandbox:
+                              description: |-
+                                SandboxRunStartHook runs in the sandbox for each event, after the session is ready and before
+                                the prompt reaches the engine, with sandbox.forwardEnv and the facades.
+                              properties:
+                                "on":
+                                  additionalProperties:
+                                    description: |-
+                                      RunStartAction is what an exit code of a runStart hook does: continue to the next step,
+                                      answer with stdout, skip the run, or fail it.
+                                    enum:
+                                    - continue
+                                    - answer
+                                    - skip
+                                    - fail
+                                    type: string
+                                  description: On maps the script's exit code to what
+                                    happens with the run.
+                                  maxProperties: 16
+                                  type: object
+                                  x-kubernetes-validations:
+                                  - message: 'on: keys are exit codes 0-255 in decimal
+                                      without leading zeros'
+                                    rule: self.all(k, k.matches('^(0|[1-9][0-9]{0,2})$')
+                                      && int(k) <= 255)
+                                script:
+                                  description: Script is a static /bin/sh program,
+                                    run as sh -eu -c in the session's HOME.
+                                  minLength: 1
+                                  type: string
+                                stdin:
+                                  description: 'Stdin is what the script reads: none
+                                    (unset) or prompt, the invocation''s rendered
+                                    prompt.'
+                                  enum:
+                                  - none
+                                  - prompt
+                                  type: string
+                                stdout:
+                                  description: |-
+                                    Stdout is what continue does with stdout: log (unset) or prompt, appended to the prompt.
+                                    answer always replies with stdout.
+                                  enum:
+                                  - log
+                                  - prompt
+                                  type: string
+                                timeoutSeconds:
+                                  description: 'TimeoutSeconds bounds the script,
+                                    never past the invocation''s deadline. Unset:
+                                    120.'
+                                  format: int64
+                                  maximum: 3600
+                                  minimum: 1
+                                  type: integer
+                              required:
+                              - script
+                              type: object
+                          type: object
+                      type: object
                     name:
                       minLength: 1
                       type: string
@@ -963,17 +1089,39 @@ spec:
                       Failure fails the invocation. Never runs alongside SessionStart for the same session —
                       Start is create-only, Restore is restore-only.
                     properties:
+                      sandbox:
+                        description: LifecycleScript is the script a lifecycle hook
+                          runs at its place.
+                        properties:
+                          script:
+                            description: Script is a static /bin/sh program, run as
+                              sh -eu -c.
+                            minLength: 1
+                            type: string
+                          timeoutSeconds:
+                            description: 'TimeoutSeconds bounds the script. Unset:
+                              120.'
+                            format: int64
+                            maximum: 3600
+                            minimum: 1
+                            type: integer
+                        required:
+                        - script
+                        type: object
                       script:
+                        description: Old form; use sandbox.script.
                         minLength: 1
                         type: string
                       timeoutSeconds:
+                        description: Old form; use sandbox.timeoutSeconds.
                         format: int64
                         maximum: 3600
                         minimum: 1
                         type: integer
-                    required:
-                    - script
                     type: object
+                    x-kubernetes-validations:
+                    - message: 'hooks: set exactly one of sandbox or the old script'
+                      rule: has(self.script) != has(self.sandbox)
                   sessionStart:
                     description: |-
                       SessionStart runs once per new session, after the handoff and before the first turn,
@@ -981,66 +1129,154 @@ spec:
                       without an engine call (its stdout, when any, is the run's answer), and any other
                       non-zero exit fails the invocation.
                     properties:
+                      sandbox:
+                        description: LifecycleScript is the script a lifecycle hook
+                          runs at its place.
+                        properties:
+                          script:
+                            description: Script is a static /bin/sh program, run as
+                              sh -eu -c.
+                            minLength: 1
+                            type: string
+                          timeoutSeconds:
+                            description: 'TimeoutSeconds bounds the script. Unset:
+                              120.'
+                            format: int64
+                            maximum: 3600
+                            minimum: 1
+                            type: integer
+                        required:
+                        - script
+                        type: object
                       script:
+                        description: Old form; use sandbox.script.
                         minLength: 1
                         type: string
                       timeoutSeconds:
+                        description: Old form; use sandbox.timeoutSeconds.
                         format: int64
                         maximum: 3600
                         minimum: 1
                         type: integer
-                    required:
-                    - script
                     type: object
+                    x-kubernetes-validations:
+                    - message: 'hooks: set exactly one of sandbox or the old script'
+                      rule: has(self.script) != has(self.sandbox)
                   sessionSuspend:
                     description: |-
                       SessionSuspend runs every time the session's engine stops (idle, shutdown, sandbox
                       suspend), before any HOME archive. May run many times per session. Best-effort.
                     properties:
+                      sandbox:
+                        description: LifecycleScript is the script a lifecycle hook
+                          runs at its place.
+                        properties:
+                          script:
+                            description: Script is a static /bin/sh program, run as
+                              sh -eu -c.
+                            minLength: 1
+                            type: string
+                          timeoutSeconds:
+                            description: 'TimeoutSeconds bounds the script. Unset:
+                              120.'
+                            format: int64
+                            maximum: 3600
+                            minimum: 1
+                            type: integer
+                        required:
+                        - script
+                        type: object
                       script:
+                        description: Old form; use sandbox.script.
                         minLength: 1
                         type: string
                       timeoutSeconds:
+                        description: Old form; use sandbox.timeoutSeconds.
                         format: int64
                         maximum: 3600
                         minimum: 1
                         type: integer
-                    required:
-                    - script
                     type: object
+                    x-kubernetes-validations:
+                    - message: 'hooks: set exactly one of sandbox or the old script'
+                      rule: has(self.script) != has(self.sandbox)
                   workspaceStart:
                     description: |-
                       WorkspaceStart runs once in the execution pod after the workspace is restored (or
                       created), before any session. Best-effort: a failure raises the alarm
                       workspace_start_failed and never blocks. Requires ach-runtime >= 0.1.13.
                     properties:
+                      sandbox:
+                        description: LifecycleScript is the script a lifecycle hook
+                          runs at its place.
+                        properties:
+                          script:
+                            description: Script is a static /bin/sh program, run as
+                              sh -eu -c.
+                            minLength: 1
+                            type: string
+                          timeoutSeconds:
+                            description: 'TimeoutSeconds bounds the script. Unset:
+                              120.'
+                            format: int64
+                            maximum: 3600
+                            minimum: 1
+                            type: integer
+                        required:
+                        - script
+                        type: object
                       script:
+                        description: Old form; use sandbox.script.
                         minLength: 1
                         type: string
                       timeoutSeconds:
+                        description: Old form; use sandbox.timeoutSeconds.
                         format: int64
                         maximum: 3600
                         minimum: 1
                         type: integer
-                    required:
-                    - script
                     type: object
+                    x-kubernetes-validations:
+                    - message: 'hooks: set exactly one of sandbox or the old script'
+                      rule: has(self.script) != has(self.sandbox)
                   workspaceStop:
                     description: |-
                       WorkspaceStop runs once before the workspace snapshot/close. Best-effort: a failure
                       raises the alarm workspace_stop_failed. Requires ach-runtime >= 0.1.13.
                     properties:
+                      sandbox:
+                        description: LifecycleScript is the script a lifecycle hook
+                          runs at its place.
+                        properties:
+                          script:
+                            description: Script is a static /bin/sh program, run as
+                              sh -eu -c.
+                            minLength: 1
+                            type: string
+                          timeoutSeconds:
+                            description: 'TimeoutSeconds bounds the script. Unset:
+                              120.'
+                            format: int64
+                            maximum: 3600
+                            minimum: 1
+                            type: integer
+                        required:
+                        - script
+                        type: object
                       script:
+                        description: Old form; use sandbox.script.
                         minLength: 1
                         type: string
                       timeoutSeconds:
+                        description: Old form; use sandbox.timeoutSeconds.
                         format: int64
                         maximum: 3600
                         minimum: 1
                         type: integer
-                    required:
-                    - script
                     type: object
+                    x-kubernetes-validations:
+                    - message: 'hooks: set exactly one of sandbox or the old script'
+                      rule: has(self.script) != has(self.sandbox)
                 type: object
               limits:
                 description: |-
@@ -1275,6 +1511,15 @@ spec:
               sandbox:
                 description: AgentSandboxSpec holds the per-Agent sandbox overrides.
                 properties:
+                  forwardEnv:
+                    description: |-
+                      ForwardEnv selects literal-valued names from the merged env (the profile's control.env and
+                      spec.env) for the sandbox: the engine and the sandbox hooks get them. A secretKeyRef, a
+                      reserved name or a name absent from the merged env is a configuration error. Set, it
+                      replaces the profile's list whole.
+                    items:
+                      type: string
+                    type: array
                   openshell:
                     description: |-
                       AgentOpenShellSpec overrides the profile's sandbox: a set field wins, an omitted one inherits.

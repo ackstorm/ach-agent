@@ -521,6 +521,14 @@ spec:
                   ProfileSandboxSpec selects the sandbox. OpenShell is the only one; another sandbox later
                   becomes a sibling block.
                 properties:
+                  forwardEnv:
+                    description: |-
+                      ForwardEnv selects literal-valued names from the merged env for the sandbox of every Agent
+                      of the profile that sets none: the engine and the sandbox hooks get them. A secretKeyRef, a
+                      reserved name or a name absent from the merged env is a configuration error.
+                    items:
+                      type: string
+                    type: array
                   openshell:
                     description: OpenShellSpec is the OpenShell sandbox every Workspace
                       of the profile's Agents runs in.

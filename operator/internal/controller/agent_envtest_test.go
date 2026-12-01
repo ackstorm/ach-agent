@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -304,6 +305,95 @@ func TestAgent_InvalidGracePeriod(t *testing.T) {
 	}
 }
 
+// TestAgent_RemovedFields: an old field refuses the Agent before any apply (the control
+// StatefulSet and config ConfigMap keep their resourceVersion, the API server keeps the field)
+// and migrating it resumes the apply. A profile's engine.forwardEnv is refused the same way.
+func TestAgent_RemovedFields(t *testing.T) {
+	ctx := context.Background()
+	const name = "aa-removed"
+	p := testProfile("aa-removed-p")
+	p.Spec.Control.Env = []corev1.EnvVar{{Name: "LOG_LEVEL", Value: "debug"}}
+	mustApply(t, ctx, p)
+	mustApply(t, ctx, testAgentObject(name, "aa-removed-p"))
+	waitAgentCond(t, ctx, name, condWorkloadApplied, metav1.ConditionTrue)
+
+	update := func(obj client.Object, mutate func()) {
+		t.Helper()
+		if !Eventually(func() bool {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+				return false
+			}
+			mutate()
+			return k8sClient.Update(ctx, obj) == nil
+		}, 10*time.Second, 200*time.Millisecond) {
+			t.Fatalf("update %s", obj.GetName())
+		}
+	}
+	versions := func() (string, string) {
+		t.Helper()
+		var cm corev1.ConfigMap
+		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: WatchNamespace, Name: render.ControlName(name) + "-config"}, &cm); err != nil {
+			t.Fatalf("get config map: %v", err)
+		}
+		return getControlStatefulSet(t, ctx, name).ResourceVersion, cm.ResourceVersion
+	}
+	// waitApplied waits for WorkloadApplied with reason at the Agent's current generation.
+	waitApplied := func(status metav1.ConditionStatus, reason string) *metav1.Condition {
+		t.Helper()
+		gen := getAgent(t, ctx, name).Generation
+		var last *metav1.Condition
+		if !Eventually(func() bool {
+			a := getAgent(t, ctx, name)
+			last = apimeta.FindStatusCondition(a.Status.Conditions, condWorkloadApplied)
+			return last != nil && last.Status == status && last.Reason == reason && last.ObservedGeneration == gen
+		}, 10*time.Second, 200*time.Millisecond) {
+			t.Fatalf("WorkloadApplied = %+v, want %s/%s at generation %d", last, status, reason, gen)
+		}
+		return last
+	}
+	refusedNaming := func(field string) {
+		t.Helper()
+		c := waitApplied(metav1.ConditionFalse, "RemovedFields")
+		if !strings.Contains(c.Message, field) || !strings.HasSuffix(c.Message, ". The running workload is unchanged.") {
+			t.Errorf("message = %q, want it to name %q", c.Message, field)
+		}
+	}
+
+	// An old field on the Agent.
+	sts0, cm0 := versions()
+	a := &achv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: WatchNamespace}}
+	update(a, func() {
+		a.Spec.Channels[0].Handoff = &achv1alpha1.HandoffSpec{PrepareSpec: achv1alpha1.PrepareSpec{Script: "true"}, Destination: "handoff"}
+	})
+	refusedNaming("spec.channels[c].handoff: use hooks.runStart.control")
+	if sts, cm := versions(); sts != sts0 || cm != cm0 {
+		t.Errorf("refused Agent touched its workload: statefulset %s -> %s, configmap %s -> %s", sts0, sts, cm0, cm)
+	}
+	if getAgent(t, ctx, name).Spec.Channels[0].Handoff == nil {
+		t.Error("the API server dropped handoff: release A must keep it declared")
+	}
+	update(a, func() {
+		a.Spec.Channels[0].Handoff = nil
+		a.Spec.Channels[0].Hooks = &achv1alpha1.ChannelHooks{RunStart: &achv1alpha1.RunStartHooks{
+			Control: &achv1alpha1.ControlRunStartHook{Script: "true", Files: "handoff"}}}
+	})
+	waitApplied(metav1.ConditionTrue, "WorkloadApplied")
+
+	// An old field on the profile: the Agent's generation does not move.
+	sts0, cm0 = versions()
+	prof := &achv1alpha1.AgentProfile{ObjectMeta: metav1.ObjectMeta{Name: "aa-removed-p", Namespace: WatchNamespace}}
+	update(prof, func() { prof.Spec.Engine.ForwardEnv = []string{"LOG_LEVEL"} })
+	refusedNaming("spec.engine.forwardEnv of the Agent or its AgentProfile: use spec.sandbox.forwardEnv")
+	if sts, cm := versions(); sts != sts0 || cm != cm0 {
+		t.Errorf("refused Agent touched its workload: statefulset %s -> %s, configmap %s -> %s", sts0, sts, cm0, cm)
+	}
+	update(prof, func() {
+		prof.Spec.Engine.ForwardEnv = nil
+		prof.Spec.Sandbox.ForwardEnv = []string{"LOG_LEVEL"}
+	})
+	waitApplied(metav1.ConditionTrue, "WorkloadApplied")
+}
+
 func TestAgent_MissingProfile_ProfileResolvedFalse(t *testing.T) {
 	ctx := context.Background()
 	mustApply(t, ctx, testAgentObject("aa-noprofile", "does-not-exist"))
@@ -358,6 +448,9 @@ func TestAgent_CEL_Rejections(t *testing.T) {
 	}
 	achOnly := func(a *achv1alpha1.Agent, s *achv1alpha1.AchServerSpec) {
 		a.Spec.CapabilityServer, a.Spec.Standalone, a.Spec.Ach = "ach", nil, s
+	}
+	runStartOn := func(on achv1alpha1.ExitActions) *achv1alpha1.ChannelHooks {
+		return &achv1alpha1.ChannelHooks{RunStart: &achv1alpha1.RunStartHooks{Sandbox: &achv1alpha1.SandboxRunStartHook{Script: "true", On: on}}}
 	}
 	for name, mutate := range map[string]func(*achv1alpha1.Agent){
 		"both servers": func(a *achv1alpha1.Agent) {
@@ -426,6 +519,29 @@ func TestAgent_CEL_Rejections(t *testing.T) {
 		"header with neither": func(a *achv1alpha1.Agent) {
 			a.Spec.Standalone.Model.Headers = map[string]achv1alpha1.HeaderValue{"x-a": {}}
 		},
+		"on key with a leading zero": func(a *achv1alpha1.Agent) {
+			a.Spec.Channels[0].Hooks = runStartOn(achv1alpha1.ExitActions{"00": "skip"})
+		},
+		"on key past 255": func(a *achv1alpha1.Agent) {
+			a.Spec.Channels[0].Hooks = runStartOn(achv1alpha1.ExitActions{"256": "skip"})
+		},
+		"on key not a number": func(a *achv1alpha1.Agent) {
+			a.Spec.Channels[0].Hooks = runStartOn(achv1alpha1.ExitActions{"x": "skip"})
+		},
+		"on action not in the enum": func(a *achv1alpha1.Agent) {
+			a.Spec.Channels[0].Hooks = runStartOn(achv1alpha1.ExitActions{"0": "retry"})
+		},
+		"control files other than handoff": func(a *achv1alpha1.Agent) {
+			a.Spec.Channels[0].Hooks = &achv1alpha1.ChannelHooks{RunStart: &achv1alpha1.RunStartHooks{
+				Control: &achv1alpha1.ControlRunStartHook{Script: "true", Files: "repo"}}}
+		},
+		"lifecycle hook with script and sandbox": func(a *achv1alpha1.Agent) {
+			a.Spec.Hooks = &achv1alpha1.HooksSpec{SessionStart: &achv1alpha1.HookSpec{
+				Script: "true", Sandbox: &achv1alpha1.LifecycleScript{Script: "true"}}}
+		},
+		"lifecycle hook with neither": func(a *achv1alpha1.Agent) {
+			a.Spec.Hooks = &achv1alpha1.HooksSpec{SessionStart: &achv1alpha1.HookSpec{}}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := testAgentObject("aa-cel-bad", "aa-cel-p")
@@ -467,6 +583,34 @@ func TestAgent_CEL_Rejections(t *testing.T) {
 		achOnly(a, exchange("https://a", "e"))
 		if err := k8sClient.Create(ctx, a); err != nil {
 			t.Fatalf("tokenExchange must be accepted: %v", err)
+		}
+	})
+	t.Run("runStart hooks, lifecycle sandbox hooks and sandbox.forwardEnv are accepted", func(t *testing.T) {
+		p := testProfile("aa-cel-hooks-p")
+		p.Spec.Sandbox.ForwardEnv = []string{"LOG_LEVEL"}
+		mustApply(t, ctx, p)
+		a := testAgentObject("aa-cel-hooks-ok", "aa-cel-hooks-p")
+		a.Spec.Sandbox = &achv1alpha1.AgentSandboxSpec{ForwardEnv: []string{"LOG_LEVEL"}}
+		a.Spec.Hooks = &achv1alpha1.HooksSpec{WorkspaceStart: &achv1alpha1.HookSpec{
+			Sandbox: &achv1alpha1.LifecycleScript{Script: "true", TimeoutSeconds: ptrInt64(30)}}}
+		a.Spec.Channels[0].Hooks = &achv1alpha1.ChannelHooks{RunStart: &achv1alpha1.RunStartHooks{
+			Control: &achv1alpha1.ControlRunStartHook{Script: "true", Files: "handoff", On: achv1alpha1.ExitActions{"0": "continue"}},
+			Sandbox: &achv1alpha1.SandboxRunStartHook{Script: "true", Stdin: "prompt", Stdout: "prompt",
+				On: achv1alpha1.ExitActions{"0": "continue", "78": "skip", "255": "fail"}},
+		}}
+		if err := k8sClient.Create(ctx, a); err != nil {
+			t.Fatalf("the new hook shape must be accepted: %v", err)
+		}
+		got := getAgent(t, ctx, "aa-cel-hooks-ok")
+		if got.Spec.Channels[0].Hooks.RunStart.Sandbox.On["78"] != "skip" || len(got.Spec.Sandbox.ForwardEnv) != 1 {
+			t.Errorf("stored hooks = %+v, sandbox = %+v", got.Spec.Channels[0].Hooks, got.Spec.Sandbox)
+		}
+	})
+	t.Run("the old lifecycle script form is still declared", func(t *testing.T) {
+		a := testAgentObject("aa-cel-oldhook-ok", "aa-cel-p")
+		a.Spec.Hooks = &achv1alpha1.HooksSpec{SessionStart: &achv1alpha1.HookSpec{Script: "true"}}
+		if err := k8sClient.Create(ctx, a); err != nil {
+			t.Fatalf("release A keeps hooks.<moment>.script declared: %v", err)
 		}
 	})
 }

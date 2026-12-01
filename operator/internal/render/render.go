@@ -513,3 +513,46 @@ func ReferencedSecrets(p v1.AgentProfile, a v1.Agent) map[string][]string {
 	}
 	return out
 }
+
+// RemovedFields names each field release A still declares but no longer runs, with its
+// replacement. a is the resolved Agent (ResolveProfile), so a profile's engine.forwardEnv
+// counts. The controller refuses such an Agent before Render, and operator validate fails on it.
+// ponytail: release B deletes these fields and this check.
+func RemovedFields(a v1.Agent) []string {
+	var out []string
+	for _, ch := range a.Spec.Channels {
+		at := "spec.channels[" + ch.Name + "]"
+		if ch.Type == channelTypeWebhookScript {
+			out = append(out, at+".type webhook-script: use type webhook with hooks.runStart.control")
+		}
+		if ch.Script != nil {
+			out = append(out, at+".script: use hooks.runStart.control")
+		}
+		if ch.Handoff != nil {
+			out = append(out, at+".handoff: use hooks.runStart.control")
+		}
+	}
+	if h := a.Spec.Hooks; h != nil {
+		for _, m := range []struct {
+			name string
+			hook *v1.HookSpec
+		}{
+			{"workspaceStart", h.WorkspaceStart}, {"workspaceStop", h.WorkspaceStop},
+			{"sessionStart", h.SessionStart}, {"sessionRestore", h.SessionRestore}, {"sessionSuspend", h.SessionSuspend},
+		} {
+			if m.hook == nil {
+				continue
+			}
+			if m.hook.Script != "" {
+				out = append(out, "spec.hooks."+m.name+".script: use hooks."+m.name+".sandbox.script")
+			}
+			if m.hook.TimeoutSeconds != nil {
+				out = append(out, "spec.hooks."+m.name+".timeoutSeconds: use hooks."+m.name+".sandbox.timeoutSeconds")
+			}
+		}
+	}
+	if e := a.Spec.Engine; e != nil && e.ForwardEnv != nil {
+		out = append(out, "spec.engine.forwardEnv of the Agent or its AgentProfile: use spec.sandbox.forwardEnv")
+	}
+	return out
+}

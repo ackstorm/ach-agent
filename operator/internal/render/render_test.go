@@ -656,3 +656,50 @@ func TestReferencedSecrets_DeliveryAndSkillHeaders(t *testing.T) {
 		t.Errorf("ReferencedSecrets = %v, want {gh:[token] dl:[auth]}", got)
 	}
 }
+
+// TestRemovedFields: one message per old field, naming its replacement, on the resolved Agent —
+// a profile's engine.forwardEnv counts, an Agent's explicit empty list too.
+func TestRemovedFields(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mutate func(*v1.AgentProfile, *v1.Agent)
+		want   []string
+	}{
+		"none": {func(p *v1.AgentProfile, a *v1.Agent) {}, nil},
+		"new shape only": {func(p *v1.AgentProfile, a *v1.Agent) {
+			a.Spec.Channels[0].Hooks = &v1.ChannelHooks{RunStart: &v1.RunStartHooks{Control: &v1.ControlRunStartHook{Script: "true"}}}
+			a.Spec.Hooks = &v1.HooksSpec{SessionStart: &v1.HookSpec{Sandbox: &v1.LifecycleScript{Script: "true"}}}
+			p.Spec.Sandbox.ForwardEnv = []string{"X"}
+		}, nil},
+		"handoff": {func(p *v1.AgentProfile, a *v1.Agent) {
+			a.Spec.Channels[0].Handoff = &v1.HandoffSpec{PrepareSpec: v1.PrepareSpec{Script: "true"}, Destination: "handoff"}
+		}, []string{"spec.channels[c].handoff: use hooks.runStart.control"}},
+		"webhook-script": {func(p *v1.AgentProfile, a *v1.Agent) {
+			a.Spec.Channels = []v1.ChannelSpec{{Name: "reg", Type: "webhook-script",
+				Webhook: &v1.WebhookSpec{Auth: v1.WebhookAuthSpec{Type: "none"}}, Script: &v1.PrepareSpec{Script: "true"}}}
+		}, []string{
+			"spec.channels[reg].type webhook-script: use type webhook with hooks.runStart.control",
+			"spec.channels[reg].script: use hooks.runStart.control",
+		}},
+		"lifecycle script and timeout": {func(p *v1.AgentProfile, a *v1.Agent) {
+			a.Spec.Hooks = &v1.HooksSpec{WorkspaceStop: &v1.HookSpec{Script: "x", TimeoutSeconds: ptr(int64(5))}}
+		}, []string{
+			"spec.hooks.workspaceStop.script: use hooks.workspaceStop.sandbox.script",
+			"spec.hooks.workspaceStop.timeoutSeconds: use hooks.workspaceStop.sandbox.timeoutSeconds",
+		}},
+		"agent engine.forwardEnv, even empty": {func(p *v1.AgentProfile, a *v1.Agent) {
+			a.Spec.Engine = &v1.EngineSpec{ForwardEnv: []string{}}
+		}, []string{"spec.engine.forwardEnv of the Agent or its AgentProfile: use spec.sandbox.forwardEnv"}},
+		"profile engine.forwardEnv": {func(p *v1.AgentProfile, a *v1.Agent) {
+			p.Spec.Engine.ForwardEnv = []string{"X"}
+		}, []string{"spec.engine.forwardEnv of the Agent or its AgentProfile: use spec.sandbox.forwardEnv"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, a := minimalFixture()
+			tc.mutate(&p, &a)
+			_, ra := ResolveProfile(p, a)
+			if got := RemovedFields(ra); !slices.Equal(got, tc.want) {
+				t.Errorf("RemovedFields = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

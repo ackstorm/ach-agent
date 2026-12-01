@@ -29,6 +29,8 @@ func TestValidate(t *testing.T) {
 		"grace below the drain":    {strings.Replace(good, "terminationGracePeriodSeconds: 60", "terminationGracePeriodSeconds: 10", 1), "terminationGracePeriodSeconds 10 is below"},
 		"unknown field":            {strings.Replace(good, "capabilityServer: standalone", "capabilityServer: standalone\n  capabilty: x", 1), "unknown field"},
 		"profile not in the files": {strings.Replace(good, "profileRef: {name: e2e}", "profileRef: {name: other}", 1), `AgentProfile "other" of namespace "ach-agent-e2e" is not in the files`},
+		"removed field": {strings.Replace(good, "  expose: {service: true}", "      handoff: {destination: handoff, script: \"true\"}\n  expose: {service: true}", 1),
+			"spec.channels[hook].handoff: use hooks.runStart.control"},
 	} {
 		var out bytes.Buffer
 		err := runValidate([]string{"-f", "-"}, strings.NewReader(tc.input), &out)

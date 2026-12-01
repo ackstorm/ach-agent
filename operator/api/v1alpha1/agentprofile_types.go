@@ -331,6 +331,11 @@ type OpenShellSpec struct {
 type ProfileSandboxSpec struct {
 	// +kubebuilder:validation:Required
 	OpenShell OpenShellSpec `json:"openshell"`
+	// ForwardEnv selects literal-valued names from the merged env for the sandbox of every Agent
+	// of the profile that sets none: the engine and the sandbox hooks get them. A secretKeyRef, a
+	// reserved name or a name absent from the merged env is a configuration error.
+	// +optional
+	ForwardEnv []string `json:"forwardEnv,omitempty"`
 }
 
 // AgentProfileSpec is how its Agents run: the control pod, the sandbox and the runtime defaults

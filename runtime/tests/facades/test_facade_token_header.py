@@ -126,7 +126,7 @@ def _catalog(public, *, provider_headers, mcp_headers) -> SimpleNamespace:
 @pytest.fixture
 def public():
     config = RuntimeConfig.model_validate(json.loads(FIXTURE.read_text(encoding="utf-8")))
-    return public_config(config, engine_env=config.engine.env)
+    return public_config(config)
 
 
 def test_execution_accepts_the_token_header_only(public) -> None:

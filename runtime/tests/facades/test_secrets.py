@@ -93,7 +93,7 @@ MODEL = "test-model"
 # --- ModelFacade ----------------------------------------------------------------
 
 
-def _model_facade(*, handler: Any, owned_workspace: Any = None, correlation_headers: Any = None) -> ModelFacade:
+def _model_facade(*, handler: Any, owned_workspace: Any = None) -> ModelFacade:
     upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return ModelFacade(
         endpoint="https://ach.example.com/v1",
@@ -103,7 +103,6 @@ def _model_facade(*, handler: Any, owned_workspace: Any = None, correlation_head
         key=KEY,
         owned_workspace=owned_workspace or _owned_once(),
         identity=IDENTITY,
-        correlation_headers=correlation_headers,
         client=upstream,
     )
 
@@ -253,7 +252,7 @@ async def test_model_facade_strips_caller_correlation_when_no_trusted_carrier() 
         seen["raw"] = request.headers.raw
         return _streamed(200, b"{}")
 
-    facade = _model_facade(handler=handler, correlation_headers=None)
+    facade = _model_facade(handler=handler)
     token = facade_token(KEY, "owned-ws")
     resp = await _call(
         facade.app(),
@@ -283,35 +282,6 @@ async def test_model_facade_strips_caller_correlation_when_no_trusted_carrier() 
     assert "langfuse_trace_id" not in names
     assert "x-litellm-session-id" not in names
     assert "x-litellm-trace-id" not in names
-
-
-async def test_model_facade_trusted_correlation_carrier_overwrites_case_variant() -> None:
-    seen: dict[str, Any] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["raw"] = request.headers.raw
-        return _streamed(200, b"{}")
-
-    carrier = {"traceparent": "00-" + "a" * 32 + "-" + "a" * 16 + "-01", "langfuse_session_id": "ses-real"}
-    facade = _model_facade(handler=handler, correlation_headers=lambda: carrier)
-    token = facade_token(KEY, "owned-ws")
-    resp = await _call(
-        facade.app(),
-        "POST",
-        "/chat/completions", token=token,
-        json={"model": MODEL},
-        headers={
-            "TraceParent": "00-" + "f" * 32 + "-" + "f" * 16 + "-01",
-            "X-Litellm-Trace-Id": "forged-litellm-trace",
-        },
-    )
-
-    assert resp.status_code == 200
-    pairs = [(name.decode().lower(), value.decode()) for name, value in seen["raw"]]
-    assert [v for k, v in pairs if k == "traceparent"] == [carrier["traceparent"]]
-    assert [v for k, v in pairs if k == "langfuse_session_id"] == ["ses-real"]
-    assert not any(k == "x-litellm-trace-id" for k, _ in pairs)
-    assert not any(v == "forged-litellm-trace" for _, v in pairs)
 
 
 async def test_model_facade_mixed_case_identity_and_auth_headers_survive_a_naive_update() -> None:
@@ -386,7 +356,6 @@ def _mcp_facade(
     exclude_tools: frozenset[str] = frozenset(),
     include_tools: frozenset[str] = frozenset(),
     owned_workspace: Any = None,
-    correlation_headers: Any = None,
 ) -> McpFacade:
     upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return McpFacade(
@@ -398,7 +367,6 @@ def _mcp_facade(
         exclude_tools=exclude_tools,
         include_tools=include_tools,
         identity=IDENTITY,
-        correlation_headers=correlation_headers,
         client=upstream,
     )
 
@@ -734,101 +702,6 @@ async def test_mcp_facade_allows_non_excluded_tool_call() -> None:
 
     assert resp.status_code == 200
     assert called is True
-
-
-async def test_mcp_facade_injects_trusted_correlation_into_message_meta_without_touching_arguments() -> None:
-    seen: dict[str, Any] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        import json
-
-        seen["body"] = json.loads(request.read())
-        return _streamed(200, b'{"result": "ok"}')
-
-    carrier = {"traceparent": "00-" + "a" * 32 + "-" + "a" * 16 + "-01", "langfuse_session_id": "ses-1"}
-    facade = _mcp_facade(
-        handler=handler,
-        servers={"m1": "https://ach.example.com/mcp/m1"},
-        correlation_headers=lambda: carrier,
-    )
-    token = facade_token(KEY, "owned-ws")
-    resp = await _call(
-        facade.app(),
-        "POST",
-        "/mcp/m1", token=token,
-        json={"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": {"name": "search", "arguments": {"q": "x"}}},
-    )
-
-    assert resp.status_code == 200
-    body = seen["body"]
-    assert body["params"]["_meta"] == carrier
-    assert body["params"]["arguments"] == {"q": "x"}
-
-
-async def test_mcp_facade_meta_injection_is_a_no_op_on_a_non_object_body() -> None:
-    seen: dict[str, Any] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["body"] = request.read()
-        return _streamed(200, b'{"result": "ok"}')
-
-    carrier = {"traceparent": "00-" + "a" * 32 + "-" + "a" * 16 + "-01"}
-    facade = _mcp_facade(
-        handler=handler,
-        servers={"m1": "https://ach.example.com/mcp/m1"},
-        correlation_headers=lambda: carrier,
-    )
-    token = facade_token(KEY, "owned-ws")
-    resp = await _call(facade.app(), "POST", "/mcp/m1", token=token, content=b"not-json-at-all")
-
-    assert resp.status_code == 200
-    assert seen["body"] == b"not-json-at-all"
-
-
-async def test_mcp_facade_meta_injection_is_a_no_op_on_a_json_array_body() -> None:
-    """A JSON-RPC batch (a top-level array) is valid JSON but not a single request object
-    — inject_meta must leave it untouched rather than raising or guessing a target."""
-    seen: dict[str, Any] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["body"] = request.read()
-        return _streamed(200, b'{"result": "ok"}')
-
-    carrier = {"traceparent": "00-" + "a" * 32 + "-" + "a" * 16 + "-01"}
-    facade = _mcp_facade(
-        handler=handler,
-        servers={"m1": "https://ach.example.com/mcp/m1"},
-        correlation_headers=lambda: carrier,
-    )
-    token = facade_token(KEY, "owned-ws")
-    batch_body = b'[{"jsonrpc": "2.0", "method": "tools/list", "id": 1}]'
-    resp = await _call(facade.app(), "POST", "/mcp/m1", token=token, content=batch_body)
-
-    assert resp.status_code == 200
-    assert seen["body"] == batch_body
-
-
-async def test_mcp_facade_meta_injection_is_a_no_op_on_a_response_shaped_body() -> None:
-    """A JSON-RPC response (has `result`, no `method`) must not get `_meta` injected —
-    `inject_meta` only ever touches request objects."""
-    seen: dict[str, Any] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["body"] = request.read()
-        return _streamed(200, b'{"result": "ok"}')
-
-    carrier = {"traceparent": "00-" + "a" * 32 + "-" + "a" * 16 + "-01"}
-    facade = _mcp_facade(
-        handler=handler,
-        servers={"m1": "https://ach.example.com/mcp/m1"},
-        correlation_headers=lambda: carrier,
-    )
-    token = facade_token(KEY, "owned-ws")
-    response_body = b'{"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}'
-    resp = await _call(facade.app(), "POST", "/mcp/m1", token=token, content=response_body)
-
-    assert resp.status_code == 200
-    assert seen["body"] == response_body
 
 
 async def test_mcp_facade_relays_query_non_200_status_and_preserves_session_header() -> None:

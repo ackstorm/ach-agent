@@ -27,9 +27,9 @@ from typing import Any
 import httpx
 
 from ach_runtime.channels.event import Event, RoutedEvent
+from ach_runtime.channels.openai import _retrieve
 from ach_runtime.execution.wire import RunStatus, ended_by_hook
 from ach_runtime.harness.agent import AGENT_FACADE_PORT, SINGLE_UNIT_WARNING, make_agent_assembly
-from ach_runtime.harness.app import _retrieve_outcome
 from ach_runtime.harness.boot import run_control
 from ach_runtime.harness.local import LocalRoutingTransport, LocalSource
 from ach_runtime.harness.refs import session_ref, workspace_name, workspace_ref
@@ -180,8 +180,8 @@ async def run_local(
             RoutedEvent(event=event, workspace_key=TUI_WORKSPACE, session_key=TUI_SESSION)
         )
         # Admission owns both outcomes; retrieve a failure so it is never "unretrieved".
-        ticket.started.add_done_callback(_retrieve_outcome)
-        ticket.completed.add_done_callback(_retrieve_outcome)
+        ticket.started.add_done_callback(_retrieve)
+        ticket.completed.add_done_callback(_retrieve)
         if event_text is not None:
             return await _reply(ticket, task, stdout)
 

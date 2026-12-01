@@ -35,7 +35,7 @@ def test_effective_refresh_identity_uses_content_and_approved_environment():
 def public():
     wire = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     config = RuntimeConfig.model_validate(wire)
-    return public_config(config, engine_env=config.engine.env)
+    return public_config(config)
 
 
 @pytest.fixture

@@ -194,20 +194,12 @@ class WorkspaceManager:
         config: RuntimeConfig,
         source: WorkspaceSource,
         *,
-        restore_workspace: RestoreCallback | None,
-        commit_workspace: CommitCallback | None,
-        reconnect_workspace: ReconnectCallback | None,
+        restore_workspace: RestoreCallback | None = None,
+        commit_workspace: CommitCallback | None = None,
+        reconnect_workspace: ReconnectCallback | None = None,
         wait_mini_health: HealthCallback | None = None,
     ) -> None:
-        if reconnect_workspace is None:
-            raise WorkspaceAssemblyUnavailable("reconnect_workspace is required in every mode")
-        if config.workspace.persistence.type == "s3" and (
-            restore_workspace is None or commit_workspace is None
-        ):
-            raise WorkspaceAssemblyUnavailable(
-                "restore_workspace and commit_workspace are required when "
-                "workspace.persistence.type is s3"
-            )
+        # Production binds all four with `bind_callbacks`; tests may pass them here.
         self._config = config
         self._source = source
         self._restore = restore_workspace
@@ -437,10 +429,9 @@ class WorkspaceManager:
             phase = "observed"
             if not self._source.observed(placement, endpoint.instance_id):
                 raise WorkspaceConflict(f"{name}: registration was replaced during activation")
-            if self._restore is not None:
-                phase = "restore"
-                await self._restore(endpoint)
-                lap("restore")
+            phase = "restore"
+            await self._restore(endpoint)
+            lap("restore")
             phase = "reconnect"
             await self._reconnect(endpoint)
             phase = "serving"
@@ -458,8 +449,6 @@ class WorkspaceManager:
         return endpoint
 
     async def _probe(self, ref: WorkspaceRef, placement: Placement, deadline: float) -> WorkspaceEndpoint:
-        if self._wait_mini_health is None:
-            raise WorkspaceAssemblyUnavailable("wait_mini_health is required to learn the instance ID")
         instance_id = await self._wait_mini_health(placement.base_url, placement.name, deadline)
         return WorkspaceEndpoint(ref, placement.name, instance_id, placement.base_url)
 
@@ -509,7 +498,7 @@ class WorkspaceManager:
             return
         try:
             try:
-                receipt = await self._commit(endpoint) if self._commit is not None else None
+                receipt = await self._commit(endpoint)
             except SnapshotTransientFailure:
                 # Still serving: Lifecycle retries the close after its bounded cooldown.
                 self._active[key] = endpoint

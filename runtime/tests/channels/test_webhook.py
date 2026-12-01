@@ -32,11 +32,11 @@ def _channel(source: str = "generic", *, auth: WebhookAuthBlock | None = None) -
 async def test_generic_stable_id_required_and_priority() -> None:
     channel = _channel()
     headers = {
-        "X-GitHub-Delivery": "github-id",
-        "X-Gitlab-Event-UUID": "gitlab-id",
+        "x-github-delivery": "github-id",
+        "x-gitlab-event-uuid": "gitlab-id",
         "svix-id": "svix-id",
-        "X-Request-ID": "request-id",
-        "Idempotency-Key": "idempotency-id",
+        "x-request-id": "request-id",
+        "idempotency-key": "idempotency-id",
     }
     event = normalize_webhook({"action": "created"}, headers, channel)
     assert event is not None
@@ -46,10 +46,10 @@ async def test_generic_stable_id_required_and_priority() -> None:
     assert event.context == {}
 
     for expected, names in [
-        ("gitlab-id", ("X-Gitlab-Event-UUID", "svix-id", "X-Request-ID", "Idempotency-Key")),
-        ("svix-id", ("svix-id", "X-Request-ID", "Idempotency-Key")),
-        ("request-id", ("X-Request-ID", "Idempotency-Key")),
-        ("idempotency-id", ("Idempotency-Key",)),
+        ("gitlab-id", ("x-gitlab-event-uuid", "svix-id", "x-request-id", "idempotency-key")),
+        ("svix-id", ("svix-id", "x-request-id", "idempotency-key")),
+        ("request-id", ("x-request-id", "idempotency-key")),
+        ("idempotency-id", ("idempotency-key",)),
     ]:
         lower_priority = {name: headers[name] for name in names}
         event = normalize_webhook({"action": "created"}, lower_priority, channel)
@@ -65,8 +65,8 @@ async def test_generic_stable_id_required_and_priority() -> None:
     assert digest.event_id == reordered.event_id != other.event_id
 
     # The current admission ledger uses the normalized stable ID as its dedup key.
-    first = normalize_webhook({}, {"Idempotency-Key": "same-delivery"}, channel)
-    repeated = normalize_webhook({}, {"Idempotency-Key": "same-delivery"}, channel)
+    first = normalize_webhook({}, {"idempotency-key": "same-delivery"}, channel)
+    repeated = normalize_webhook({}, {"idempotency-key": "same-delivery"}, channel)
     assert first is not None and repeated is not None
     from ach_runtime.channels.routing import route
 
@@ -268,7 +268,7 @@ async def test_github_legacy_payload_auth_and_identity(monkeypatch: pytest.Monke
         "number": 17,
         "pull_request": {"number": 99},
     }
-    event = normalize_webhook(payload, {"X-GitHub-Delivery": "delivery-17"}, channel)
+    event = normalize_webhook(payload, {"x-github-delivery": "delivery-17"}, channel)
     assert event is not None
     assert event.context["github"] == {"repo": "ackstorm/ach-runtime", "prNumber": 17}
 
@@ -279,7 +279,7 @@ async def test_github_legacy_payload_auth_and_identity(monkeypatch: pytest.Monke
                 "number": empty_number,
                 "pull_request": {"number": 99},
             },
-            {"X-GitHub-Delivery": "delivery-fallback"},
+            {"x-github-delivery": "delivery-fallback"},
             channel,
         )
         assert fallback_event is not None
@@ -329,4 +329,4 @@ async def test_github_legacy_payload_auth_and_identity(monkeypatch: pytest.Monke
         {"repository": {"full_name": "ackstorm/ach-runtime"}, "number": True},
     ):
         with pytest.raises(ValueError):
-            normalize_webhook(malformed, {"X-GitHub-Delivery": "delivery"}, channel)
+            normalize_webhook(malformed, {"x-github-delivery": "delivery"}, channel)

@@ -14,6 +14,22 @@ from ach_runtime.config.schema import parse_config
 from ach_runtime.harness.control import WorkspaceAssemblyUnavailable, assemble
 from ach_runtime.harness.hydrate import standalone_catalog
 
+
+def _facade_kwargs(monkeypatch: pytest.MonkeyPatch, name: str) -> dict:
+    """The keyword arguments `assemble` builds the named facade with."""
+    from ach_runtime.harness import control as control_module
+
+    seen: dict = {}
+    real = getattr(control_module, name)
+
+    def build(**kwargs):
+        seen.update(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(control_module, name, build)
+    return seen
+
+
 FIXTURE = Path(__file__).parents[1] / "config" / "fixtures" / "standalone-runtime.json"
 ENV = {"ACH_SANDBOX_KEY": "harness-key", "ACH_AGENT_MODEL_H0": "model-secret-1",
        "ACH_AGENT_MCP_SERPER_H0": "serper-secret-1"}
@@ -110,9 +126,10 @@ async def test_memory_auth_header_wins_over_the_servers_header_case_insensitivel
         await control.close()
 
 
-async def test_literal_header_is_sent_but_never_redacted():
+async def test_literal_header_is_sent_but_never_redacted(monkeypatch):
     from ach_runtime.observability.runs import redact
 
+    model = _facade_kwargs(monkeypatch, "ModelFacade")
     wire = json.loads(FIXTURE.read_text(encoding="utf-8"))
     wire["workspace"]["persistence"] = {"type": "none"}
     wire["artifacts"]["enabled"] = False
@@ -120,7 +137,7 @@ async def test_literal_header_is_sent_but_never_redacted():
     wire["configVersion"] = compute_config_version(wire)
     control = await assemble(parse_config(wire), environ=ENV)
     try:
-        assert control._model_headers["Accept-Language"] == "en-literal-value"
+        assert model["headers"]["Accept-Language"] == "en-literal-value"
         assert "en-literal-value" not in control.upstream_secrets
         assert redact("accept en-literal-value") == "accept en-literal-value"
         assert redact("key model-secret-1") == "key [redacted]"

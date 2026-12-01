@@ -98,6 +98,16 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+
+async def _cancel_all(tasks: list[asyncio.Task[Any]], kind: str) -> None:
+    """Cancel and await every task; an error other than the cancellation is logged, not raised."""
+    for task in tasks:
+        task.cancel()
+    for result in await asyncio.gather(*tasks, return_exceptions=True):
+        if isinstance(result, Exception):
+            log.warning("admission close: a %s failed", kind, exc_info=result)
+
+
 Clock = Callable[[], datetime]
 
 
@@ -830,28 +840,14 @@ class Admission:
         finding 4), and cancels every still-pending deadline monitor (round-2 finding N1
         class of leak, applied to monitors as well as lanes)."""
         self._closed = True
-        recovery_tasks = list(self._recovery_tasks.values())
-        for task in recovery_tasks:
-            task.cancel()
-        for task in recovery_tasks:
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        await _cancel_all(list(self._recovery_tasks.values()), "recovery task")
         self._recovery_tasks.clear()
         for lane in list(self._lanes.values()):
             lane.cancel()
         for lane in list(self._lanes.values()):
             await lane.wait_closed()
         self._lanes.clear()
-        monitors = list(self._monitors.values())
-        for monitor in monitors:
-            monitor.cancel()
-        for monitor in monitors:
-            try:
-                await monitor
-            except asyncio.CancelledError:
-                pass
+        await _cancel_all(list(self._monitors.values()), "deadline monitor")
         self._monitors.clear()
         for dedup_key, ticket in list(self._tickets.items()):
             self._fail(ticket, RuntimeError("admission closed"))

@@ -17,6 +17,21 @@ ENV = {"ACH_SANDBOX_KEY": "harness-private-key", "ACH_SECRET_IDENTITY": "ek-priv
        "EXTRA_AUTH": "Bearer extra-secret-1"}
 
 
+def _facade_kwargs(monkeypatch: pytest.MonkeyPatch, name: str) -> dict:
+    """The keyword arguments `assemble` builds the named facade with."""
+    from ach_runtime.harness import control as control_module
+
+    seen: dict = {}
+    real = getattr(control_module, name)
+
+    def build(**kwargs):
+        seen.update(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(control_module, name, build)
+    return seen
+
+
 def _wire(memory_auth: dict | None = None, *, memory: bool = False) -> dict:
     wire = json.loads((Path(__file__).parents[1] / "config/fixtures/pr-review-runtime.json").read_text())
     wire["workspace"]["persistence"] = {"type": "none"}
@@ -51,12 +66,13 @@ def _ach(hydrated_ids: list[str]):
     return httpx.MockTransport(handler)
 
 
-async def test_extra_mcp_servers_join_the_hydrated_ones_with_their_own_headers():
+async def test_extra_mcp_servers_join_the_hydrated_ones_with_their_own_headers(monkeypatch):
+    mcp = _facade_kwargs(monkeypatch, "McpFacade")
     control = await assemble(_config(), environ=ENV, ach_transport=_ach(["tickets"]))
     try:
         assert [(s.id, s.endpoint) for s in control.catalog.mcp_servers] == [
             ("tickets", "https://tickets.ach.example/mcp"), ("extra", "https://extra.example/mcp")]
-        assert control._mcp_headers == {"tickets": {}, "extra": {"Authorization": "Bearer extra-secret-1"}}
+        assert mcp["server_headers"] == {"tickets": {}, "extra": {"Authorization": "Bearer extra-secret-1"}}
         assert "Bearer extra-secret-1" in control.upstream_secrets
     finally:
         await control.close()

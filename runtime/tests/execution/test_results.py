@@ -91,7 +91,7 @@ def _service(tmp_path: Path, public, engine: ResultEngine) -> ExecutionService:
 
 
 async def test_result_is_settled_retained_listed_and_restored(tmp_path, public_config_fixture):
-    raw_text = '{"action":"a2a_reply","text":"hello"}\nraw trailing bytes'
+    raw_text = 'hello\nraw trailing bytes'
     engine = ResultEngine(raw_text)
     service = _service(tmp_path / "before", public_config_fixture, engine)
     request = _request(public_config_fixture.config_version)

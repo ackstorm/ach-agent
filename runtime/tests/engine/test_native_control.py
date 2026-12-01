@@ -67,7 +67,7 @@ async def loopback(tmp_path, monkeypatch):
 def public():
     wire = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     config = RuntimeConfig.model_validate(wire)
-    return public_config(config, engine_env=config.engine.env)
+    return public_config(config)
 
 
 async def _fake_wait() -> None:

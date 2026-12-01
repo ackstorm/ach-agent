@@ -22,15 +22,11 @@ from ach_runtime.config.schema import ConfigError, parse_config
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
-def _approved_engine_env(wire: dict[str, Any]) -> dict[str, str]:
-    return dict(wire["engine"]["env"])
-
-
 def test_public_config_excludes_ach_identity_and_private_sections(
     pr_review_wire: dict[str, Any],
 ) -> None:
     cfg = parse_config(pr_review_wire)
-    pub = public_config(cfg, _approved_engine_env(pr_review_wire))
+    pub = public_config(cfg)
     dumped = pub.model_dump(mode="json", by_alias=True)
 
     assert "ach" not in dumped
@@ -47,7 +43,7 @@ def test_public_config_only_contains_execution_data(pr_review_wire: dict[str, An
     model/capability/prompt/hooks/limits/version/agent — no ACH identity, channel/handoff
     aliases, secrets or control infrastructure."""
     cfg = parse_config(pr_review_wire)
-    pub = public_config(cfg, _approved_engine_env(pr_review_wire))
+    pub = public_config(cfg)
     dumped = pub.model_dump(mode="json", by_alias=True)
 
     assert set(dumped) == {
@@ -74,7 +70,7 @@ def test_public_config_serialized_has_no_secret_alias_or_token_strings(
     pr_review_wire: dict[str, Any],
 ) -> None:
     cfg = parse_config(pr_review_wire)
-    pub = public_config(cfg, _approved_engine_env(pr_review_wire))
+    pub = public_config(cfg)
     serialized = json.dumps(pub.model_dump(mode="json", by_alias=True))
 
     for sentinel in (
@@ -88,7 +84,7 @@ def test_public_config_serialized_has_no_secret_alias_or_token_strings(
 
 def test_public_config_includes_facade_endpoint(pr_review_wire: dict[str, Any]) -> None:
     cfg = parse_config(pr_review_wire)
-    pub = public_config(cfg, _approved_engine_env(pr_review_wire))
+    pub = public_config(cfg)
     assert pub.infrastructure.facade_endpoint == cfg.infrastructure.facade_endpoint
 
 
@@ -98,8 +94,8 @@ def test_public_config_selected_cloud_literal(pr_review_wire: dict[str, Any]) ->
     pr_review_wire["engine"]["env"]["AWS_REGION"] = "eu-west-1"
     pr_review_wire["configVersion"] = compute_config_version(pr_review_wire)
     config = parse_config(pr_review_wire)
-    public = public_config(config, {"AWS_REGION": "eu-west-1"})
-    assert public.engine.env == {"AWS_REGION": "eu-west-1"}
+    public = public_config(config)
+    assert public.engine.env["AWS_REGION"] == "eu-west-1"
     assert "ach" not in public.model_dump(by_alias=True)
 
 
@@ -127,25 +123,6 @@ def test_public_config_facade_endpoint_requires_a_host(
                 facadeEndpoint="not-an-endpoint",
             ),
         )
-
-
-def test_public_config_rejects_unapproved_engine_env_name(pr_review_wire: dict[str, Any]) -> None:
-    cfg = parse_config(pr_review_wire)
-    with pytest.raises(ConfigError, match="not approved"):
-        public_config(cfg, {"UNAPPROVED_NAME": "x"})
-
-
-def test_public_config_rejects_engine_env_value_drift(pr_review_wire: dict[str, Any]) -> None:
-    cfg = parse_config(pr_review_wire)
-    approved = _approved_engine_env(pr_review_wire)
-    name = next(iter(approved))
-    with pytest.raises(ConfigError, match="does not match the approved literal"):
-        public_config(cfg, {name: approved[name] + "-tampered"})
-
-
-def test_public_config_accepts_subset_of_approved_engine_env(pr_review_wire: dict[str, Any]) -> None:
-    cfg = parse_config(pr_review_wire)
-    public_config(cfg, {})  # empty is a valid subset — must not raise
 
 
 def test_public_config_is_strict_forbid_extra() -> None:
@@ -215,7 +192,7 @@ def test_bootstrap_and_public_config_agree_on_facade_endpoint(
     """bootstrap.json and the RuntimeConfig execution endpoints describe the SAME
     control/facade connection — they must name the same values, not drift."""
     cfg = parse_config(pr_review_wire)
-    pub = public_config(cfg, _approved_engine_env(pr_review_wire))
+    pub = public_config(cfg)
     assert bootstrap_wire["facadeEndpoint"] == pub.infrastructure.facade_endpoint
 
 
@@ -223,7 +200,7 @@ def test_public_engine_carries_deny_tools(pr_review_wire: dict[str, Any]) -> Non
     pr_review_wire["engine"]["denyTools"] = ["question"]
     pr_review_wire["configVersion"] = compute_config_version(pr_review_wire)
     cfg = parse_config(pr_review_wire)
-    pub = public_config(cfg, _approved_engine_env(pr_review_wire))
+    pub = public_config(cfg)
     assert pub.engine.deny_tools == ["question"]
 
 
@@ -240,13 +217,13 @@ def test_public_config_requires_facade_endpoint(pr_review_wire: dict[str, Any]) 
     pr_review_wire["configVersion"] = compute_config_version(pr_review_wire)
     cfg = parse_config(pr_review_wire)
     with pytest.raises(ConfigError, match="infrastructure.facadeEndpoint is required"):
-        public_config(cfg, {})
+        public_config(cfg)
 
 
 def test_public_config_has_no_run_start_without_a_sandbox_hook(pr_review_wire: dict[str, Any]) -> None:
     """The fixture's channel has only `runStart.control`: control hooks never leave control."""
     cfg = parse_config(pr_review_wire)
-    pub = public_config(cfg, _approved_engine_env(pr_review_wire))
+    pub = public_config(cfg)
     assert pub.run_start is None
     serialized = json.dumps(pub.model_dump(mode="json", by_alias=True))
     assert "git clone" not in serialized and "controlEnv" not in serialized
@@ -256,7 +233,7 @@ def test_public_config_carries_sandbox_run_start_by_channel(pr_review_wire: dict
     run_start = pr_review_wire["channels"][0]["hooks"]["runStart"]
     run_start["sandbox"] = {"script": "echo hi", "stdout": "prompt", "on": {"0": "continue", "78": "skip"}}
     pr_review_wire["configVersion"] = compute_config_version(pr_review_wire)
-    pub = public_config(parse_config(pr_review_wire), _approved_engine_env(pr_review_wire))
+    pub = public_config(parse_config(pr_review_wire))
     dumped = pub.model_dump(mode="json", by_alias=True)
     assert dumped["runStart"] == {"gitlab-mr-review": {
         "script": "echo hi", "timeoutSeconds": 120, "stdin": "none", "stdout": "prompt",

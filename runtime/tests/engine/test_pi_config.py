@@ -13,7 +13,7 @@ FIXTURE = Path(__file__).parent.parent / "config" / "fixtures" / "pr-review-runt
 
 def _public(model_type: str = "openai", params: dict | None = None, **engine):
     config = RuntimeConfig.model_validate(json.loads(FIXTURE.read_text(encoding="utf-8")))
-    public = public_config(config, engine_env=config.engine.env)
+    public = public_config(config)
     model = public.model.model_copy(update={"type": model_type, "params": params or {}})
     return public.model_copy(update={"model": model, "engine": public.engine.model_copy(update=engine)})
 

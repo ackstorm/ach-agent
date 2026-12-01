@@ -7,7 +7,6 @@ in internal/agentrender/testdata/config-canonicalization.json with a drift gate 
 
 from __future__ import annotations
 
-import base64
 import json
 from pathlib import Path
 
@@ -17,7 +16,6 @@ from ach_runtime.config.canonical import (
     CanonicalizationError,
     canonical_config_bytes,
     compute_config_version,
-    load_config_json,
 )
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -30,7 +28,6 @@ def _load_corpus() -> list[dict]:
 
 CORPUS = _load_corpus()
 GOLDEN_CASES = [c for c in CORPUS if "canonicalHex" in c]
-ERROR_CASES = [c for c in CORPUS if c.get("error")]
 
 
 @pytest.mark.parametrize("case", GOLDEN_CASES, ids=[c["name"] for c in GOLDEN_CASES])
@@ -39,20 +36,6 @@ def test_golden_canonical_bytes_and_hash(case: dict) -> None:
     assert canonical == bytes.fromhex(case["canonicalHex"])
     assert canonical.hex() == case["canonicalHex"]
     assert compute_config_version(case["input"]) == case["sha256Hex"]
-
-
-@pytest.mark.parametrize("case", ERROR_CASES, ids=[c["name"] for c in ERROR_CASES])
-def test_error_corpus_rejected_by_load_config_json(case: dict) -> None:
-    if "rawJson" in case:
-        raw = case["rawJson"].encode("utf-8")
-    else:
-        raw = base64.b64decode(case["rawBase64"])
-    with pytest.raises(CanonicalizationError):
-        load_config_json(raw)
-
-
-def test_load_config_json_accepts_well_formed_object() -> None:
-    assert load_config_json(b'{"a":1,"b":[1,2,3],"c":null}') == {"a": 1, "b": [1, 2, 3], "c": None}
 
 
 def test_reorder_object_keys_same_hash() -> None:

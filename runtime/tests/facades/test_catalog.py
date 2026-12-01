@@ -25,7 +25,6 @@ FULL_METADATA = ModelMetadata(
     supports_pdf_input=True,
     supports_audio_input=False,
     supports_video_input=False,
-    mode="chat",
     supports_function_calling=True,
     supports_reasoning=False,
     input_cost_per_token=1e-6,

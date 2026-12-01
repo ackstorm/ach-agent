@@ -187,7 +187,6 @@ def test_storage_from_env_preserves_config_projection(
     client_mock = MagicMock()
     monkeypatch.setattr("ach_runtime.storage.config.boto3.client", client_mock)
 
-    engine_env = dict(cfg.engine.env)
     bootstrap = ExecutionBootstrap(
         bootstrapVersion=cfg.schema_version,
         agent=cfg.agent,
@@ -196,7 +195,7 @@ def test_storage_from_env_preserves_config_projection(
 
     before_dump = cfg.model_dump(by_alias=True)
     before_version = cfg.config_version
-    before_public = public_config(cfg, engine_env).model_dump(by_alias=True)
+    before_public = public_config(cfg).model_dump(by_alias=True)
     before_bootstrap = bootstrap.model_dump(by_alias=True)
 
     sentinel_env = {
@@ -209,7 +208,7 @@ def test_storage_from_env_preserves_config_projection(
 
     after_dump = cfg.model_dump(by_alias=True)
     after_version = cfg.config_version
-    after_public = public_config(cfg, engine_env).model_dump(by_alias=True)
+    after_public = public_config(cfg).model_dump(by_alias=True)
     after_bootstrap = bootstrap.model_dump(by_alias=True)
 
     assert after_dump == before_dump

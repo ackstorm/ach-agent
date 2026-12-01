@@ -141,7 +141,7 @@ def test_harness_completion_record_keeps_the_engine_usage_source(monkeypatch, so
     control._recovery_outcomes = {}
     control.runs_outlive_control = False
     control.config = config
-    control.public = public_config(config, config.engine.env)
+    control.public = public_config(config)
     records = []
     monkeypatch.setattr(observability, "record_run", records.append)
     status = RunStatus(
@@ -169,7 +169,7 @@ def test_harness_completion_record_carries_normal_and_recovered_correlation(monk
     control._recovery_outcomes = {}
     control.runs_outlive_control = False
     control.config = config
-    control.public = public_config(config, config.engine.env)
+    control.public = public_config(config)
     records = []
     monkeypatch.setattr(observability, "record_run", records.append)
     status = RunStatus(
@@ -269,7 +269,7 @@ async def test_observe_run_returns_the_validated_terminal_status(state: str) -> 
         invocationId="observe-result", channel="gitlab-mr-review",
         workspaceRef="a" * 64, sessionRef="b" * 64, runId="run-1",
         configVersion=control.public.config_version, deadlineAt=deadline, state=state,
-        result={"text": '{"action":"a2a_reply","text":"hello"}'},
+        result={"text": "hello"},
     )
     endpoint = WorkspaceEndpoint(
         WorkspaceRef(config.agent.namespace, config.agent.uid, "a" * 64),
@@ -660,7 +660,7 @@ async def test_real_admission_and_control_run_forward_terminal_status(caplog) ->
         ach_transport=httpx.MockTransport(_catalog_handler), mini_transport=httpx.MockTransport(mini),
     )
     config_version = control.public.config_version
-    terminal_result = {"text": '{"action":"a2a_reply","text":"through-control"}'}
+    terminal_result = {"text": "through-control"}
 
     async def start(ticket):
         endpoint = WorkspaceEndpoint(
@@ -2136,7 +2136,7 @@ async def test_mounted_a2a_uses_real_admission_delivery_and_retained_get_task(
                 "runId": "run-a2a", "configVersion": body["configVersion"],
                 "deadlineAt": body["deadlineAt"], "state": terminal_state,
                 "error": terminal_text if terminal_state == "failed" else None,
-                "result": {"text": '{"action":"a2a_reply","text":"native reply"}'}
+                "result": {"text": "native reply"}
                 if terminal_state == "completed" else None,
             })
         raise AssertionError(f"unexpected mini request {request.method} {path}")
@@ -2947,7 +2947,7 @@ def test_failed_run_reason_reaches_real_control_log_output(monkeypatch, capsys) 
     config = _config()
     control = Control.__new__(Control)
     control.config = config
-    control.public = public_config(config, config.engine.env)
+    control.public = public_config(config)
     monkeypatch.setattr(observability, "record_run", lambda _record: None)
     secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -4314,13 +4314,13 @@ def test_public_wire_is_unchanged_without_run_start_and_carries_it_when_set() ->
     from ach_runtime.harness.control import _public_wire
 
     plain = _config()
-    assert set(_public_wire(public_config(plain, plain.engine.env))) == {
+    assert set(_public_wire(public_config(plain))) == {
         "schemaVersion", "agent", "configVersion", "model", "capability", "prompt",
         "limits", "engine", "hooks", "infrastructure",
     }
     hooks = ChannelHooks.model_validate({"runStart": {"sandbox": {"script": "true"}}})
     hooked = plain.model_copy(update={"channels": [plain.channels[0].model_copy(update={"hooks": hooks})]})
-    wire = _public_wire(public_config(hooked, hooked.engine.env))
+    wire = _public_wire(public_config(hooked))
     assert wire["runStart"] == {plain.channels[0].name: {
         "script": "true", "timeoutSeconds": 120, "stdin": "none", "stdout": "log", "on": {"0": "continue"},
     }}

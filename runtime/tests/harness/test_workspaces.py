@@ -18,7 +18,6 @@ from ach_runtime.harness.refs import workspace_name
 from ach_runtime.harness.refs import workspace_ref as compute_workspace_ref
 from ach_runtime.harness.workspaces import (
     InstanceMismatch,
-    WorkspaceAssemblyUnavailable,
     WorkspaceCapacityExceeded,
     WorkspaceConflict,
     WorkspaceEndpoint,
@@ -592,14 +591,6 @@ async def test_failed_adoption_with_retire_timeout_never_places() -> None:
     h.source.retire_gate.set()
     await _settle()
     assert bad.workspace_ref not in h.manager._occupied
-
-
-# construction ----------------------------------------------------------------------------------
-
-def test_reconnect_callback_is_required() -> None:
-    with pytest.raises(WorkspaceAssemblyUnavailable):
-        WorkspaceManager(_config(), FakeSource(), restore_workspace=None,
-                         commit_workspace=None, reconnect_workspace=None)
 
 
 async def test_adopting_a_unit_of_another_release_keeps_it_until_idle(

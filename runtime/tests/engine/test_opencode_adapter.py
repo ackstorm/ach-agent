@@ -30,7 +30,7 @@ FIXTURE_PATH = Path(__file__).parent.parent / "config" / "fixtures" / "pr-review
 def public():
     wire = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     config = RuntimeConfig.model_validate(wire)
-    return public_config(config, engine_env=config.engine.env)
+    return public_config(config)
 
 
 @pytest.fixture

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +31,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	achv1alpha1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
+	"github.com/ackstorm/ach-agent/operator/internal/host"
 	"github.com/ackstorm/ach-agent/operator/internal/openshell"
 	"github.com/ackstorm/ach-agent/operator/internal/render"
 )
@@ -45,7 +45,7 @@ const (
 	hermesOwnerKind    = "HermesAgent"
 	hermesLabelKey     = "ach-agent.ackstorm.ai/hermes-agent"
 	componentProxy     = "credential-proxy"
-	hermesProxyPort    = int32(controlServicePort)
+	hermesProxyPort    = int32(render.ControlPort)
 	hermesProxyBearer  = "ACH_PROXY_TOKEN"
 	hermesUserHome     = "/sandbox/ach/home"
 	condHermesReady    = "Ready"
@@ -240,14 +240,14 @@ func (r *HermesAgentReconciler) sandboxEnv(ctx context.Context, h *achv1alpha1.H
 		}
 	}
 	var key corev1.Secret
-	if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: h.Namespace, Name: workspaceKeySecretName(string(h.UID))}, &key); err != nil {
+	if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: h.Namespace, Name: host.KeySecretName(string(h.UID))}, &key); err != nil {
 		return nil, err
 	}
 	maps.Copy(env, map[string]string{
 		"HERMES_HOME":     openshell.HermesHome,
 		"HOME":            hermesUserHome,
 		"ACH_PROXY_URL":   fmt.Sprintf("http://%s:%d", hermesProxyHost(h), hermesProxyPort),
-		hermesProxyBearer: string(key.Data[workspaceKeyDataKey]),
+		hermesProxyBearer: string(key.Data[host.KeySecretDataKey]),
 	})
 	if tg := telegramChannel(h); tg != nil {
 		// Hermes sends the proxy's bearer as its bot token; the proxy swaps in the real one.
@@ -324,19 +324,14 @@ func (r *HermesAgentReconciler) applyProxy(ctx context.Context, h *achv1alpha1.H
 		}}},
 	}
 	sts := buildHermesProxy(h, res, env, configHash)
-	for _, desired := range []client.Object{svc, sts} {
-		existing := desired.DeepCopyObject().(client.Object)
-		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, existing, func() error {
-			copySpec(existing, desired)
-			return controllerutil.SetControllerReference(h, existing, r.Scheme)
-		}); err != nil {
-			return nil, fmt.Errorf("apply %T %s: %w", desired, desired.GetName(), err)
-		}
-		if desired == sts {
-			sts = existing.(*appsv1.StatefulSet)
-		}
+	if _, err := applyOwned(ctx, r.Client, r.Scheme, h, svc); err != nil {
+		return nil, fmt.Errorf("apply %T %s: %w", svc, svc.GetName(), err)
 	}
-	return sts, nil
+	applied, err := applyOwned(ctx, r.Client, r.Scheme, h, sts)
+	if err != nil {
+		return nil, fmt.Errorf("apply %T %s: %w", sts, sts.GetName(), err)
+	}
+	return applied.(*appsv1.StatefulSet), nil
 }
 
 // hermesProxyEnv is the proxy container env: the capability block, Hermes' config and voice
@@ -357,7 +352,7 @@ func hermesProxyEnv(h *achv1alpha1.HermesAgent, res hermesResolved, userConfig, 
 	if h.Spec.STT != nil {
 		env = append(env, corev1.EnvVar{Name: "HERMES_STT", Value: compact(h.Spec.STT)})
 	}
-	env = append(env, secretEnvVar(hermesProxyBearer, workspaceKeySecretName(string(h.UID)), workspaceKeyDataKey))
+	env = append(env, secretEnvVar(hermesProxyBearer, host.KeySecretName(string(h.UID)), host.KeySecretDataKey))
 	if tg := telegramChannel(h); tg != nil {
 		env = append(env, secretEnvVar("TELEGRAM_BOT_TOKEN", tg.BotToken.SecretRef.Name, tg.BotToken.SecretRef.Key))
 	}
@@ -369,12 +364,7 @@ func hermesProxyEnv(h *achv1alpha1.HermesAgent, res hermesResolved, userConfig, 
 		env = withExecutionCA(env, ca)
 	}
 	for _, b := range res.Bindings {
-		switch {
-		case b.SecretKeyRef != nil:
-			env = append(env, secretEnvVar(b.Name, b.SecretKeyRef.Name, b.SecretKeyRef.Key))
-		case b.Value != nil:
-			env = append(env, corev1.EnvVar{Name: b.Name, Value: *b.Value})
-		}
+		env = append(env, secretEnvVar(b.Name, b.SecretKeyRef.Name, b.SecretKeyRef.Key))
 	}
 	return env
 }
@@ -383,8 +373,8 @@ func hermesProxyEnv(h *achv1alpha1.HermesAgent, res hermesResolved, userConfig, 
 // ACH_PROXY_TOKEN (recreated with a new value when deleted), the channel tokens and each
 // capability binding.
 func hermesProxySecretRefs(h *achv1alpha1.HermesAgent, res hermesResolved) map[string][]string {
-	key := workspaceKeySecretName(string(h.UID))
-	refs := map[string][]string{key: {workspaceKeyDataKey}}
+	key := host.KeySecretName(string(h.UID))
+	refs := map[string][]string{key: {host.KeySecretDataKey}}
 	if tg := telegramChannel(h); tg != nil {
 		refs[tg.BotToken.SecretRef.Name] = append(refs[tg.BotToken.SecretRef.Name], tg.BotToken.SecretRef.Key)
 	}
@@ -499,21 +489,13 @@ func (r *HermesAgentReconciler) status(ctx context.Context, h *achv1alpha1.Herme
 	if reason == "Ready" {
 		cond.Status = metav1.ConditionTrue
 	}
-	before := slices.Clone(h.Status.Conditions)
-	meta.SetStatusCondition(&h.Status.Conditions, cond)
-	if h.Status.ObservedGeneration != h.Generation || !conditionsEqual(before, h.Status.Conditions) {
+	if changed := meta.SetStatusCondition(&h.Status.Conditions, cond); h.Status.ObservedGeneration != h.Generation || changed {
 		h.Status.ObservedGeneration = h.Generation
 		if err := r.Client.Status().Update(ctx, h); err != nil && !apierrors.IsConflict(err) {
 			return ctrl.Result{}, err
 		}
 	}
 	return ctrl.Result{RequeueAfter: hermesRequeueAfter}, nil
-}
-
-func conditionsEqual(a, b []metav1.Condition) bool {
-	return slices.EqualFunc(a, b, func(x, y metav1.Condition) bool {
-		return x.Type == y.Type && x.Status == y.Status && x.Reason == y.Reason && x.Message == y.Message && x.ObservedGeneration == y.ObservedGeneration
-	})
 }
 
 func (r *HermesAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {

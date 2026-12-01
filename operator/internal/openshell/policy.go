@@ -5,8 +5,10 @@ package openshell
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"path"
+	"slices"
 	"strings"
 
 	ostypes "github.com/ai-openshell/sdk-go/openshell/v1/types"
@@ -58,11 +60,7 @@ func decode(doc *apiextensionsv1.JSON) (*ostypes.SandboxPolicy, error) {
 
 func appendUnique(dst []string, add ...string) []string {
 	for _, a := range add {
-		found := false
-		for _, d := range dst {
-			found = found || d == a
-		}
-		if !found {
+		if !slices.Contains(dst, a) {
 			dst = append(dst, a)
 		}
 	}
@@ -90,9 +88,7 @@ func buildPolicy(profile, agent *apiextensionsv1.JSON, facadeHost string, facade
 	if merged.NetworkPolicies == nil {
 		merged.NetworkPolicies = map[string]ostypes.NetworkPolicyRule{}
 	}
-	for name, rule := range top.NetworkPolicies {
-		merged.NetworkPolicies[name] = rule
-	}
+	maps.Copy(merged.NetworkPolicies, top.NetworkPolicies)
 	for name, rule := range merged.NetworkPolicies {
 		if isReserved(name) || isReserved(rule.Name) {
 			return nil, fmt.Errorf("%w: rule %q (name %q) uses the reserved prefix %s", ErrPolicyRejected, name, rule.Name, reservedPrefix)
@@ -126,9 +122,7 @@ func buildPolicy(profile, agent *apiextensionsv1.JSON, facadeHost string, facade
 		if merged.NetworkMiddlewares == nil {
 			merged.NetworkMiddlewares = map[string]ostypes.NetworkMiddlewareConfig{}
 		}
-		for name, m := range top.NetworkMiddlewares {
-			merged.NetworkMiddlewares[name] = m
-		}
+		maps.Copy(merged.NetworkMiddlewares, top.NetworkMiddlewares)
 	}
 	for name, m := range merged.NetworkMiddlewares {
 		if isReserved(name) || isReserved(m.Name) {
@@ -199,10 +193,7 @@ func reachesFacade(ep ostypes.PolicyNetworkEndpoint, facadeHost string, facadePo
 	if len(ports) == 0 {
 		ports = []uint32{ep.Port}
 	}
-	portMatch := false
-	for _, p := range ports {
-		portMatch = portMatch || p == 0 || p == facadePort
-	}
+	portMatch := slices.ContainsFunc(ports, func(p uint32) bool { return p == 0 || p == facadePort })
 	return portMatch && (hostMatches(ep.Host, facadeHost) || len(ep.AllowedIPs) > 0)
 }
 
@@ -256,12 +247,7 @@ func overlapsInternal(p netip.Prefix) bool {
 	if p.Addr().Is4In6() {
 		p = netip.PrefixFrom(p.Addr().Unmap(), max(p.Bits()-96, 0))
 	}
-	for _, in := range internalPrefixes {
-		if in.Overlaps(p) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(internalPrefixes, func(in netip.Prefix) bool { return in.Overlaps(p) })
 }
 
 // checkWritable rejects a read-write path equal to, inside or above a protected directory:

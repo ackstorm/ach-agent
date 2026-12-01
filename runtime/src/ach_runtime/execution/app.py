@@ -82,6 +82,14 @@ def _invalid(message: str) -> JSONResponse:
     return JSONResponse({"detail": message}, status_code=422)
 
 
+async def _json_or_invalid(request: Request) -> Any:
+    """The request's JSON body, or the 422 response that rejects it."""
+    try:
+        return await _request_json(request)
+    except (_BodyTooLarge, ValueError, UnicodeDecodeError) as exc:
+        return _invalid(str(exc) or "invalid request body")
+
+
 def _parse_aware_deadline(raw: str) -> datetime:
     """Strictly reject a naive or malformed `deadline_at` query value before any restore
     mutation (I5) -- an aware ISO-8601 timestamp only."""
@@ -151,10 +159,8 @@ def create_app(
 
     @app.post("/configure")
     async def configure(request: Request) -> JSONResponse:
-        try:
-            payload = await _request_json(request)
-        except (_BodyTooLarge, ValueError, UnicodeDecodeError) as exc:
-            return _invalid(str(exc) or "invalid request body")
+        if isinstance(payload := await _json_or_invalid(request), JSONResponse):
+            return payload
         try:
             parsed = _ConfigureRequest.model_validate(payload)
             _validate_configuration(parsed, bootstrap)
@@ -174,10 +180,8 @@ def create_app(
             return JSONResponse({"detail": "execution service is not configured"}, status_code=409)
         restored = False
         if phase == "start":
-            try:
-                payload = await _request_json(request)
-            except (_BodyTooLarge, ValueError, UnicodeDecodeError) as exc:
-                return _invalid(str(exc) or "invalid request body")
+            if isinstance(payload := await _json_or_invalid(request), JSONResponse):
+                return payload
             restored = isinstance(payload, dict) and payload.get("restored") is True
         try:
             ran = await service.run_workspace_hook(phase, restored=restored)
@@ -187,10 +191,8 @@ def create_app(
 
     @app.post("/start")
     async def start(request: Request) -> JSONResponse:
-        try:
-            payload = await _request_json(request)
-        except (_BodyTooLarge, ValueError, UnicodeDecodeError) as exc:
-            return _invalid(str(exc) or "invalid request body")
+        if isinstance(payload := await _json_or_invalid(request), JSONResponse):
+            return payload
         try:
             parsed = StartRequest.model_validate(payload)
         except ValidationError as exc:
@@ -216,10 +218,8 @@ def create_app(
 
     @app.post("/cancel")
     async def cancel(request: Request) -> JSONResponse:
-        try:
-            payload = await _request_json(request)
-        except (_BodyTooLarge, ValueError, UnicodeDecodeError) as exc:
-            return _invalid(str(exc) or "invalid request body")
+        if isinstance(payload := await _json_or_invalid(request), JSONResponse):
+            return payload
         try:
             parsed = CancelRequest.model_validate(payload)
         except ValidationError as exc:
@@ -298,10 +298,8 @@ def create_app(
 
     @app.post("/sessions/prune")
     async def prune_sessions(request: Request) -> JSONResponse:
-        try:
-            payload = await _request_json(request)
-        except (_BodyTooLarge, ValueError, UnicodeDecodeError) as exc:
-            return _invalid(str(exc) or "invalid request body")
+        if isinstance(payload := await _json_or_invalid(request), JSONResponse):
+            return payload
         days = payload.get("retentionDays") if isinstance(payload, dict) else None
         if not isinstance(days, int) or isinstance(days, bool) or days < 1:
             return _invalid("retentionDays must be a positive integer")

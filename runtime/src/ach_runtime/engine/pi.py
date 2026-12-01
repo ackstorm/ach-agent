@@ -17,15 +17,14 @@ import os
 import shutil
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from ach_runtime.config.public import PublicConfig
 from ach_runtime.engine.base import (
-    CANCEL_KILL_BOUND_SECONDS, SNAPSHOT_VERSION, EngineInvocation, EngineOutcome, EngineReceipt, NativeLaunchFailed,
-    RestoreMismatch, SnapshotManifest, TuiCommand, _HaltBudget, _OwnedProcessGroup, check_manifest, finish_mcp_check,
-    install_restored_home, start_mcp_check,
+    CANCEL_KILL_BOUND_SECONDS, EngineInvocation, EngineOutcome, EngineReceipt, NativeLaunchFailed, RestoreMismatch,
+    SnapshotManifest, TuiCommand, _HaltBudget, _OwnedProcessGroup, finish_mcp_check, install_restored_home,
+    restore_target, start_mcp_check, write_snapshot_manifest,
 )
 from ach_runtime.engine.pi_config import PiConfig, build_pi_env, to_pi_config, write_pi_config
 from ach_runtime.observability.runs import RunUsage, log_step, log_tool
@@ -189,11 +188,11 @@ class _PiSession:
             # A line that is not JSON, or longer than the stdout limit, ends the stream: kill the
             # process so the wait below returns and the invocation settles.
             log.exception("pi session %s: unreadable stdout", self.session_ref)
-            await owned.kill_and_confirm(confirm_timeout=STOP_TIMEOUT_SECONDS, force_immediately=True)
+            await owned.kill_and_confirm(confirm_timeout=STOP_TIMEOUT_SECONDS)
         finally:
             await proc.wait()
             # Tools run in groups of their own: they die with pi only through the owned-process kill.
-            if not await owned.kill_and_confirm(confirm_timeout=STOP_TIMEOUT_SECONDS, force_immediately=True):
+            if not await owned.kill_and_confirm(confirm_timeout=STOP_TIMEOUT_SECONDS):
                 log.warning("pi session %s: processes started by pi outlived it", self.session_ref)
             observer.cancel()
             if proc is self._proc:
@@ -325,7 +324,7 @@ class _PiSession:
         processes, not on the launched one: a dead launcher can leave its native binary running."""
         if self._owned is None:
             return True
-        return await self._owned.kill_and_confirm(confirm_timeout=STOP_TIMEOUT_SECONDS, force_immediately=True)
+        return await self._owned.kill_and_confirm(confirm_timeout=STOP_TIMEOUT_SECONDS)
 
 
 class PiEngine:
@@ -437,10 +436,6 @@ class PiEngine:
         assert session.sid is not None
         return EngineReceipt(native_session_id=session.sid, input_id=invocation.invocation_id)
 
-    async def status(self, invocation_id: str) -> EngineOutcome:
-        state = self._state(invocation_id)
-        return state.outcome if state is not None else "unknown"
-
     def last_progress(self, invocation_id: str) -> float | None:
         state = self._state(invocation_id)
         return state.last_progress_at if state is not None else None
@@ -495,18 +490,11 @@ class PiEngine:
     async def snapshot(
         self, session_ref: str, *, agent: dict[str, str], workspace_ref: str, registry: dict[str, Any],
     ) -> SnapshotManifest:
-        session = self._sessions.get(session_ref)
-        if session is None or session.sid is None:
-            raise NativeLaunchFailed(f"no native session to snapshot for {session_ref}")
-        if session.alive:
-            raise NativeLaunchFailed("snapshot requires a stopped pi process; call suspend() first")
-        manifest = SnapshotManifest(
-            snapshot_version=SNAPSHOT_VERSION, engine_family=self.family, engine_package=PI_PACKAGE,
-            engine_version=PI_VERSION, agent=agent, workspace_ref=workspace_ref, session_ref=session_ref,
-            native_session_id=session.sid, workspace_path=str(registry.get("workspace_path", "")), registry=registry,
+        return write_snapshot_manifest(
+            self, session_ref, package=PI_PACKAGE, version=PI_VERSION,
+            alive_error="snapshot requires a stopped pi process; call suspend() first",
+            agent=agent, workspace_ref=workspace_ref, registry=registry,
         )
-        (session.home / ".ach-registry.json").write_text(json.dumps(manifest.to_dict()), encoding="utf-8")
-        return manifest
 
     async def retire_session(self, session_ref: str) -> None:
         session = self._sessions.get(session_ref)
@@ -519,19 +507,14 @@ class PiEngine:
 
     async def restore(
         self, session_ref: str, manifest: SnapshotManifest, *, expected: dict[str, str], public: PublicConfig,
-        engine_env: dict[str, str], managed_agent: str = "build", home: Path | None = None, scratch: Path | None = None,
-        restored_home: Path | None = None, in_place: bool = False, deadline_at: datetime | None = None,
+        engine_env: dict[str, str], home: Path | None = None, scratch: Path | None = None,
+        restored_home: Path | None = None, in_place: bool = False,
     ) -> None:
         """Relaunches pi on the saved session id and requires it to answer for that id.
 
         The config written here carries no catalog: the next `start` rewrites it, because the
         fingerprint differs, and relaunches pi on the same session."""
-        check_manifest(manifest, expected)
-        session = self._sessions.get(session_ref)
-        if session is None:
-            if home is None or scratch is None:
-                raise RestoreMismatch(f"no reserved session state to restore into for {session_ref}")
-            session = self._session_for(session_ref, home, scratch)
+        session = restore_target(self, session_ref, manifest, expected, home, scratch)
         if session.alive:
             raise RestoreMismatch(f"restore requires a stopped pi process for {session_ref}")
         if restored_home is None and not in_place:

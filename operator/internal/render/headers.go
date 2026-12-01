@@ -4,18 +4,18 @@ package render
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
 )
 
-// EnvBinding is one env var the control pod needs: from a Secret key or a literal.
+// EnvBinding is one env var the control pod needs, from a Secret key.
 type EnvBinding struct {
 	Name         string
 	SecretKeyRef *v1.SecretKeyRef
-	Value        *string
 }
 
 // HeaderEnv renders every header for the wire: a Secret key becomes the alias
@@ -23,11 +23,7 @@ type EnvBinding struct {
 // binding; a literal becomes {"value": ...} and gets no binding, so the runtime never treats
 // it as a secret.
 func HeaderEnv(prefix string, headers map[string]v1.HeaderValue) (map[string]WSHeader, []EnvBinding) {
-	names := make([]string, 0, len(headers))
-	for name := range headers {
-		names = append(names, name)
-	}
-	sort.Slice(names, func(i, j int) bool { return strings.ToLower(names[i]) < strings.ToLower(names[j]) })
+	names := slices.SortedFunc(maps.Keys(headers), func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
 	aliases := make(map[string]WSHeader, len(names))
 	bindings := make([]EnvBinding, 0, len(names))
 	for i, name := range names {
@@ -79,7 +75,7 @@ func checkHeaderNames(where string, headers map[string]v1.HeaderValue) error {
 		if !headerNameRE.MatchString(name) {
 			return fmt.Errorf("%s: invalid header name %q", where, name)
 		}
-		if _, ok := reservedHeaders[lower]; ok || hasAnyPrefix(lower, reservedHeaderPrefixes) {
+		if _, ok := reservedHeaders[lower]; ok || slices.ContainsFunc(reservedHeaderPrefixes, func(p string) bool { return strings.HasPrefix(lower, p) }) {
 			return fmt.Errorf("%s: header %q is reserved", where, name)
 		}
 		if prev, ok := seen[lower]; ok {
@@ -88,13 +84,4 @@ func checkHeaderNames(where string, headers map[string]v1.HeaderValue) error {
 		seen[lower] = name
 	}
 	return nil
-}
-
-func hasAnyPrefix(s string, prefixes []string) bool {
-	for _, p := range prefixes {
-		if strings.HasPrefix(s, p) {
-			return true
-		}
-	}
-	return false
 }

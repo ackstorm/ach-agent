@@ -5,17 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import hmac
-import json
-import os
-import re
 import time
 from datetime import UTC, datetime, timedelta
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, ValidationError
-
+from ach_runtime.channels.auth import verify_header_token
 from ach_runtime.channels.event import Event
 from ach_runtime.channels.metrics import CHANNEL_INBOUND
 from ach_runtime.channels.routing import RoutingError, route
@@ -32,8 +27,6 @@ from ach_runtime.harness.workspaces import WorkspaceAssemblyUnavailable
 log = logging.getLogger(__name__)
 
 _CARD_PATHS = frozenset({"/.well-known/agent-card.json", "/.well-known/agent.json"})
-_FENCE_RE = re.compile(r"```(?:json)?\s*\n?(.*?)\n?\s*```", re.DOTALL)
-_OPENER_RE = re.compile(r'\{\s*"action"')
 
 A2A_OUTPUT_INSTRUCTIONS = (
     "<output_format>\n"
@@ -62,85 +55,13 @@ A2A_FAILURE_INSTRUCTIONS = (
 )
 
 
-def _find_matching_brace(text: str, start: int) -> int:
-    """Return the matching closing brace, respecting nested values and string escapes."""
-    depth = 0
-    in_string = False
-    escape = False
-    for i in range(start, len(text)):
-        char = text[i]
-        if escape:
-            escape = False
-            continue
-        if char == "\\" and in_string:
-            escape = True
-            continue
-        if char == '"' and not escape:
-            in_string = not in_string
-        if not in_string:
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-                if depth == 0:
-                    return i
-    return -1
-
-
-def extract_terminal(accumulated_text: str) -> dict[str, Any] | None:
-    """Copy of the legacy last-valid-action extraction algorithm."""
-    text = accumulated_text
-    fence = _FENCE_RE.search(text)
-    if fence:
-        text = fence.group(1).strip()
-    matches = list(_OPENER_RE.finditer(text))
-    for match in reversed(matches):
-        pos = match.start()
-        end = _find_matching_brace(text, pos)
-        if end < 0:
-            continue
-        try:
-            # Models break lines inside string values (seen in "thoughts"): accept raw control characters.
-            result = json.loads(text[pos : end + 1], strict=False)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(result, dict):
-            return result
-    return None
-
-
-class A2AReply(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    action: Literal["a2a_reply"]
-    text: str
-    thoughts: str = ""
-
-
-def validate_a2a_reply(value: dict[str, Any] | None) -> dict[str, str] | None:
-    """Accept exactly the legacy A2A reply shape, with a nonblank caller-facing text."""
-    if value is None or value.get("action") != "a2a_reply":
-        return None
-    try:
-        parsed = A2AReply.model_validate(value)
-    except ValidationError:
-        return None
-    if not parsed.text.strip():
-        return None
-    return parsed.model_dump()
-
-
 # Request headers exposed to routing templates as event.headers.*, minus credentials.
 _UNROUTABLE_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
 
 
 def _authorized(channel: ChannelConfig, headers: dict[str, str]) -> bool:
     auth = channel.a2a.auth if channel.a2a is not None else None
-    expected = os.environ.get(auth.env, "") if auth is not None else ""
-    if not expected:
-        return False
-    presented = headers.get(auth.header.lower(), "")
-    return hmac.compare_digest(presented.encode(), expected.encode())
+    return auth is not None and verify_header_token(headers.get(auth.header.lower(), ""), auth.env)
 
 
 class _AuthGuardMiddleware:
@@ -250,10 +171,6 @@ def _outcome_status(result: Any, failure: str | None = None) -> tuple[str, str]:
         return "failed", result.error or "Invocation failed"
     raw_text = result.result.get("text") if isinstance(result.result, dict) else None
     text = raw_text.strip() if isinstance(raw_text, str) else ""
-    # Agents prompted for the former a2a_reply object still get its text delivered.
-    reply = validate_a2a_reply(extract_terminal(text)) if text else None
-    if reply is not None:
-        text = reply["text"].strip()
     if failure is not None:
         return "failed", text or failure
     if text:

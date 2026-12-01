@@ -19,12 +19,12 @@ from mcp.client.streamable_http import streamable_http_client
 from ach_runtime.config.schema import AchMemoryAuthAch, AchMemoryAuthBearer
 from ach_runtime.facades import _mcp_session
 from ach_runtime.facades._proxy import ProcessIdentity
-from ach_runtime.facades.memory import (
-    AchMemoryFacade,
+from ach_runtime.facades._memory_client import (
     excluded_mcp_server_ids,
     resolve_ach_memory_auth,
     resolve_endpoint,
 )
+from ach_runtime.facades.memory import AchMemoryFacade
 from ach_runtime.harness.tokens import FACADE_TOKEN_HEADER, facade_token
 from fixtures.memory_mcp import RecordingUpstream
 

@@ -67,7 +67,7 @@ async def loopback(tmp_path, monkeypatch):
 def public():
     wire = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     config = RuntimeConfig.model_validate(wire)
-    return public_config(config, engine_env=config.engine.env)
+    return public_config(config)
 
 
 async def _fake_wait() -> None:
@@ -91,7 +91,6 @@ def _scripted_session(engine, session_ref, handler, *, sid=None, invocation=None
         assert home is not None and scratch is not None
         fixture = to_fixture(
             invocation.public,
-            managed_agent=invocation.managed_agent,
             catalog=invocation.catalog,
             resolved_system_prompt=invocation.resolved_system_prompt,
         )
@@ -235,7 +234,7 @@ async def test_receipt_must_match_submitted_text(
                             "providerID": public.model.type,
                             "id": public.model.name,
                         },
-                        "agent": invocation.managed_agent,
+                        "agent": "build",
                     }
                 },
             )

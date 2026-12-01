@@ -75,13 +75,8 @@ def _new_close_archive() -> Path:
 
 
 def _close_archive_digest(path: Path) -> tuple[str, int]:
-    digest = hashlib.sha256()
-    size = 0
     with path.open("rb") as archive:
-        while chunk := archive.read(1024 * 1024):
-            digest.update(chunk)
-            size += len(chunk)
-    return digest.hexdigest(), size
+        return hashlib.file_digest(archive, "sha256").hexdigest(), archive.tell()
 
 
 def _retryable_archive_error(exc: BaseException) -> bool:

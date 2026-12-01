@@ -75,12 +75,7 @@ func (r *HermesAgentReconciler) reconcileHermesRoute(ctx context.Context, h *ach
 		return "RouteUnsupported", "expose.route has no parentRef and the operator has no default Gateway (ACH_AGENT_ROUTE_PARENT_NAME)", nil
 	}
 	desired := httpRoute(e.Route, r.RouteParent, "/channels/", meta, hermesProxyName(h), hermesProxyPort)
-	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: meta.Name, Namespace: meta.Namespace}}
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, route, func() error {
-		route.Labels = desired.Labels
-		route.Spec = desired.Spec
-		return controllerutil.SetControllerReference(h, route, r.Scheme)
-	}); err != nil {
+	if _, err := applyOwned(ctx, r.Client, r.Scheme, h, desired); err != nil {
 		return "RouteFailed", fmt.Sprintf("apply HTTPRoute %s: %v", meta.Name, err), nil
 	}
 	return "", "", nil

@@ -356,7 +356,7 @@ def test_public_config_fixture_validates_against_generated_schema(
     from ach_runtime.config.schema import parse_config
 
     cfg = parse_config(pr_review_wire)
-    pub = public_config(cfg, dict(pr_review_wire["engine"]["env"]))
+    pub = public_config(cfg)
     dumped = pub.model_dump(mode="json", by_alias=True)
     assert list(public_config_validator.iter_errors(dumped)) == []
 
@@ -369,7 +369,7 @@ def test_public_config_endpoint_without_host_rejected_by_generated_schema(
     from ach_runtime.config.schema import parse_config
 
     cfg = parse_config(pr_review_wire)
-    pub = public_config(cfg, dict(pr_review_wire["engine"]["env"]))
+    pub = public_config(cfg)
     dumped = pub.model_dump(mode="json", by_alias=True)
     dumped["infrastructure"][field] = "not-an-endpoint"
     assert list(public_config_validator.iter_errors(dumped)) != []

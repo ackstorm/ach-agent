@@ -20,7 +20,7 @@ def test_get_archive_streams_confirmed_pod_response() -> None:
             return httpx.Response(200, headers={"X-ACH-Instance-Id": "pod"}, content=b"abc")
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         endpoint = WorkspaceEndpoint(WorkspaceRef("ach", _AGENT, _REF), "ws", "pod", "http://mini")
-        chunks = [chunk async for chunk in get_archive(client, endpoint, {"Authorization": "Bearer x"}, "/sessions/x/archive")]
+        chunks = [chunk async for chunk in get_archive(client, endpoint, {"Authorization": "Bearer x"}, "/sessions/x/archive", on_mismatch=lambda _: None)]
         assert b"".join(chunks) == b"abc"
         await client.aclose()
     asyncio.run(scenario())
@@ -103,7 +103,7 @@ def test_get_archive_http_error_preserves_private_json_cause() -> None:
         yielded = []
         try:
             with pytest.raises(httpx.HTTPStatusError) as raised:
-                async for chunk in get_archive(client, endpoint, {}, "/workspace/archive"):
+                async for chunk in get_archive(client, endpoint, {}, "/workspace/archive", on_mismatch=lambda _: None):
                     yielded.append(chunk)
             error = raised.value
             assert "HTTP 502" in str(error)
@@ -135,7 +135,7 @@ def test_get_archive_invalid_error_body_preserves_status() -> None:
         )
         try:
             with pytest.raises(httpx.HTTPStatusError) as raised:
-                async for _ in get_archive(client, endpoint, {}, "/workspace/archive"):
+                async for _ in get_archive(client, endpoint, {}, "/workspace/archive", on_mismatch=lambda _: None):
                     pytest.fail("an error response must not yield archive bytes")
             error = raised.value
             assert error.response.status_code == 422
@@ -182,7 +182,7 @@ def test_get_archive_unavailable_error_body_preserves_status() -> None:
         yielded = []
         try:
             with pytest.raises(httpx.HTTPStatusError) as raised:
-                async for chunk in get_archive(client, endpoint, {}, "/workspace/archive"):
+                async for chunk in get_archive(client, endpoint, {}, "/workspace/archive", on_mismatch=lambda _: None):
                     yielded.append(chunk)
             error = raised.value
             assert error.response.status_code == 502

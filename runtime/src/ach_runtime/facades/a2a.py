@@ -4,9 +4,8 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, cast
 from uuid import uuid4
@@ -14,10 +13,9 @@ from uuid import uuid4
 import httpx
 from mcp.server.fastmcp import FastMCP
 from starlette.applications import Starlette
-from starlette.routing import Mount
 
 from ach_runtime.facades._proxy import ProcessIdentity, with_identity_headers
-from ach_runtime.facades.memory import _AuthGuard
+from ach_runtime.facades.memory import guarded_mcp_app
 from ach_runtime.harness.hydrate import A2AAgentEntry
 from ach_runtime.observability.runs import redact
 
@@ -179,16 +177,8 @@ class ToolSpec:
 
 
 def build_a2a_tools(
-    agents: list[A2AAgentEntry],
-    auth: httpx.Auth | None = None,
-    client_factory: Callable[[A2AAgentEntry], A2AAgentClient] | None = None,
-    *,
-    identity: ProcessIdentity,
+    agents: list[A2AAgentEntry], client_factory: Callable[[A2AAgentEntry], A2AAgentClient]
 ) -> list[ToolSpec]:
-    if client_factory is None:
-        client_factory = lambda agent: A2AAgentClient(
-            url=agent.endpoint, auth=auth, timeout=120.0, identity=identity
-        )
     tools: list[ToolSpec] = []
     for agent in agents:
         tools.extend(_make_agent_tools(agent.id, client_factory(agent)))
@@ -238,14 +228,6 @@ def _make_agent_tools(name: str, client: A2AAgentClient) -> list[ToolSpec]:
     ]
 
 
-def build_a2a_mcp_server(tools: list[ToolSpec], *, streamable_http_path: str = "/") -> FastMCP:
-    # Mounted in the Harness's cluster-facing listener, not a loopback server.
-    server: FastMCP = FastMCP("a2a-egress", host="0.0.0.0", streamable_http_path=streamable_http_path)
-    for spec in tools:
-        server.add_tool(spec.handler, name=spec.name, description=spec.description)
-    return server
-
-
 class A2AEgressFacade:
     """Owns one private A2A client per granted peer and a guarded MCP app."""
 
@@ -270,11 +252,12 @@ class A2AEgressFacade:
             self._clients.append(client)
             return client
 
-        tools = build_a2a_tools(
-            list(agents), auth=auth, client_factory=owned_client_factory, identity=identity
-        )
+        tools = build_a2a_tools(list(agents), owned_client_factory)
         self._tools = [tool for tool in tools if tool.name not in exclude_tools]
-        self._mcp = build_a2a_mcp_server(self._tools, streamable_http_path="/")
+        # Mounted in the Harness's cluster-facing listener, not a loopback server.
+        self._mcp = FastMCP("a2a-egress", host="0.0.0.0", streamable_http_path="/")
+        for spec in self._tools:
+            self._mcp.add_tool(spec.handler, name=spec.name, description=spec.description)
         self._closed = False
 
     @staticmethod
@@ -284,18 +267,8 @@ class A2AEgressFacade:
         return A2AAgentClient(agent.endpoint, auth=auth, timeout=120.0, identity=identity)
 
     def app(self) -> Starlette:
-        mcp_app = self._mcp.streamable_http_app()
-        guarded = _AuthGuard(mcp_app, key=self._key, owned_workspace=self._owned_workspace)
-
-        @contextlib.asynccontextmanager
-        async def lifespan(app: Starlette) -> AsyncIterator[None]:
-            try:
-                async with mcp_app.router.lifespan_context(mcp_app):
-                    yield
-            finally:
-                await self.aclose()
-
-        return Starlette(routes=[Mount("/a2a", app=guarded)], lifespan=lifespan)
+        return guarded_mcp_app(
+            self._mcp, "/a2a", key=self._key, owned_workspace=self._owned_workspace, on_close=self.aclose)
 
     async def aclose(self) -> None:
         if self._closed:

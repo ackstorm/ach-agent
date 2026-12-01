@@ -44,7 +44,23 @@ def _ach(exchange_reply: httpx.Response, seen: list[tuple[str, str | None, str |
     return httpx.MockTransport(handler)
 
 
-async def test_boot_exchanges_the_projected_token_before_hydrate(tmp_path) -> None:
+def _facade_kwargs(monkeypatch: pytest.MonkeyPatch, name: str) -> dict:
+    """The keyword arguments `assemble` builds the named facade with."""
+    from ach_runtime.harness import control as control_module
+
+    seen: dict = {}
+    real = getattr(control_module, name)
+
+    def build(**kwargs):
+        seen.update(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(control_module, name, build)
+    return seen
+
+
+async def test_boot_exchanges_the_projected_token_before_hydrate(tmp_path, monkeypatch) -> None:
+    model, mcp = _facade_kwargs(monkeypatch, "ModelFacade"), _facade_kwargs(monkeypatch, "McpFacade")
     token = tmp_path / "token"
     token.write_text("sa-token\n")
     seen: list[tuple[str, str | None, str | None]] = []
@@ -56,7 +72,7 @@ async def test_boot_exchanges_the_projected_token_before_hydrate(tmp_path) -> No
         assert seen[0] == ("/platform/keys/exchange", None, "Bearer sa-token")
         assert ("/platform/hydrate", "jwt-1", None) in seen
         assert control.ach_key.current() == "jwt-1" and control.ach_key.ready()
-        assert control._model_headers == {} and control._mcp_headers == {"mcp-x": {}}
+        assert model["headers"] == {} and mcp["server_headers"] == {"mcp-x": {}}
         assert control.upstream_secrets == ()
     finally:
         await control.close()

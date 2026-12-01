@@ -18,7 +18,6 @@ config boundary's own, not the library's. A duplicate object key resolves to its
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 from typing import Any
 
@@ -47,11 +46,8 @@ def _check_number(value: float | int, path: str) -> None:
 
 
 def validate_json_value(value: Any, path: str = "$") -> None:
-    """Recursively validate a decoded JSON value against the shared numeric profile.
-
-    Applies to both freshly-decoded JSON (load_config_json) and already-decoded dict/list
-    structures passed to parse_config.
-    """
+    """Recursively validate a decoded JSON value (the dict passed to parse_config) against
+    the shared numeric profile."""
     if isinstance(value, dict):
         for key, sub in value.items():
             if not isinstance(key, str):
@@ -94,29 +90,3 @@ def canonical_config_bytes(wire: dict[str, Any]) -> bytes:
 def compute_config_version(wire: dict[str, Any]) -> str:
     """64 lowercase hex characters, no prefix — SHA-256 of canonical_config_bytes(wire)."""
     return hashlib.sha256(canonical_config_bytes(wire)).hexdigest()
-
-
-def load_config_json(raw: bytes) -> dict[str, Any]:
-    """Ordinary bytes -> dict loader for the resolved RuntimeConfig wire JSON.
-
-    Decodes UTF-8 and parses with the standard `json` module: malformed JSON and trailing data
-    after the root value are rejected by the standard library itself; the non-object-root
-    check just below is this config boundary's own. A duplicate object key resolves to its
-    last value (not rejected — no framework for that exists). `json.loads` accepts
-    NaN/Infinity/-Infinity as a non-standard extension; validate_json_value below rejects them
-    (and any other out-of-range number) as part of the shared numeric profile.
-    """
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise CanonicalizationError(f"invalid UTF-8 in config bytes: {exc}") from exc
-
-    try:
-        value = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise CanonicalizationError(f"malformed JSON config: {exc}") from exc
-
-    if not isinstance(value, dict):
-        raise CanonicalizationError("config root must be a JSON object")
-    validate_json_value(value)
-    return value

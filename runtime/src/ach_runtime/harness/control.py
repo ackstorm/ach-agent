@@ -87,10 +87,10 @@ from ach_runtime.harness.journal import EventJournal
 from ach_runtime.storage.config import records_storage_from_env, storage_from_env
 from ach_runtime.storage.api import ArtifactProducer
 from ach_runtime.storage.refs import StateRef
+from ach_runtime.templating.render import _MISSING, resolve_path
 
 log = logging.getLogger(__name__)
 _TEMPLATE = re.compile(r'\{\{\s*([A-Za-z0-9_.\-]+)(?:\s*\|\s*(?:default\(\s*"([^"]*)"\s*\)|(json)))?\s*\}\}')
-_MISSING = object()
 # Longest a facade call waits for adoption to publish its unit; the unit's own client timeout bounds it anyway.
 _ADOPTION_WAIT_SECONDS = 30.0
 RESUME_EVENT_TYPE = "resume"
@@ -149,7 +149,6 @@ def _alarm(
         "deadline exceeded while waiting for permits": "limit_reached",
         "deadline exceeded immediately before delivery": "limit_reached",
         "invocation deadline exceeded": "limit_reached",
-        "deadline cancellation was not confirmed": "limit_reached",
         "recovered Started outcome is unknown": "start_outcome_unknown",
         "run start failed": "start_failed",
         "Workspace owner is not published; run ownership remains held": "run_outcome_unknown",
@@ -191,15 +190,7 @@ def _render_prompt(template: str, context: dict[str, Any]) -> str:
             raise WorkspaceAssemblyUnavailable("unsupported prompt template syntax")
         parts.append(literal)
         path, default, as_json = match.groups()
-        raw: Any = context
-        for segment in path.split("."):
-            if isinstance(raw, dict) and segment in raw:
-                raw = raw[segment]
-            elif isinstance(raw, list) and segment.isdigit() and int(segment) < len(raw):
-                raw = raw[int(segment)]
-            else:
-                raw = _MISSING
-                break
+        raw = resolve_path(context, path)
         if raw is _MISSING:
             parts.append(default or "" if default is not None else "")
         elif as_json:
@@ -237,14 +228,12 @@ class Control:
     artifact_facade: ArtifactFacade | None
     progress_facade: ProgressFacade | None
     mini_client: httpx.AsyncClient
-    facade_transport: httpx.AsyncBaseTransport | None = None
     # Standalone skills, downloaded at start and packed into every session's context.
     local_context: Path | None = None
     # `ach-agent run` only: skill folders on disk, copied over the context on every transfer.
     local_skills: dict[str, Path] = field(default_factory=dict)
     facade_clients: list[httpx.AsyncClient] = field(default_factory=list)
     _prepared: dict[str, tuple[WorkspaceEndpoint, Any]] = field(default_factory=dict)
-    _started_run: dict[str, str] = field(default_factory=dict)
     _stopping: bool = False
     # A hosted run lives in its own sandbox, which a stopping control leaves to the next one.
     runs_outlive_control: bool = False
@@ -253,12 +242,10 @@ class Control:
     _private_env: dict[str, str] = field(default_factory=dict, repr=False)
     ach_key: KeySource | None = field(default=None, repr=False)
     _memory_auth: Any = field(default=None, repr=False)
-    # Resolved upstream header values (log redaction) and per-upstream headers for the facades.
+    # Resolved upstream header values, for log redaction.
     upstream_secrets: tuple[str, ...] = field(default=(), repr=False)
     # False when the catalog carries no per-token cost: run cost is then reported unpriced.
     _priced: bool = True
-    _model_headers: dict[str, str] = field(default_factory=dict, repr=False)
-    _mcp_headers: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
     # I7: resolved memory endpoint/project/private headers/identity, populated by assemble
     # only -- never PublicConfig/StartRequest/catalog. `_memory_configured` distinguishes
     # "no memory block at all" (skip prepare entirely) from "configured but unresolved"
@@ -894,20 +881,9 @@ class Control:
             if self.local_skills:
                 await asyncio.to_thread(_overlay_skills, self.local_context, root, self.local_skills)
                 source = root
-            archive = Path(temporary) / "context.tar.gz"
-            _, cancelled, error = await _run_owned(pack, source, archive, max_bytes=512 * 1024**2)
-            if cancelled:
-                raise asyncio.CancelledError()
-            if error:
-                raise error
-            async def chunks():
-                with archive.open("rb") as source:
-                    while block := source.read(64 * 1024):
-                        yield block
-            result = await put_archive(
-                self.mini_client, endpoint, self._headers(endpoint),
-                "/execution/v1/sandbox/archive/hydration", chunks(),
-                params={"session_ref": ticket.session_ref}, on_mismatch=self.manager.report_lost,
+            result = await self._put_dir(
+                source, Path(temporary) / "context.tar.gz", endpoint,
+                "/execution/v1/sandbox/archive/hydration", {"session_ref": ticket.session_ref},
             )
             if result.get("status") != "imported" or result.get("sessionRef") != ticket.session_ref:
                 raise WorkspaceAssemblyUnavailable("mini-harness did not confirm context hydration")
@@ -915,23 +891,32 @@ class Control:
     async def _ship_handoff(self, staged: Path, endpoint: WorkspaceEndpoint) -> None:
         """Replace the workspace's `handoff/` with what runStart.control staged (`files: handoff`)."""
         with tempfile.TemporaryDirectory(prefix="ach-handoff-") as temporary:
-            archive = Path(temporary) / "handoff.tar.gz"
-            _, cancelled, error = await _run_owned(pack, staged, archive, max_bytes=512 * 1024**2)
-            if cancelled:
-                raise asyncio.CancelledError()
-            if error:
-                raise error
-            async def chunks():
-                with archive.open("rb") as source:
-                    while block := source.read(64 * 1024):
-                        yield block
-            result = await put_archive(
-                self.mini_client, endpoint, self._headers(endpoint),
-                "/execution/v1/workspace/handoff", chunks(),
-                params={"destination": "handoff"}, on_mismatch=self.manager.report_lost,
+            result = await self._put_dir(
+                staged, Path(temporary) / "handoff.tar.gz", endpoint,
+                "/execution/v1/workspace/handoff", {"destination": "handoff"},
             )
             if result.get("status") != "imported":
                 raise WorkspaceAssemblyUnavailable("mini-harness did not confirm handoff import")
+
+    async def _put_dir(
+        self, source: Path, archive: Path, endpoint: WorkspaceEndpoint, path: str, params: dict[str, str],
+    ) -> dict[str, Any]:
+        """Pack `source` into `archive` and stream it to the endpoint's `path`."""
+        _, cancelled, error = await _run_owned(pack, source, archive, max_bytes=512 * 1024**2)
+        if cancelled:
+            raise asyncio.CancelledError()
+        if error:
+            raise error
+
+        async def chunks():
+            with archive.open("rb") as file:
+                while block := file.read(64 * 1024):
+                    yield block
+
+        return await put_archive(
+            self.mini_client, endpoint, self._headers(endpoint), path, chunks(),
+            params=params, on_mismatch=self.manager.report_lost,
+        )
 
     async def run_and_deliver(
         self,
@@ -1123,7 +1108,6 @@ class Control:
             ticket.mark_started()
             # The run is in its sandbox: the next control adopts it instead of replaying the event.
             self.admission.forget(ticket.invocation_id)
-            self._started_run[ticket.invocation_id] = started.run_id
         if not isinstance(request, StartRequest):
             raise WorkspaceAssemblyUnavailable("Delivery retained an invalid StartRequest")
         status = await self._observe_run(
@@ -1156,11 +1140,10 @@ class Control:
                 current is not None and current.instance_id != endpoint.instance_id
             ):
                 self._prepared.pop(expected.invocation_id, None)
-                self._started_run.pop(expected.invocation_id, None)
                 cancelled = expected.invocation_id in self.cancel_requested
                 self.cancel_requested.discard(expected.invocation_id)
                 _alarm("Workspace owner was lost; run outcome is unknown", expected)
-                self._record_run(expected, None, started_run_id, event, outcome="unknown")
+                self._record_run(expected, None, started_run_id, event)
                 raise WorkspaceOwnerLost("Workspace owner lost; run outcome is unknown", cancelled=cancelled)
             if current is None:
                 if not warned_owner:
@@ -1204,7 +1187,6 @@ class Control:
                     # Delivery verified the response's instance header, so a terminal status
                     # is trustworthy even if the instance was lost in the meantime (T09).
                     self._prepared.pop(expected.invocation_id, None)
-                    self._started_run.pop(expected.invocation_id, None)
                     self.cancel_requested.discard(expected.invocation_id)
                     self._record_run(expected, status, started_run_id, event)
                     return self._own_mark(status) if observe else status
@@ -1235,8 +1217,6 @@ class Control:
         status: RunStatus | None,
         started_run_id: str | None,
         event: Event | None,
-        *,
-        outcome: str | None = None,
     ) -> None:
         from ach_runtime.observability import RunRecord, RunUsage, record_run
 
@@ -1272,7 +1252,7 @@ class Control:
             config_version=expected.config_version,
             model=f"{self.public.model.type}/{self.public.model.name}",
             duration_ms=duration,
-            outcome=outcome or (status.state if status is not None else "unknown"),
+            outcome=status.state if status is not None else "unknown",
             usage=usage,
         ))
         if status is not None and status.state == "failed" and status.error:
@@ -1328,47 +1308,22 @@ class Control:
 def create_facade_app(control: Control) -> FastAPI:
     from contextlib import asynccontextmanager
 
-    from starlette.applications import Starlette
-
-    apps = [control.model_facade.app(), control.mcp_facade.app()]
-    memory_app = None
-    artifact_app = None
-    a2a_app = None
-    progress_app = None
-    if control.memory_facade is not None:
-        memory_app = control.memory_facade.app()
-        apps.append(memory_app)
-    if control.artifact_facade is not None:
-        artifact_app = control.artifact_facade.app()
-        apps.append(artifact_app)
-    if control.a2a_facade is not None:
-        a2a_app = control.a2a_facade.app()
-        apps.append(a2a_app)
-    if control.progress_facade is not None:
-        progress_app = control.progress_facade.app()
-        apps.append(progress_app)
+    facades = {
+        "model": control.model_facade, "mcp": control.mcp_facade, "memory": control.memory_facade,
+        "artifacts": control.artifact_facade, "a2a": control.a2a_facade, "progress": control.progress_facade,
+    }
+    apps = {name: facade.app() for name, facade in facades.items() if facade is not None}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         async with AsyncExitStack() as stack:
-            for child in apps:
+            for child in apps.values():
                 await stack.enter_async_context(child.router.lifespan_context(child))
             yield
 
     app = FastAPI(lifespan=lifespan)
     app.router.routes.clear()
-    app.router.routes.extend([
-        Mount("/facades/model", app=apps[0]),
-        Mount("/facades/mcp", app=apps[1]),
-    ])
-    if memory_app is not None:
-        app.router.routes.append(Mount("/facades/memory", app=memory_app))
-    if artifact_app is not None:
-        app.router.routes.append(Mount("/facades/artifacts", app=artifact_app))
-    if a2a_app is not None:
-        app.router.routes.append(Mount("/facades/a2a", app=a2a_app))
-    if progress_app is not None:
-        app.router.routes.append(Mount("/facades/progress", app=progress_app))
+    app.router.routes.extend(Mount(f"/facades/{name}", app=child) for name, child in apps.items())
     return app
 
 
@@ -1511,7 +1466,7 @@ async def assemble(
             log.info("standalone skills installed: %s", ", ".join(installed))
             local_context = Path(skills_dir)
     identity = ProcessIdentity(agent=config.agent.name, environment=config.identity_environment)
-    public = public_config(config, config.engine.env)
+    public = public_config(config)
     storage = storage_from_env(config, env)
     mcp_servers = {item.id: item.endpoint for item in catalog.mcp_servers}
     excluded = frozenset(config.capability.filter.exclude.mcp_servers)
@@ -1551,18 +1506,8 @@ async def assemble(
     mini_client = httpx.AsyncClient(transport=mini_transport, timeout=10, verify=execution_tls)
     bootstrap = ExecutionBootstrap(bootstrapVersion="workspace-v3", agent=config.agent, facadeEndpoint=facade_endpoint, engine=config.engine.type)
     source = source_factory(bootstrap, verify_key) if source_factory else HostedSource(bootstrap, verify_key=verify_key)
-    manager = WorkspaceManager(
-        config, source,
-        restore_workspace=(
-            _missing_transfer if config.workspace.persistence.type == "s3" else _noop_restore
-        ),
-        commit_workspace=(
-            _missing_transfer if config.workspace.persistence.type == "s3" else _noop_commit
-        ),
-        reconnect_workspace=_noop_reconnect,
-    )
-    # Facade callbacks are bound after bundle construction; the manager is replaced with
-    # an otherwise identical instance whose reconnect callback owns the real HTTP handshake.
+    # Control binds reconnect and wait_mini_health below, Lifecycle restore and commit.
+    manager = WorkspaceManager(config, source)
     control = Control.__new__(Control)
     control.config, control.key, control.verify_key = config, key, verify_key
     control.catalog, control.public, control.storage = catalog, public, storage
@@ -1574,7 +1519,6 @@ async def assemble(
     control.upstream_secrets = upstream_secrets
     control.local_context = local_context
     control.local_skills = {}
-    control._model_headers, control._mcp_headers = model_headers, mcp_headers
     control.source, control.manager, control.delivery = source, manager, None
     control.admission, control.model_facade, control.mcp_facade = None, None, None
     control.memory_facade, control.mini_client = memory, mini_client
@@ -1588,9 +1532,8 @@ async def assemble(
     control._retrying = set()
     control._recovery_outcomes = {}
     control._hook_inputs = {}
-    control.facade_transport = facade_transport
     control.facade_clients = []
-    control._prepared, control._started_run, control._stopping = {}, {}, False
+    control._prepared, control._stopping = {}, False
     control.runs_outlive_control = False
     control._hook_endpoints = {}
     control.lifecycle = None
@@ -1713,19 +1656,3 @@ def _public_wire(public: Any) -> dict[str, Any]:
     if public.run_start is None:
         wire.pop("runStart", None)
     return wire
-
-
-async def _noop_restore(endpoint: WorkspaceEndpoint) -> None:
-    return None
-
-
-async def _noop_commit(endpoint: WorkspaceEndpoint):
-    return None
-
-
-async def _noop_reconnect(endpoint: WorkspaceEndpoint) -> None:
-    return None
-
-
-async def _missing_transfer(endpoint: WorkspaceEndpoint):
-    raise WorkspaceAssemblyUnavailable("persistent Workspace transfer is not available in this integration task")

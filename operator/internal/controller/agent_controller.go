@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -110,8 +111,6 @@ type AgentReconciler struct {
 	Host hostStopper
 }
 
-const executionFinalizer = openshell.SandboxFinalizer
-
 // sandboxRemover is *openshell.OpenShell.
 type sandboxRemover interface {
 	RemoveAgentSandboxes(ctx context.Context, reader client.Reader, agentUID string) (remaining bool, err error)
@@ -120,7 +119,7 @@ type sandboxRemover interface {
 // ensureExecutionFinalizer adds the sandbox finalizer and reports whether it changed the
 // agent. It is only removed by finalization.
 func ensureExecutionFinalizer(a *achv1alpha1.Agent) bool {
-	return controllerutil.AddFinalizer(a, executionFinalizer)
+	return controllerutil.AddFinalizer(a, openshell.SandboxFinalizer)
 }
 
 // hostStopper stops an Agent's host loop and waits until it has returned (host.Runner).
@@ -141,7 +140,7 @@ const (
 // shows no sandbox, no Service and no Workspace PVC left; an unreachable gateway keeps it. Selection is by agent UID, so a newer
 // Agent with the same name is never touched.
 func (r *AgentReconciler) finalizeExecutionUnits(ctx context.Context, a *achv1alpha1.Agent) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(a, executionFinalizer) {
+	if !controllerutil.ContainsFinalizer(a, openshell.SandboxFinalizer) {
 		return ctrl.Result{}, nil
 	}
 	logger := log.FromContext(ctx).WithValues("agent", client.ObjectKeyFromObject(a))
@@ -181,14 +180,14 @@ func (r *AgentReconciler) finalizeExecutionUnits(ctx context.Context, a *achv1al
 			return ctrl.Result{}, fmt.Errorf("delete per-sandbox Service %s: %w", svcs.Items[i].Name, err)
 		}
 	}
-	volumes, err := r.removeWorkspaceVolumes(ctx, a)
+	volumes, err := removeVolumes(ctx, r.APIReader, r.Client, r.SandboxNamespace, string(a.UID))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if remaining || len(svcs.Items) > 0 || volumes {
 		return ctrl.Result{RequeueAfter: finalizeCheckWait}, nil
 	}
-	controllerutil.RemoveFinalizer(a, executionFinalizer)
+	controllerutil.RemoveFinalizer(a, openshell.SandboxFinalizer)
 	return ctrl.Result{}, r.Update(ctx, a)
 }
 
@@ -348,16 +347,14 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return r.finish(ctx, &agent, conds)
 	}
 	setCond(&conds, condSecretsResolved, metav1.ConditionTrue, "SecretsFound", "", agent.Generation)
-	hashSecretsMap = mergeSecretKeys(hashSecretsMap, workspaceKeySecretName(string(agent.UID)), []string{workspaceKeyDataKey})
+	hashSecretsMap = mergeSecretKeys(hashSecretsMap, host.KeySecretName(string(agent.UID)), []string{host.KeySecretDataKey})
 
 	// 6. Env (once, with the private storage env merged in when a bucket is configured) + salted secret
 	// hash + config hash.
 	env := buildAgentEnv(&ra, &profile, bindings)
-	env = overrideEnv(env, []corev1.EnvVar{{Name: "ACH_SANDBOX_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: workspaceKeySecretName(string(agent.UID))}, Key: workspaceKeyDataKey,
-	}}}})
+	env = render.ResolveEnv([]corev1.EnvVar{secretEnvVar("ACH_SANDBOX_KEY", host.KeySecretName(string(agent.UID)), host.KeySecretDataKey)}, env)
 	if hasStorage {
-		env = overrideEnv(env, render.RuntimeStorageEnv(r.Storage))
+		env = render.ResolveEnv(render.RuntimeStorageEnv(r.Storage), env)
 	}
 	configMap := buildConfigMap(&ra, configJSON)
 	env = withExecutionCA(env, r.OpenShellCA)
@@ -397,7 +394,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return r.applyFail(ctx, &agent, conds, "ControlPod", err)
 	}
 	if needsService(&ra) {
-		if err := r.apply(ctx, &agent, buildService(&ra, &profile)); err != nil {
+		if err := r.apply(ctx, &agent, buildService(&ra)); err != nil {
 			return r.applyFail(ctx, &agent, conds, "Service", err)
 		}
 	} else if err := r.prune(ctx, &agent, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: httpServiceName(agent.Name), Namespace: agent.Namespace}}); err != nil {
@@ -432,18 +429,11 @@ var (
 // reused as the storage credential Secret).
 func mergeSecretKeys(base map[string][]string, secretName string, keys []string) map[string][]string {
 	out := make(map[string][]string, len(base)+1)
-	for k, v := range base {
-		out[k] = v
-	}
-	have := map[string]struct{}{}
-	for _, k := range out[secretName] {
-		have[k] = struct{}{}
-	}
-	merged := append([]string(nil), out[secretName]...)
+	maps.Copy(out, base)
+	merged := slices.Clone(out[secretName])
 	for _, k := range keys {
-		if _, ok := have[k]; !ok {
+		if !slices.Contains(merged, k) {
 			merged = append(merged, k)
-			have[k] = struct{}{}
 		}
 	}
 	out[secretName] = merged
@@ -471,15 +461,22 @@ func (r *AgentReconciler) checkSecrets(ctx context.Context, ns string, refSecret
 
 // apply upserts a child with an owner ref (GC on Agent delete).
 func (r *AgentReconciler) apply(ctx context.Context, owner *achv1alpha1.Agent, desired client.Object) error {
+	_, err := applyOwned(ctx, r.Client, r.Scheme, owner, desired)
+	return err
+}
+
+// applyOwned upserts desired under owner's controller reference and returns the stored object.
+// An object of that name owner does not control is an error, never adopted.
+func applyOwned(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, desired client.Object) (client.Object, error) {
 	obj := desired.DeepCopyObject().(client.Object)
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, obj, func() error {
+	_, err := controllerutil.CreateOrUpdate(ctx, c, obj, func() error {
 		if obj.GetResourceVersion() != "" && !metav1.IsControlledBy(obj, owner) {
-			return fmt.Errorf("%T %s exists and is not controlled by Agent %s", obj, obj.GetName(), owner.Name)
+			return fmt.Errorf("%T %s exists and is not controlled by %s %s", obj, obj.GetName(), strings.TrimPrefix(fmt.Sprintf("%T", owner), "*v1alpha1."), owner.GetName())
 		}
 		copySpec(obj, desired)
-		return controllerutil.SetControllerReference(owner, obj, r.Scheme)
+		return controllerutil.SetControllerReference(owner, obj, scheme)
 	})
-	return err
+	return obj, err
 }
 
 // prune deletes a child the agent no longer desires (expose.service false). Owner-ref GC only fires on Agent delete,
@@ -748,7 +745,7 @@ func (r *AgentReconciler) agentsForSecret(ctx context.Context, obj client.Object
 	var reqs []reconcile.Request
 	for i := range list.Items {
 		a := &list.Items[i]
-		hit := name == workspaceKeySecretName(string(a.UID))
+		hit := name == host.KeySecretName(string(a.UID))
 		if !hit {
 			if _, ok := render.ReferencedSecrets(profiles[a.Spec.ProfileRef.Name], *a)[name]; ok {
 				hit = true

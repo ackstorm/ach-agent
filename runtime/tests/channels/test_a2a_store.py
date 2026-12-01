@@ -39,16 +39,14 @@ async def test_pending_lists_only_non_terminal_tasks() -> None:
     assert [t.id for t in await store.pending()] == ["t1"]
 
 
-async def test_finish_and_annotate_keep_the_owner() -> None:
+async def test_finish_keeps_the_owner() -> None:
     store = _store()
     await store.save(_task("t1"), _ctx("alice"))
     task = (await store.pending())[0]
-    await store.annotate(task, {"invocationId": "i1"})
     await store.finish(task, "completed", "done")
     got = await store.get("t1", _ctx("alice"))
     assert got.status.state == TASK_STATE_COMPLETED
     assert got.status.message.parts[0].text == "done"
-    assert got.metadata["invocationId"] == "i1"
     assert await store.get("t1", _ctx("bob")) is None
 
 

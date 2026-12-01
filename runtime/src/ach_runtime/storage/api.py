@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""`Storage` protocol, receipts and its error taxonomy (contract §7/§11, dispatch
+"""Storage receipts and its error taxonomy (contract §7/§11, dispatch
 §interfaces). The Harness calls this surface in-process — there is no separate Storage
 service or wire authentication of its own; whichever backend is configured (e.g. `s3.py`'s
 `S3Storage`, assembled by `storage/config.py`) sits behind it. The mini-harness's own
@@ -9,10 +9,9 @@ module. Harness depends only on this surface — never on `s3.py`'s client or by
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
 
 from ach_runtime.config.schema import ArtifactsBlock
 from ach_runtime.storage.refs import StateRef
@@ -102,7 +101,7 @@ class ArtifactReceipt:
 @dataclass(frozen=True, slots=True)
 class ArtifactReadReceipt:
     metadata: ArtifactMetadata
-    open: "ContentOpener"
+    open: Callable[[], AsyncIterator[bytes]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,36 +138,6 @@ class RestoreReceipt:
     checksum: str
     size: int
     version: int
-    open: "ContentOpener"
+    open: Callable[[], AsyncIterator[bytes]]
     committed_at: str | None = None
     expires_at: str | None = None
-
-
-class ContentOpener(Protocol):
-    def __call__(self) -> AsyncIterator[bytes]: ...
-
-
-class Storage(Protocol):
-    async def restore(self, ref: StateRef, *, retention_days: int = 0) -> RestoreReceipt | None: ...
-
-    async def current_writer(self, ref: StateRef) -> str | None: ...
-
-    async def acquire_writer(self, ref: StateRef, writer_instance_id: str) -> WriterLease: ...
-
-    async def persist(
-        self,
-        ref: StateRef,
-        snapshot_id: str,
-        stream: AsyncIterator[bytes],
-        lease: WriterLease,
-        expected_base: str | None,
-        *,
-        retention_days: int = 0,
-    ) -> PersistReceipt: ...
-
-    async def create_artifact(
-        self, owner: StateRef, producer: ArtifactProducer, idempotency_key: str,
-        stream: AsyncIterator[bytes], *, mime: str, name: str, policy: ArtifactsBlock,
-    ) -> ArtifactReceipt: ...
-
-    async def read_artifact(self, owner: StateRef, artifact_id: str) -> ArtifactReadReceipt: ...

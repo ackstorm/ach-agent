@@ -11,7 +11,6 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -41,10 +40,8 @@ func KeySecretName(agentUID string) string { return "ach-agent-key-" + agentUID 
 type Runner struct {
 	Client    client.Client // informer-backed
 	Reader    client.Reader // uncached: Secret reads and the Host's absence decisions
-	Scheme    *runtime.Scheme
-	Namespace string // "" lists every namespace the cache serves
+	Namespace string        // "" lists every namespace the cache serves
 	Log       logr.Logger
-	Interval  time.Duration // agent scan period, default 5s
 	// NewBackend builds the unit backend of one agent.
 	NewBackend func(agent types.NamespacedName, uid types.UID, reader client.Reader, writer client.Client) Backend
 
@@ -86,13 +83,9 @@ func (r *Runner) Start(ctx context.Context) error {
 	if r.run == nil {
 		r.run = r.runAgent
 	}
-	interval := r.Interval
-	if interval <= 0 {
-		interval = 5 * time.Second
-	}
 	loops := map[types.UID]context.CancelFunc{}
 	var wg sync.WaitGroup
-	t := time.NewTicker(interval)
+	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	for {
 		r.sync(ctx, loops, &wg)
@@ -187,7 +180,7 @@ func (r *Runner) runAgent(ctx context.Context, a *achv1alpha1.Agent) {
 			h := &Host{
 				Agent: client.ObjectKeyFromObject(a), UID: a.UID,
 				API:    &Client{BaseURL: ControlBaseURL(a.Name, a.Namespace), Token: HostToken(key, string(a.UID))},
-				Client: r.Client, Reader: r.Reader, Scheme: r.Scheme, Log: log,
+				Client: r.Client, Reader: r.Reader, Log: log,
 				Backend: r.NewBackend(client.ObjectKeyFromObject(a), a.UID, r.Reader, r.Client),
 				Status:  &AgentStatusWriter{Client: r.Client, Reader: r.Reader},
 			}

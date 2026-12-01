@@ -112,10 +112,13 @@ def with_session_baggage(fixture: dict[str, Any], session_ref: str) -> None:
         entry["headers"] = {**(entry.get("headers") or {}), **baggage}
 
 
+# The engine agent every run uses.
+MANAGED_AGENT = "build"
+
+
 def to_fixture(
     public: PublicConfig,
     *,
-    managed_agent: str = "build",
     catalog: dict[str, Any] | None = None,
     resolved_system_prompt: str | None = None,
     lookup_only_prompt: bool = False,
@@ -155,7 +158,7 @@ def to_fixture(
     if public.engine.env.get(_CODE_MODE_FLAG) not in ("1", "true") and "execute" not in deny_tools:
         deny_tools.append("execute")
     fixture: dict[str, Any] = {
-        "managedAgent": managed_agent,
+        "managedAgent": MANAGED_AGENT,
         "maxSteps": public.limits.max_steps,
         "denyTools": deny_tools,
         "providers": providers,

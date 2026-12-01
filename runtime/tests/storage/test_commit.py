@@ -21,7 +21,6 @@ from ach_runtime.storage.api import (
     RestoreFailed,
     SnapshotConflict,
     SnapshotTransientFailure,
-    StorageUnavailable,
     WriterFenced,
     WriterLease,
 )
@@ -46,13 +45,6 @@ def _storage(client: FakeS3Client) -> S3Storage:
 
 def _ref(*, workspace_ref: str = _WS) -> StateRef:
     return StateRef(agent=_AGENT, workspace_ref=workspace_ref, domain="workspace")
-
-
-async def test_persist_without_configured_backend_fails_explicitly() -> None:
-    storage = S3Storage(bucket=None, prefix="pfx", client=None)
-    ref = _ref()
-    with pytest.raises(StorageUnavailable):
-        await storage.acquire_writer(ref, "pod-1")
 
 
 async def test_identical_snapshot_retry_returns_same_receipt() -> None:
@@ -1002,11 +994,11 @@ async def test_receive_hash_cancellation_drains_worker(tmp_path, monkeypatch) ->
     worker_finished = threading.Event()
     io_thread_ids: list[int] = []
 
-    def _holding_hash(path, *, block_size=1024 * 1024):  # noqa: ANN001
+    def _holding_hash(path):  # noqa: ANN001
         io_thread_ids.append(threading.get_ident())
         hold.set()
         assert release.wait(timeout=5), "watchdog: hash was never released"
-        result = real_hash(path, block_size=block_size)
+        result = real_hash(path)
         worker_finished.set()
         return result
 

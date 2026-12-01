@@ -30,7 +30,7 @@ FIXTURE_PATH = Path(__file__).parent.parent / "config" / "fixtures" / "pr-review
 def public():
     wire = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     config = RuntimeConfig.model_validate(wire)
-    return public_config(config, engine_env=config.engine.env)
+    return public_config(config)
 
 
 @pytest.fixture
@@ -115,7 +115,7 @@ async def test_sequential_invocations_do_not_inherit_each_others_terminal(
         assert second_outcome == "completed"
         # And the first invocation's own status must still read as its own completion, not
         # be re-overwritten by the second's later events.
-        assert await engine.status("native-seq-1") == "completed"
+        assert engine._find("native-seq-1")[1].outcome == "completed"
 
 
 async def test_readiness_waits_for_connected_mcp_before_first_prompt(
@@ -245,8 +245,7 @@ async def test_cancel_bounded_when_model_call_hangs(tmp_path: Path, public, engi
 
         await asyncio.wait_for(engine.cancel("native-4", "test cancellation"), timeout=13.0)
 
-        status = await engine.status("native-4")
-        assert status == "cancelled"
+        assert engine._find("native-4")[1].outcome == "cancelled"
 
 
 async def _first_request_tool_names(public, tmp_path: Path) -> set[str]:

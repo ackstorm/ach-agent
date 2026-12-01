@@ -41,17 +41,11 @@ def _parse_github(payload: dict[str, Any]) -> tuple[str, int]:
     return repo, pr_number
 
 
-def _header(headers: dict[str, str], name: str) -> str:
-    for key, value in headers.items():
-        if key.lower() == name:
-            return value
-    return ""
-
-
 def normalize_webhook(
     payload: dict[str, Any], headers: dict[str, str], channel: ChannelConfig
 ) -> Event | None:
-    """Normalize a supported webhook source without altering its delivery identity."""
+    """Normalize a supported webhook source without altering its delivery identity.
+    `headers` keys are lower case (ASGI)."""
     if channel.source == "gitlab":
         return normalize_gitlab(payload, headers, channel)
     if channel.source not in {"generic", "github"}:
@@ -59,7 +53,7 @@ def normalize_webhook(
 
     event_id = ""
     for name in _GENERIC_ID_HEADERS:
-        if event_id := _header(headers, name):
+        if event_id := headers.get(name, ""):
             break
     if not event_id:
         if channel.source == "github":

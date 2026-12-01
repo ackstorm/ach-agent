@@ -36,6 +36,9 @@ class _InvocationEngine:
     async def wait_settled(self, invocation_id):
         return "completed"
 
+    def result(self, invocation_id):
+        return None
+
     async def cancel(self, invocation_id, reason, *, _halt_budget=None):
         return None
 

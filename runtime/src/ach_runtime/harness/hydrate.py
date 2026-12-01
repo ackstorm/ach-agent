@@ -120,21 +120,6 @@ class HydrationManifest(BaseModel):
     runtime: _RuntimeBlock = Field(default_factory=_RuntimeBlock)
     context: _ContextBlock = Field(default_factory=_ContextBlock)
 
-    @property
-    def models(self) -> list[str]:
-        return [m.id for m in self.runtime.models]
-
-
-async def _post_hydrate(
-    client: httpx.AsyncClient, url: str, headers: dict[str, str], body: dict[str, Any]
-) -> dict[str, Any]:
-    r = await _send_retrying(
-        lambda: client.post(url, headers=headers, json=body, timeout=_REQUEST_TIMEOUT_SECONDS)
-    )
-    r.raise_for_status()
-    data: dict[str, Any] = r.json()
-    return data
-
 
 async def fetch_hydration_manifest(
     base_url: str,
@@ -142,7 +127,7 @@ async def fetch_hydration_manifest(
     environment: str,
     *,
     identity: ProcessIdentity,
-    client: httpx.AsyncClient | None = None,
+    client: httpx.AsyncClient,
 ) -> HydrationManifest:
     """POST `/platform/hydrate` with the environment-bound ek_ plus explicit agent/
     environment identity (contract §5).
@@ -154,23 +139,16 @@ async def fetch_hydration_manifest(
     either value.
     """
     headers = with_identity_headers({"x-ach-key": ek}, identity)
-    owns_client = client is None
-    http_client = client or httpx.AsyncClient()
+    url = f"{base_url.rstrip('/')}/platform/hydrate"
     try:
-        try:
-            data = await _post_hydrate(
-                http_client,
-                f"{base_url.rstrip('/')}/platform/hydrate",
-                headers,
-                {"environment": environment},
-            )
-        except httpx.HTTPError as exc:
-            raise HydrationError(f"hydrate request failed: {exc}") from exc
-        except ValueError as exc:
-            raise HydrationError(f"hydrate response is not valid JSON: {exc}") from exc
-    finally:
-        if owns_client:
-            await http_client.aclose()
+        r = await _send_retrying(lambda: client.post(
+            url, headers=headers, json={"environment": environment}, timeout=_REQUEST_TIMEOUT_SECONDS))
+        r.raise_for_status()
+        data: dict[str, Any] = r.json()
+    except httpx.HTTPError as exc:
+        raise HydrationError(f"hydrate request failed: {exc}") from exc
+    except ValueError as exc:
+        raise HydrationError(f"hydrate response is not valid JSON: {exc}") from exc
 
     try:
         manifest = HydrationManifest.model_validate(data)
@@ -216,7 +194,6 @@ class ModelMetadata(BaseModel):
     supports_pdf_input: bool | None = None
     supports_audio_input: bool | None = None
     supports_video_input: bool | None = None
-    mode: str | None = None
     supports_function_calling: bool | None = None
     supports_reasoning: bool | None = None
     input_cost_per_token: float | None = None
@@ -269,7 +246,6 @@ def _parse_model_info(model_info: dict[str, Any]) -> ModelMetadata | None:
             supports_pdf_input=_optional_bool(model_info, "supports_pdf_input"),
             supports_audio_input=_optional_bool(model_info, "supports_audio_input"),
             supports_video_input=_optional_bool(model_info, "supports_video_input"),
-            mode=model_info.get("mode"),
             supports_function_calling=_optional_bool(model_info, "supports_function_calling"),
             supports_reasoning=_optional_bool(model_info, "supports_reasoning"),
             input_cost_per_token=model_info.get("input_cost_per_token"),
@@ -285,7 +261,7 @@ async def fetch_model_metadata(
     ek: str,
     model_id: str,
     *,
-    client: httpx.AsyncClient | None = None,
+    client: httpx.AsyncClient,
 ) -> ModelMetadata | None:
     """GET `/v2/model/info?model=<granted id>` with `x-ach-key` (contract §5).
 
@@ -294,27 +270,21 @@ async def fetch_model_metadata(
     non-admin ek_ caller is an unverified live integration proof
     (task-7-model-metadata-ruling-evidence.md), not essential catalog data.
     """
-    owns_client = client is None
-    http_client = client or httpx.AsyncClient()
     try:
-        try:
-            r = await http_client.get(
-                f"{base_url.rstrip('/')}/v2/model/info",
-                params={"model": model_id},
-                headers={"x-ach-key": ek},
-                timeout=_REQUEST_TIMEOUT_SECONDS,
-            )
-        except httpx.HTTPError:
-            return None
-        if r.status_code >= 400:
-            return None
-        try:
-            body = r.json()
-        except ValueError:
-            return None
-    finally:
-        if owns_client:
-            await http_client.aclose()
+        r = await client.get(
+            f"{base_url.rstrip('/')}/v2/model/info",
+            params={"model": model_id},
+            headers={"x-ach-key": ek},
+            timeout=_REQUEST_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError:
+        return None
+    if r.status_code >= 400:
+        return None
+    try:
+        body = r.json()
+    except ValueError:
+        return None
 
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, list):
@@ -401,7 +371,7 @@ class Hydrator:
     """`resolve_ek` returns the current ACH credential (`KeySource.current`); tests supply a
     fixture — same DI convention as `Admission`'s injected `clock`/`runner`."""
 
-    def __init__(self, *, resolve_ek: EkResolver, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(self, *, resolve_ek: EkResolver, client: httpx.AsyncClient) -> None:
         self._resolve_ek = resolve_ek
         self._client = client
 

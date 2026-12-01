@@ -13,6 +13,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the log redaction. They now log through the standard logger, redacted and in JSON on stderr like the rest.
   The `structlog` dependency is gone.
 
+### Removed
+
+- Chart value `openshell.mesh`: it accepted one value only. A leftover `mesh:` in values still validates.
+- The A2A channel no longer unwraps the `a2a_reply` JSON object agents were asked for before 0.8.0: a reply in
+  that shape now reaches the caller as its raw text.
+- Dead code, one-implementation protocols and hand-rolled standard library across the runtime and the operator.
+  No wire format, stored object or rendered Kubernetes object changes.
+
+### Changed
+
+- The Hermes reconciler refuses a same-name Service, StatefulSet or HTTPRoute it does not control, as the Agent
+  reconciler already did, instead of adopting it.
+- Invalid env aliases and facade endpoints in the workspace config fail with the schema's pattern error instead of
+  a custom message.
+
 ## [0.8.19] - 2026-12-01
 
 ### Removed

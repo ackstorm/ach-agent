@@ -457,7 +457,7 @@ func TestRenderChannelV1RateLimit(t *testing.T) {
 			{Key: "sender:{{ payload.sender }}", MaxPerHour: 10},
 		}},
 	}
-	got, _, err := RenderChannelV1(&ch, nil)
+	got, _, err := RenderChannelV1(&ch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +474,7 @@ func TestRenderChannelV1RateLimit(t *testing.T) {
 func TestRenderChannelV1RetryLostRuns(t *testing.T) {
 	off := false
 	ch := v1.ChannelSpec{Name: "review", Type: "webhook", RetryLostRuns: &off}
-	got, _, err := RenderChannelV1(&ch, nil)
+	got, _, err := RenderChannelV1(&ch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +482,7 @@ func TestRenderChannelV1RetryLostRuns(t *testing.T) {
 		t.Fatalf("RetryLostRuns = %v, want false", got.RetryLostRuns)
 	}
 	ch.RetryLostRuns = nil
-	got, _, err = RenderChannelV1(&ch, nil)
+	got, _, err = RenderChannelV1(&ch)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -471,7 +471,6 @@ async def e2e_stack_factory(tmp_path: Path, s3_client, monkeypatch) -> AsyncIter
                 control, httpx.AsyncClient(transport=httpx.ASGITransport(app=ingress_app), base_url="http://harness"),
                 None, {}, upstream, repo_heads=repo_heads, repo_root=tmp_path / "git",
             )
-            control.facade_transport = None
             facade_app = _SwitchApp(create_facade_app(control))
             server = uvicorn.Server(uvicorn.Config(facade_app, log_level="error", lifespan="off"))
             facade_task = asyncio.create_task(server.serve(sockets=[listener]))
@@ -526,7 +525,6 @@ async def e2e_stack_factory(tmp_path: Path, s3_client, monkeypatch) -> AsyncIter
                 retired_hosts.append(old_host)
                 await stack.ingress.aclose()
                 new = await assemble(config, environ=env, ach_transport=httpx.MockTransport(catalog))
-                new.facade_transport = None
                 new_ingress_app = create_app(new)
                 stack.control = new
                 stack.ingress = httpx.AsyncClient(

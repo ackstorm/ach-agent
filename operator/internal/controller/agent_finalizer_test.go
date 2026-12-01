@@ -42,7 +42,7 @@ const finalizerTestUID = "11111111-2222-4333-8444-555555555555"
 func deletingAgent(t *testing.T, objs ...client.Object) (client.Client, types.NamespacedName) {
 	t.Helper()
 	a := workspaceKeyTestAgent("ns", "agent", finalizerTestUID)
-	a.Finalizers = []string{executionFinalizer}
+	a.Finalizers = []string{openshell.SandboxFinalizer}
 	c := fake.NewClientBuilder().WithScheme(workspaceKeyTestScheme(t)).WithObjects(append(objs, a)...).Build()
 	if err := c.Delete(context.Background(), a); err != nil {
 		t.Fatalf("delete agent: %v", err)
@@ -65,12 +65,12 @@ func hasFinalizer(t *testing.T, c client.Client, key types.NamespacedName) bool 
 		}
 		t.Fatalf("get agent: %v", err)
 	}
-	return controllerutil.ContainsFinalizer(&got, executionFinalizer)
+	return controllerutil.ContainsFinalizer(&got, openshell.SandboxFinalizer)
 }
 
 func TestFinalizer_AddedOnceForEveryAgent(t *testing.T) {
 	a := &achv1alpha1.Agent{}
-	if !ensureExecutionFinalizer(a) || !controllerutil.ContainsFinalizer(a, executionFinalizer) {
+	if !ensureExecutionFinalizer(a) || !controllerutil.ContainsFinalizer(a, openshell.SandboxFinalizer) {
 		t.Fatalf("finalizer not added: %v", a.Finalizers)
 	}
 	if ensureExecutionFinalizer(a) {

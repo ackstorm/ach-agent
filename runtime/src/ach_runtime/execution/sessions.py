@@ -26,7 +26,7 @@ from pathlib import Path
 
 from ach_runtime.config.schema import LifecycleHook
 from ach_runtime.hookrun import ScriptError, ScriptResult, decide, run_script, tail
-from ach_runtime.storage.archive import _run_owned
+from ach_runtime.storage.archive import _owned
 
 log = logging.getLogger(__name__)
 
@@ -191,11 +191,7 @@ class SessionRegistry:
         if session_dir.exists():
             if session_dir.resolve().parent != self._root.resolve():
                 raise RuntimeError(f"refusing to retire an escaped session root: {session_dir}")
-            _, cancelled, error = await _run_owned(shutil.rmtree, session_dir)
-            if cancelled:
-                raise asyncio.CancelledError()
-            if error is not None:
-                raise error
+            await _owned(shutil.rmtree, session_dir)
         del self._sessions[session_ref]
 
 

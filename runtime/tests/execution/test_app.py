@@ -22,6 +22,7 @@ import ach_runtime
 from ach_runtime.config.schema import HookBlock, LifecycleHook
 from ach_runtime.execution.app import create_app
 from ach_runtime.execution.auth import create_authenticated_app
+from ach_runtime.engine.base import EngineReceipt
 from ach_runtime.execution.service import ExecutionService
 from ach_runtime.execution.sessions import SessionRegistry
 from ach_runtime.harness.tokens import FACADE_TOKEN_HEADER, engine_bearer, engine_verify_key
@@ -35,12 +36,15 @@ class FakeEngine:
 
     async def start(self, invocation, *, home, scratch, password=None):
         self.start_calls.append(invocation.invocation_id)
-        return object()
+        return EngineReceipt("native", "input")
 
     async def status(self, invocation_id):
         return "running"
 
     async def cancel(self, invocation_id, reason, *, _halt_budget=None):
+        return None
+
+    async def close(self):
         return None
 
 

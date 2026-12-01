@@ -200,10 +200,8 @@ var reservedForwardEnvPrefixes = []string{"ACH_", "XDG_", "OPENCODE_CONFIG", "PI
 func validateForwardEnv(field string, names []string, resolvedEnv []corev1.EnvVar) error {
 	env := indexEnv(resolvedEnv)
 	for _, name := range names {
-		for _, prefix := range reservedForwardEnvPrefixes {
-			if strings.HasPrefix(name, prefix) {
-				return fmt.Errorf("%s: %q is reserved (%s* namespace)", field, name, prefix)
-			}
+		if i := slices.IndexFunc(reservedForwardEnvPrefixes, func(p string) bool { return strings.HasPrefix(name, p) }); i >= 0 {
+			return fmt.Errorf("%s: %q is reserved (%s* namespace)", field, name, reservedForwardEnvPrefixes[i])
 		}
 		if _, reserved := reservedForwardEnvNames[name]; reserved {
 			return fmt.Errorf("%s: %q is reserved", field, name)
@@ -241,24 +239,21 @@ func renderMemory(m *v1.MemorySpec) *MemoryBlock {
 		return nil
 	}
 	out := &MemoryBlock{Type: m.Type}
-	switch m.Type {
-	case memoryTypeAchMemory:
-		if m.AchMemory != nil {
-			ab := &AchMemoryBlock{
-				Endpoint:    m.AchMemory.Endpoint,
-				McpServerID: m.AchMemory.McpServerID,
-				Project:     m.AchMemory.Project,
-			}
-			if auth := m.AchMemory.Auth; auth != nil {
-				// env is the bearer arm's only field; the ach arm renders {type: ach} alone.
-				ab.Auth = &AchMemoryAuthBlock{Type: auth.Type}
-				if auth.Type == memoryAuthTypeBearer {
-					ab.Auth.Env = memoryAuthSecretEnvName
-					ab.Auth.Header = auth.Header
-				}
-			}
-			out.AchMemory = ab
+	if m.AchMemory != nil {
+		ab := &AchMemoryBlock{
+			Endpoint:    m.AchMemory.Endpoint,
+			McpServerID: m.AchMemory.McpServerID,
+			Project:     m.AchMemory.Project,
 		}
+		if auth := m.AchMemory.Auth; auth != nil {
+			// env is the bearer arm's only field; the ach arm renders {type: ach} alone.
+			ab.Auth = &AchMemoryAuthBlock{Type: auth.Type}
+			if auth.Type == memoryAuthTypeBearer {
+				ab.Auth.Env = memoryAuthSecretEnvName
+				ab.Auth.Header = auth.Header
+			}
+		}
+		out.AchMemory = ab
 	}
 	return out
 }

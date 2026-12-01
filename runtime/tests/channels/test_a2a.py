@@ -16,9 +16,7 @@ from ach_runtime.channels.a2a import (
     RESTARTING_QUEUED,
     RESTARTING_RUNNING,
     build_a2a_app,
-    extract_terminal,
     make_a2a_agent_card,
-    validate_a2a_reply,
 )
 from ach_runtime.channels.event import Event
 from ach_runtime.channels.routing import route
@@ -74,7 +72,7 @@ def _completed(ticket, text: str = "answer") -> RunStatus:
         invocationId=ticket.invocation_id, channel=ticket.routed_event.channel,
         workspaceRef=ticket.workspace_ref, sessionRef=ticket.session_ref, runId="run-1",
         configVersion="a" * 64, deadlineAt=ticket.deadline_at, state="completed",
-        result={"text": '{"action":"a2a_reply","text":"' + text + '"}'},
+        result={"text": text},
     )
 
 
@@ -394,25 +392,7 @@ def test_mounted_sdk_stream_delivers_progress_then_the_reply(monkeypatch) -> Non
     asyncio.run(control.admission.close())
 
 
-def test_terminal_extraction_and_strict_a2a_reply_validation() -> None:
-    cases = [
-        ('```json\n{"action":"a2a_reply","text":"pretty {\\"x\\"}"}\n```', "pretty {\"x\"}"),
-        ('preface\n{\n "action": "a2a_reply", "text": "escaped \\\"quote\\\""\n} trailing prose { "action"', 'escaped "quote"'),
-        # A raw line break inside a string value, as a model wrote "thoughts" in prod.
-        ('{"action":"a2a_reply","text":"line one\\nline two","thoughts":"Checked:\n1. first\n2. second"}',
-         "line one\nline two"),
-    ]
-    for raw, expected in cases:
-        obj = extract_terminal(raw)
-        assert obj is not None
-        assert validate_a2a_reply(obj)["text"] == expected
-    for value in (
-        {"action": "none", "text": "x"},
-        {"action": "a2a_reply", "text": "  "},
-        {"action": "a2a_reply", "text": "x", "extra": True},
-        {"action": "a2a_reply", "text": 1},
-    ):
-        assert validate_a2a_reply(value) is None
+def test_output_instructions_are_tagged() -> None:
     assert A2A_OUTPUT_INSTRUCTIONS.startswith("<output_format>")
 
 
@@ -599,9 +579,9 @@ def test_channel_secret_is_resolved_again_for_each_request(monkeypatch) -> None:
 @pytest.mark.parametrize(
     "state,result",
     [
-        ("failed", {"text": '{"action":"a2a_reply","text":"no"}'}),
-        ("cancelled", {"text": '{"action":"a2a_reply","text":"no"}'}),
-        ("unknown", {"text": '{"action":"a2a_reply","text":"no"}'}),
+        ("failed", {"text": "no"}),
+        ("cancelled", {"text": "no"}),
+        ("unknown", {"text": "no"}),
         ("completed", None),
     ],
 )
@@ -672,7 +652,6 @@ def test_a_run_with_no_answer_says_so_with_its_steps(monkeypatch) -> None:
     [
         ("## Report\n\nAll *good*.\n", "## Report\n\nAll *good*."),
         ('{"action":"other","text":"no"}', '{"action":"other","text":"no"}'),
-        ('Details\n{"action":"a2a_reply","text":"from the object"}', "from the object"),
     ],
 )
 def test_the_final_message_is_delivered_as_written(raw, delivered, monkeypatch) -> None:
@@ -968,9 +947,6 @@ class _Store:
     async def finish(self, task, state, text) -> None:
         self.log.append(("finish", state, text))
 
-    async def annotate(self, task, metadata) -> None:
-        self.log.append(("annotate", dict(metadata)))
-
 
 def _stored_task(**meta) -> Task:
     task = Task(id="t1", context_id="c1", status=TaskStatus(state=2))
@@ -982,7 +958,7 @@ def _status(state: str, text: str | None = "ok", error: str | None = None) -> Ru
     return RunStatus(
         invocationId="inv-1", channel="review", workspaceRef="a" * 64, sessionRef="b" * 64,
         runId="r", configVersion="a" * 64, deadlineAt=datetime.now(UTC), state=state, error=error,
-        result={"text": '{"action":"a2a_reply","text":"' + text + '"}'} if state == "completed" else None,
+        result={"text": text} if state == "completed" else None,
     )
 
 

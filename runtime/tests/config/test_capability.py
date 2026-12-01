@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from ach_runtime.config import ConfigError, parse_config, public_config
+from ach_runtime.config.public import public_config
+from ach_runtime.config.schema import ConfigError, parse_config
 from ach_runtime.config.canonical import compute_config_version
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -86,7 +87,7 @@ def test_standalone_accepts_skill_exclusions():
 
 def test_public_projection_never_carries_upstreams_or_headers():
     cfg = _parse(_wire("standalone-runtime.json"))
-    dumped = json.dumps(public_config(cfg, {}).model_dump(by_alias=True, mode="json"))
+    dumped = json.dumps(public_config(cfg).model_dump(by_alias=True, mode="json"))
     assert "litellm.example.com" not in dumped
     assert "mcp.serper.dev" not in dumped
     assert "ACH_AGENT_" not in dumped

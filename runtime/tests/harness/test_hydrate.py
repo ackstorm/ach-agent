@@ -98,7 +98,7 @@ async def test_fetch_hydration_manifest_sends_identity_and_ek_never_authorizatio
     await client.aclose()
 
     assert manifest.environment == "platform"
-    assert manifest.models == ["gemini.gemini-flash-latest"]
+    assert [m.id for m in manifest.runtime.models] == ["gemini.gemini-flash-latest"]
     import json as _json
 
     assert _json.loads(seen["body"]) == {"environment": "platform"}
@@ -351,21 +351,6 @@ async def test_fetch_model_metadata_none_when_token_limit_is_fractional() -> Non
     def handler(request: httpx.Request) -> httpx.Response:
         bad_info = dict(PRICED_MODEL_INFO)
         bad_info["max_input_tokens"] = 1.5
-        entry = {"model_name": "gpt-4", "model_info": bad_info}
-        return httpx.Response(200, json={"data": [entry]})
-
-    client = httpx.AsyncClient(transport=_transport(handler))
-    metadata = await fetch_model_metadata(BASE_URL, "ek", "gpt-4", client=client)
-    await client.aclose()
-
-    assert metadata is None
-
-
-async def test_fetch_model_metadata_none_when_mode_is_malformed_shape() -> None:
-    """Important4: a non-string `mode` is malformed typed metadata — degrade to None."""
-    def handler(request: httpx.Request) -> httpx.Response:
-        bad_info = dict(PRICED_MODEL_INFO)
-        bad_info["mode"] = {"bad": "shape"}
         entry = {"model_name": "gpt-4", "model_info": bad_info}
         return httpx.Response(200, json={"data": [entry]})
 

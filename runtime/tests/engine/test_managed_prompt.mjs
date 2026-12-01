@@ -169,13 +169,13 @@ from ach_runtime.engine.config import to_fixture
 wire = json.load(open("tests/config/fixtures/pr-review-runtime.json"))
 wire.pop("prompt")
 config = RuntimeConfig.model_validate(wire)
-public = public_config(config, engine_env=config.engine.env)
+public = public_config(config)
 catalog = {
     "providers": {public.model.type: {"baseURL": "http://facade", "models": {public.model.name: {}}}},
     "mcp": {},
     "memoryToolsSpec": "use memory",
 }
-print(json.dumps(to_fixture(public, managed_agent="build", catalog=catalog)))
+print(json.dumps(to_fixture(public, catalog=catalog)))
 `
   const python = process.env.PYTHON ?? "python3"
   const fixture = JSON.parse(execFileSync(python, ["-c", script], {

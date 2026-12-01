@@ -91,7 +91,7 @@ def _service(tmp_path: Path, public, engine: ResultEngine) -> ExecutionService:
 
 
 async def test_result_is_settled_retained_listed_and_restored(tmp_path, public_config_fixture):
-    raw_text = '{"action":"a2a_reply","text":"hello"}\nraw trailing bytes'
+    raw_text = 'hello\nraw trailing bytes'
     engine = ResultEngine(raw_text)
     service = _service(tmp_path / "before", public_config_fixture, engine)
     request = _request(public_config_fixture.config_version)
@@ -124,24 +124,6 @@ async def test_result_is_settled_retained_listed_and_restored(tmp_path, public_c
     assert restored_status == status.model_copy(update={"observed": True})
     assert await restored.start(request) == started
     assert await restored.list_runs() == [status.model_copy(update={"observed": True})]
-
-
-async def test_old_engine_without_usage_getter_retains_unknown_usage(tmp_path, public_config_fixture):
-    class OldEngine(ResultEngine):
-        result = None
-
-    engine = OldEngine("unused")
-    service = _service(tmp_path, public_config_fixture, engine)
-    request = _request(public_config_fixture.config_version)
-    await service.start(request)
-    engine.settlement_release.set()
-    invocation = service._invocations[request.invocation_id]
-    assert invocation.settle_task is not None
-    await invocation.settle_task
-    result = (await service.status(request.invocation_id)).result
-    assert result["reporting"]["duration_ms"] >= 0
-    assert result["reporting"]["usage"] is None
-    assert "text" not in result
 
 
 async def test_failed_run_carries_the_engine_error(tmp_path, public_config_fixture):

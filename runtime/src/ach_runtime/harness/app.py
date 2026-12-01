@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 
 from fastapi import FastAPI, Request
@@ -17,7 +16,7 @@ from ach_runtime.channels.gitlab import MalformedGitlabEventError
 from ach_runtime.channels.routing import RoutingError, route
 from ach_runtime.channels.webhook import normalize_webhook
 from ach_runtime.channels.metrics import CHANNEL_INBOUND
-from ach_runtime.channels.openai import build_openai_app, fingerprint_store
+from ach_runtime.channels.openai import _retrieve, build_openai_app, fingerprint_store
 from ach_runtime.config.schema import ChannelConfig
 from ach_runtime.harness.admission import AdmissionClosedError, AdmissionQueueFullError, AdmissionRateLimitedError
 from ach_runtime.harness.control import Control, create_facade_app
@@ -26,12 +25,6 @@ from ach_runtime.observability import IdentityRegistry
 from ach_runtime.observability.metrics import initialise as initialise_metrics
 
 MAX_BODY = 1024 * 1024
-
-
-def _retrieve_outcome(future: asyncio.Future) -> None:
-    """Admission retains outcomes/alarms; HTTP callers no longer await them."""
-    if not future.cancelled():
-        future.exception()
 
 
 def create_app(control: Control) -> FastAPI:
@@ -125,8 +118,8 @@ def create_app(control: Control) -> FastAPI:
             return JSONResponse({"detail": "invocation could not be admitted"}, status_code=503)
         # Both signals remain owned by Admission, even after the HTTP response or
         # caller disconnect. Retrieve failures without clearing or cancelling them.
-        ticket.started.add_done_callback(_retrieve_outcome)
-        ticket.completed.add_done_callback(_retrieve_outcome)
+        ticket.started.add_done_callback(_retrieve)
+        ticket.completed.add_done_callback(_retrieve)
         task_id = ticket.invocation_id
         return JSONResponse(
             {"status": "accepted", "task_id": task_id},

@@ -18,9 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ackstorm/ach-agent/operator/internal/render"
 	osv1 "github.com/ai-openshell/sdk-go/openshell/v1"
 	ostypes "github.com/ai-openshell/sdk-go/openshell/v1/types"
-	"github.com/ackstorm/ach-agent/operator/internal/render"
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -183,40 +183,6 @@ func SandboxName(agentName, agentUID, workspaceName string) string {
 	return prefix + "-" + hex.EncodeToString(sum[:])[:8]
 }
 
-// legacySandboxName is the name operators up to 0.2.0 gave a sandbox; one still running
-// after an upgrade is found and removed under it.
-func legacySandboxName(agentUID, workspaceName string) string {
-	sum := sha256.Sum256([]byte(agentUID + "/" + workspaceName))
-	return "ws-" + hex.EncodeToString(sum[:])[:16]
-}
-
-// sandboxFor names the Workspace's sandbox: the legacy name while a sandbox or workload pod of
-// that name exists, else the current one.
-func (b *openShellUnits) sandboxFor(ctx context.Context, name string) (string, error) {
-	current := SandboxName(b.agent.Name, string(b.uid), name)
-	cctx, cancel := call(ctx)
-	_, err := b.gw().Get(cctx, b.Config.Workspace, current)
-	cancel()
-	if !osv1.IsNotFound(err) {
-		return current, err
-	}
-	legacy := legacySandboxName(string(b.uid), name)
-	cctx, cancel = call(ctx)
-	_, err = b.gw().Get(cctx, b.Config.Workspace, legacy)
-	cancel()
-	switch {
-	case err == nil:
-		return legacy, nil
-	case !osv1.IsNotFound(err):
-		return "", err
-	}
-	pod, err := b.workloadPod(ctx, b.reader, legacy)
-	if err != nil || pod == nil {
-		return current, err
-	}
-	return legacy, nil
-}
-
 type openShellUnits struct {
 	*OpenShell
 	agent  types.NamespacedName
@@ -299,10 +265,7 @@ func (b *openShellUnits) BaseURL(w host.Workspace) string {
 }
 
 func (b *openShellUnits) State(ctx context.Context, name string) (host.UnitState, error) {
-	sandbox, err := b.sandboxFor(ctx, name)
-	if err != nil {
-		return 0, err
-	}
+	sandbox := SandboxName(b.agent.Name, string(b.uid), name)
 	cctx, cancel := call(ctx)
 	s, err := b.gw().Get(cctx, b.Config.Workspace, sandbox)
 	cancel()
@@ -403,14 +366,11 @@ func (b *openShellUnits) Create(ctx context.Context, a *achv1alpha1.Agent, p *ac
 	if err != nil || facade.Hostname() == "" {
 		return fmt.Errorf("launch of %s: derived facade endpoint is unusable: %w", w.Name, err)
 	}
-	port := uint32(80)
-	if facade.Scheme == "https" {
-		port = 443
+	n, err := strconv.ParseUint(facade.Port(), 10, 32)
+	if err != nil {
+		return fmt.Errorf("launch of %s: derived facade endpoint has no port: %w", w.Name, err)
 	}
-	if facade.Port() != "" {
-		n, _ := strconv.Atoi(facade.Port())
-		port = uint32(n)
-	}
+	port := uint32(n)
 	var agentPolicy *apiextensionsv1.JSON
 	if a.Spec.Sandbox != nil && a.Spec.Sandbox.OpenShell != nil {
 		agentPolicy = a.Spec.Sandbox.OpenShell.Policy
@@ -488,10 +448,7 @@ func rejected(err error, reason string) error { return reasonError{error: err, r
 // Remove requests deletion with a short deadline and reports whether anything remains: the
 // gateway record, or the workload pod, which outlives the record by up to its grace period.
 func (b *openShellUnits) Remove(ctx context.Context, name string) (bool, error) {
-	sandbox, err := b.sandboxFor(ctx, name)
-	if err != nil {
-		return false, err
-	}
+	sandbox := SandboxName(b.agent.Name, string(b.uid), name)
 	remaining, err := b.removeSandbox(ctx, b.reader, sandbox)
 	if remaining || err != nil {
 		return remaining, err
@@ -565,7 +522,7 @@ func (b *openShellUnits) Live(ctx context.Context) ([]host.InventoryUnit, error)
 	if err != nil {
 		return nil, err
 	}
-	units := []host.InventoryUnit{}
+	var units []host.InventoryUnit
 	for _, s := range l {
 		ref := s.Spec.Environment[refEnv]
 		if s.Status.Phase != ostypes.SandboxReady || s.Labels[NameLabel] == "" || ref == "" {

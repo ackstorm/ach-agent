@@ -29,7 +29,10 @@ from ach_runtime.config.canonical import (
     validate_json_value,
 )
 
-_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ENV_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]*$"
+_ENV_NAME_RE = re.compile(_ENV_NAME_PATTERN)
+# A private environment-variable NAME the Harness/control pod resolves — never a value.
+EnvAlias = Annotated[str, Field(pattern=_ENV_NAME_PATTERN)]
 
 
 class ConfigError(ValueError):
@@ -49,14 +52,7 @@ class SecretAlias(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    env: str
-
-    @field_validator("env")
-    @classmethod
-    def _valid_name(cls, v: str) -> str:
-        if not _ENV_NAME_RE.match(v):
-            raise ValueError(f"not a valid environment variable name alias: {v!r}")
-        return v
+    env: EnvAlias
 
 
 class ExchangeKeyParams(BaseModel):
@@ -83,7 +79,7 @@ class AgentIdentity(BaseModel):
     """`agent.{name,namespace,uid}` — namespace is an opaque, stable, host-assigned scope;
     uid is the canonical lowercase UUID."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str
     namespace: str
@@ -179,8 +175,10 @@ class ModelBlock(BaseModel):
     thinking: ThinkingBlock = Field(default_factory=ThinkingBlock)
 
 
-# Same shape as ENDPOINT_PATTERN (defined with the infrastructure block, further down).
-_ENDPOINT_PATTERN = r"^https?://[^/\s]+"
+# An ordinary http(s) endpoint with a host. The control/execution endpoints are plain
+# in-cluster Service DNS (`http://agent-<agent name>.<namespace>.svc:8081`, `/facades`), so no
+# scheme is compulsory. No `(?!...)`/`(?=...)`: plain anchored-at-start pattern, RE2-safe.
+ENDPOINT_PATTERN = r"^https?://[^/\s]+"
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 _RESERVED_HEADER_NAMES = frozenset({
     "host", "content-length", "transfer-encoding", "connection",
@@ -231,7 +229,7 @@ class StandaloneModel(BaseModel):
 
     name: str
     type: Literal["openai", "gemini", "anthropic"]
-    base_url: str = Field(alias="baseUrl", pattern=_ENDPOINT_PATTERN)
+    base_url: str = Field(alias="baseUrl", pattern=ENDPOINT_PATTERN)
     headers: dict[str, HeaderValue] = Field(default_factory=dict)
     params: dict[str, Any] = Field(default_factory=dict)
     thinking: ThinkingBlock = Field(default_factory=ThinkingBlock)
@@ -247,7 +245,7 @@ class StandaloneMcpServer(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_by_alias=True, validate_by_name=False)
 
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")
-    url: str = Field(pattern=_ENDPOINT_PATTERN)
+    url: str = Field(pattern=ENDPOINT_PATTERN)
     headers: dict[str, HeaderValue] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -263,10 +261,10 @@ class StandaloneSkill(BaseModel):
 
     name: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")
     type: Literal["url", "gitlab", "github", "bitbucket"] = "url"
-    url: str | None = Field(default=None, pattern=_ENDPOINT_PATTERN)
+    url: str | None = Field(default=None, pattern=ENDPOINT_PATTERN)
     repo: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$")
     ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9._/-]+$")
-    base_url: str | None = Field(default=None, alias="baseUrl", pattern=_ENDPOINT_PATTERN)
+    base_url: str | None = Field(default=None, alias="baseUrl", pattern=ENDPOINT_PATTERN)
     headers: dict[str, HeaderValue] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -866,14 +864,7 @@ class A2AAuthBlock(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_by_alias=True, validate_by_name=False)
 
     header: str = Field(default="x-a2a-custom-api-key")
-    env: str
-
-    @field_validator("env")
-    @classmethod
-    def _valid_name(cls, v: str) -> str:
-        if not _ENV_NAME_RE.match(v):
-            raise ValueError(f"a2a.auth.env is not a valid env alias: {v!r}")
-        return v
+    env: EnvAlias
 
 
 class A2ABlock(BaseModel):
@@ -886,14 +877,7 @@ class A2ABlock(BaseModel):
 class OpenAIAuthBlock(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    env: str
-
-    @field_validator("env")
-    @classmethod
-    def _valid_name(cls, v: str) -> str:
-        if not _ENV_NAME_RE.match(v):
-            raise ValueError(f"openai.auth.env is not a valid env alias: {v!r}")
-        return v
+    env: EnvAlias
 
 
 class OpenAIBlock(BaseModel):
@@ -964,7 +948,7 @@ class DeliveryBlock(BaseModel):
 
     model_config = ConfigDict(extra="forbid", validate_by_alias=True, validate_by_name=False)
 
-    url: str = Field(pattern=_ENDPOINT_PATTERN)
+    url: str = Field(pattern=ENDPOINT_PATTERN)
     headers: dict[str, HeaderValue] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -1037,46 +1021,10 @@ class ChannelConfig(BaseModel):
 # infrastructure block (contract v2 §3.1 — facadeEndpoint only; the host owns the rest)
 # ---------------------------------------------------------------------------
 
-# Review I5: the dispatch requires "TLS endpoints" and "bounded emptyDir" — these are typed
-# strings today with no invariant enforced. Shared leaf checks, reused by the
-# endpoint field below AND by PublicConfig/ExecutionBootstrap's own independent
-# leaf models in public.py (imported from here, not redefined — those two are validated as
-# standalone documents in their own right, not merely copied from an already-checked
-# RuntimeConfig, so they need the same checks applied to their own fields).
-
-# Single source for BOTH the Python check and the RAW Pydantic JSON Schema export (via
-# `Field(json_schema_extra={"pattern": ENDPOINT_PATTERN})` below) — fix-2's gap C re-check:
-# patching a schema dict in a test fixture after the fact is not the same as the actual
-# `Model.model_json_schema()` export already carrying the constraint, which is what an
-# external consumer (ACH, or anyone else calling it directly) actually gets. No
-# `(?!...)`/`(?=...)` — plain anchored-at-start pattern, RE2-safe.
-#
-# Task-1 scope reset: the control/execution endpoints are plain in-cluster Service DNS
-# (`http://agent-<agent name>.<namespace>.svc:8081`, `/facades`) — compulsory HTTPS implied an
-# issuer-dependent transport this boundary no longer owns (D2 covers authenticated
-# application calls separately). Validation now only requires an ordinary http(s) endpoint
-# with a host, not a specific scheme.
-ENDPOINT_PATTERN = r"^https?://[^/\s]+"
-_ENDPOINT_RE = re.compile(ENDPOINT_PATTERN)
-
-
-def _require_endpoint(v: str, field: str) -> str:
-    if not _ENDPOINT_RE.match(v):
-        raise ValueError(f"{field} must be an http(s):// endpoint with a host, not {v!r}")
-    return v
-
-
 class InfrastructureBlock(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    facade_endpoint: str | None = Field(
-        default=None, alias="facadeEndpoint", json_schema_extra={"pattern": ENDPOINT_PATTERN}
-    )
-
-    @field_validator("facade_endpoint")
-    @classmethod
-    def _check_endpoint(cls, v: str | None) -> str | None:
-        return None if v is None else _require_endpoint(v, "infrastructure.facadeEndpoint")
+    facade_endpoint: str | None = Field(default=None, alias="facadeEndpoint", pattern=ENDPOINT_PATTERN)
 
 
 # ---------------------------------------------------------------------------
@@ -1206,7 +1154,7 @@ def parse_config(raw: dict[str, Any]) -> RuntimeConfig:
     Hashes/validates the ORIGINAL wire `raw` before Pydantic fills any default or normalizes
     presence (contract §5: "el consumidor verifica ese mismo objeto antes de aplicar defaults
     internos"). Does not detect duplicate keys — ordinary JSON decoding never does (a later
-    key wins), whether `raw` arrived as bytes via load_config_json or already as a dict.
+    key wins).
 
     Raises `ConfigError` for every rejection on this boundary — ingress (Unicode/numeric),
     hash mismatch and schema validation alike (review M1: these used to leak

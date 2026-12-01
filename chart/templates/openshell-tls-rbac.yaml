@@ -26,6 +26,6 @@ roleRef:
   name: {{ include "ach-agent.fullname" $ }}-openshell-tls
 subjects:
   - kind: ServiceAccount
-    name: {{ include "ach-agent.serviceAccountName" $ }}
+    name: {{ include "ach-agent.fullname" $ }}
     namespace: {{ $.Release.Namespace }}
 {{- end }}

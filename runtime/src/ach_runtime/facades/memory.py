@@ -35,14 +35,8 @@ from ach_runtime.facades._memory_client import (
     ACH_MEMORY_RECALL,
     ACH_MEMORY_REFLECT,
     ACH_MEMORY_RETAIN,
-    AuthSecretResolver,
     _describe,
     call_ach_memory,
-    excluded_mcp_server_ids,
-    normalize_slug,
-    resolve_ach_memory_auth,
-    resolve_endpoint,
-    resolve_project,
 )
 from ach_runtime.facades._proxy import ProcessIdentity
 from ach_runtime.harness.tokens import (
@@ -54,34 +48,6 @@ from ach_runtime.harness.tokens import (
 log = logging.getLogger(__name__)
 
 OwnedWorkspace = Callable[[str], Awaitable[bool]]
-
-__all__ = [
-    "ACH_MEMORY_GET_MENTAL_MODEL",
-    "ACH_MEMORY_LIST_MENTAL_MODELS",
-    "ACH_MEMORY_RECALL",
-    "ACH_MEMORY_REFLECT",
-    "ACH_MEMORY_RETAIN",
-    "ALLOWED_TOOLS",
-    "AchMemoryFacade",
-    "AuthSecretResolver",
-    "excluded_mcp_server_ids",
-    "normalize_slug",
-    "resolve_ach_memory_auth",
-    "resolve_endpoint",
-    "resolve_project",
-]
-
-# Agent-facing allowlist (legacy `ACH_MEMORY_TOOLS`) -- governance tools (forget/correct/
-# restore/...) are deliberately absent and never registered, forwarded or advertised.
-ALLOWED_TOOLS = frozenset(
-    {
-        ACH_MEMORY_RECALL,
-        ACH_MEMORY_REFLECT,
-        ACH_MEMORY_RETAIN,
-        ACH_MEMORY_GET_MENTAL_MODEL,
-        ACH_MEMORY_LIST_MENTAL_MODELS,
-    }
-)
 
 # The typed-retain vocabulary, mirrored from ach-memory's memory_types.py (legacy
 # `ach_memory_facade.py`). Literals so the agent gets real enums in the tool schema and a
@@ -133,6 +99,26 @@ class _AuthGuard:
             await JSONResponse({"detail": "forbidden"}, status_code=403)(scope, receive, send)
             return
         await self._app(scope, receive, send)
+
+
+def guarded_mcp_app(
+    mcp: FastMCP, path: str, *, key: bytes, owned_workspace: OwnedWorkspace,
+    on_close: Callable[[], Awaitable[None]] | None = None,
+) -> Starlette:
+    """`mcp`'s streamable-HTTP app mounted at `path` behind `_AuthGuard`; `on_close` runs at shutdown."""
+    mcp_app = mcp.streamable_http_app()
+    guarded = _AuthGuard(mcp_app, key=key, owned_workspace=owned_workspace)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        try:
+            async with mcp_app.router.lifespan_context(mcp_app):
+                yield
+        finally:
+            if on_close is not None:
+                await on_close()
+
+    return Starlette(routes=[Mount(path, app=guarded)], lifespan=lifespan)
 
 
 class AchMemoryFacade:
@@ -275,12 +261,4 @@ class AchMemoryFacade:
             )
 
     def app(self) -> Starlette:
-        mcp_app = self._mcp.streamable_http_app()
-        guarded = _AuthGuard(mcp_app, key=self._key, owned_workspace=self._owned_workspace)
-
-        @contextlib.asynccontextmanager
-        async def lifespan(app: Starlette) -> AsyncIterator[None]:
-            async with mcp_app.router.lifespan_context(mcp_app):
-                yield
-
-        return Starlette(routes=[Mount("/memory", app=guarded)], lifespan=lifespan)
+        return guarded_mcp_app(self._mcp, "/memory", key=self._key, owned_workspace=self._owned_workspace)

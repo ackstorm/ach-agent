@@ -9,9 +9,10 @@ import hashlib
 import json
 import re
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -28,11 +29,9 @@ from ach_runtime.storage.api import (
     ArtifactTooLarge,
     RestoreFailed,
 )
-from ach_runtime.storage.archive import ArchiveTooLarge, _run_owned
+from ach_runtime.storage.archive import ArchiveTooLarge, _owned, _run_owned
 from ach_runtime.storage.refs import StateRef
-
-if TYPE_CHECKING:
-    from ach_runtime.storage.s3 import S3Client
+from ach_runtime.storage.s3 import S3Client, _fetch_with_etag, _format_retention_date, _is_not_found
 
 _ID = re.compile(r"^[0-9a-f]{64}$")
 _SHA256 = _ID
@@ -52,30 +51,20 @@ def _artifact_id(owner: StateRef, idempotency_key: str) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _descriptor(owner: StateRef, producer: ArtifactProducer, mime: str, name: str) -> bytes:
-    raw = json.dumps(
-        [owner.agent.namespace, owner.agent.uid, owner.workspace_ref,
-         producer.session_ref, producer.invocation_id, mime, name],
-        ensure_ascii=False, separators=(",", ":"),
-    ).encode("utf-8")
-    return raw
-
-
 def _json_bytes(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def _utc(value: datetime) -> str:
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise ValueError("artifact dates must be timezone-aware")
-    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+def _descriptor(owner: StateRef, producer: ArtifactProducer, mime: str, name: str) -> bytes:
+    return _json_bytes([owner.agent.namespace, owner.agent.uid, owner.workspace_ref,
+                        producer.session_ref, producer.invocation_id, mime, name])
 
 
 def _parse_date(value: object, field: str) -> datetime:
     if not isinstance(value, str):
         raise RestoreFailed(f"artifact manifest {field} must be an ISO-8601 string")
     try:
-        date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        date = datetime.fromisoformat(value)
     except ValueError as exc:
         raise RestoreFailed(f"artifact manifest {field} is invalid") from exc
     if date.tzinfo is None or date.utcoffset() is None:
@@ -91,8 +80,8 @@ def _metadata_json(meta: ArtifactMetadata) -> dict[str, Any]:
         "producer": {"session_ref": meta.producer.session_ref,
                      "invocation_id": meta.producer.invocation_id},
         "mime": meta.mime, "name": meta.name, "size": meta.size,
-        "checksum": meta.checksum, "created_at": _utc(meta.created_at),
-        "expires_at": _utc(meta.expires_at) if meta.expires_at else None,
+        "checksum": meta.checksum, "created_at": _format_retention_date(meta.created_at),
+        "expires_at": _format_retention_date(meta.expires_at) if meta.expires_at else None,
     }
 
 
@@ -146,25 +135,10 @@ def _object_keys(owner: StateRef, prefix: str, artifact_id: str) -> tuple[str, s
     return f"{base}/blob", f"{base}/metadata.json"
 
 
-def _read_body(client: S3Client, bucket: str, key: str, cap: int) -> bytes:
-    obj = client.get_object(Bucket=bucket, Key=key)
-    body = obj["Body"]
-    try:
-        data = body.read(cap + 1) if hasattr(body, "read") else body
-    finally:
-        if hasattr(body, "close"):
-            body.close()
-    if len(data) > cap:
-        raise RestoreFailed(f"artifact object {key!r} exceeds the {cap}-byte cap")
-    return data
-
-
 def _head(client: S3Client, bucket: str, key: str) -> dict[str, Any] | None:
     try:
         return client.head_object(Bucket=bucket, Key=key)
     except Exception as exc:
-        from ach_runtime.storage.s3 import _is_not_found
-
         if _is_not_found(exc):
             return None
         raise
@@ -177,8 +151,8 @@ def _body_metadata(meta: ArtifactMetadata, descriptor: bytes) -> dict[str, str]:
         "ach-descriptor": packed,
         "ach-checksum": meta.checksum,
         "ach-size": str(meta.size),
-        "ach-created-at": _utc(meta.created_at),
-        "ach-expires-at": _utc(meta.expires_at) if meta.expires_at else "none",
+        "ach-created-at": _format_retention_date(meta.created_at),
+        "ach-expires-at": _format_retention_date(meta.expires_at) if meta.expires_at else "none",
     }
 
 
@@ -199,11 +173,7 @@ def _receipt(meta: ArtifactMetadata) -> ArtifactReceipt:
 
 
 async def _cleanup_path(path: Path) -> None:
-    _, cancelled, exc = await _run_owned(path.unlink, missing_ok=True)
-    if cancelled:
-        raise asyncio.CancelledError()
-    if exc is not None:
-        raise exc
+    await _owned(path.unlink, missing_ok=True)
 
 
 def _check_manifest_match(existing: ArtifactMetadata, expected: ArtifactMetadata) -> ArtifactReceipt:
@@ -217,11 +187,7 @@ def _check_manifest_match(existing: ArtifactMetadata, expected: ArtifactMetadata
         raise ArtifactConflict("artifact id is already registered with a different publication descriptor")
     # The manifest is authoritative for immutable timestamps; use the validated values while
     # retaining the current trusted StateRef's identity name (name is not an ownership key).
-    recovered = ArtifactMetadata(
-        existing.artifact_id, expected.owner, existing.producer, existing.mime, existing.name,
-        existing.size, existing.checksum, existing.created_at, existing.expires_at,
-    )
-    return _receipt(recovered)
+    return _receipt(replace(existing, owner=expected.owner))
 
 
 async def create_artifact_s3(
@@ -250,16 +216,14 @@ async def create_artifact_s3(
         expected_hash = hashlib.sha256(descriptor).hexdigest()
         head = await asyncio.to_thread(_head, client, bucket, body_key)
         if head is not None:
-            body_meta = head.get("Metadata", {})
-            if (body_meta.get("ach-artifact-id") != artifact_id
-                    or body_meta.get("ach-descriptor") != base64.urlsafe_b64encode(descriptor).decode("ascii")
-                    or body_meta.get("ach-checksum") != checksum or body_meta.get("ach-size") != str(size)
-                    or int(head.get("ContentLength", -1)) != size):
+            dates = _recover_body_dates(head, {
+                "ach-artifact-id": artifact_id,
+                "ach-descriptor": base64.urlsafe_b64encode(descriptor).decode("ascii"),
+                "ach-checksum": checksum, "ach-size": str(size),
+            })
+            if dates is None:
                 raise ArtifactConflict("idempotency key already has different immutable content")
-            created = _parse_date(body_meta.get("ach-created-at"), "body created_at")
-            expires_raw = body_meta.get("ach-expires-at")
-            expires = None if expires_raw == "none" else _parse_date(expires_raw, "body expires_at")
-            expected = ArtifactMetadata(artifact_id, owner, producer, mime, name, size, checksum, created, expires)
+            expected = ArtifactMetadata(artifact_id, owner, producer, mime, name, size, checksum, *dates)
         else:
             created = _utc_now().astimezone(timezone.utc)
             expires = created + timedelta(days=policy.retention_days) if policy.retention_days else None
@@ -282,9 +246,7 @@ async def create_artifact_s3(
                 dates = _recover_body_dates(head, upload_meta)
                 if dates is None:
                     raise ArtifactConflict("idempotency key raced with different immutable content") from original
-                expected = ArtifactMetadata(
-                    artifact_id, owner, producer, mime, name, size, checksum, dates[0], dates[1],
-                )
+                expected = replace(expected, created_at=dates[0], expires_at=dates[1])
 
         manifest = _metadata_json(expected)
         try:
@@ -297,10 +259,8 @@ async def create_artifact_s3(
             return _receipt(expected)
         except Exception as original:
             try:
-                raw = await asyncio.to_thread(_read_body, client, bucket, manifest_key, _MAX_MANIFEST_BYTES)
+                raw, _ = await asyncio.to_thread(_fetch_with_etag, client, bucket, manifest_key, _MAX_MANIFEST_BYTES)
             except Exception as read_exc:
-                from ach_runtime.storage.s3 import _is_not_found, _is_precondition_failed
-
                 if _is_not_found(read_exc):
                     raise original
                 raise read_exc
@@ -318,10 +278,8 @@ async def read_artifact_s3(
     if not _ID.fullmatch(artifact_id):
         raise ArtifactNotFound("artifact not found")
     body_key, manifest_key = _object_keys(owner, prefix, artifact_id)
-    from ach_runtime.storage.s3 import _is_not_found
-
     try:
-        raw = await asyncio.to_thread(_read_body, client, bucket, manifest_key, _MAX_MANIFEST_BYTES)
+        raw, _ = await asyncio.to_thread(_fetch_with_etag, client, bucket, manifest_key, _MAX_MANIFEST_BYTES)
     except Exception as exc:
         if _is_not_found(exc):
             raise ArtifactNotFound("artifact not found") from exc
@@ -334,10 +292,7 @@ async def read_artifact_s3(
         raise ArtifactNotFound("artifact not found")
     # The durable ownership contract is namespace/UID/Workspace; preserve the caller's
     # already-bound identity display name in the in-process receipt.
-    meta = ArtifactMetadata(
-        meta.artifact_id, owner, meta.producer, meta.mime, meta.name, meta.size,
-        meta.checksum, meta.created_at, meta.expires_at,
-    )
+    meta = replace(meta, owner=owner)
     if meta.expires_at is not None and _utc_now() >= meta.expires_at:
         raise ArtifactExpired("artifact has expired")
 
@@ -346,12 +301,7 @@ async def read_artifact_s3(
             raise ArtifactExpired("artifact has expired")
         from ach_runtime.storage.s3 import _download_capped, _hash_file, _new_staging_path
 
-        path, cancelled, exc = await _run_owned(_new_staging_path)
-        if cancelled:
-            raise asyncio.CancelledError()
-        if exc is not None:
-            raise exc
-        assert isinstance(path, Path)
+        path = await _owned(_new_staging_path)
         try:
             size, cancelled, exc = await _run_owned(
                 _download_capped, client, bucket, body_key, path, max_bytes=meta.size,
@@ -364,20 +314,12 @@ async def read_artifact_s3(
                 if _is_not_found(exc):
                     raise RestoreFailed("registered artifact body is missing") from exc
                 raise exc
-            checksum, cancelled, exc = await _run_owned(_hash_file, path)
-            if cancelled:
-                raise asyncio.CancelledError()
-            if exc is not None:
-                raise exc
+            checksum = await _owned(_hash_file, path)
             if size != meta.size or checksum != meta.checksum:
                 raise RestoreFailed("registered artifact body failed size or checksum verification")
             offset = 0
             while offset < size:
-                chunk, cancelled, exc = await _run_owned(_read_chunk, path, offset, min(_CHUNK, size-offset))
-                if cancelled:
-                    raise asyncio.CancelledError()
-                if exc is not None:
-                    raise exc
+                chunk = await _owned(_read_chunk, path, offset, min(_CHUNK, size-offset))
                 if not chunk:
                     raise RestoreFailed("artifact body ended before its registered size")
                 offset += len(chunk)

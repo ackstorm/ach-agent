@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import filecmp
 import json
 import logging
@@ -19,7 +18,7 @@ from ach_runtime.engine.base import RestoreMismatch, SnapshotManifest
 from ach_runtime.execution.service import ExecutionService
 from ach_runtime.storage.archive import (
     _MemberCheck,
-    _run_owned,
+    _owned,
     extract,
     pack,
     write_capped,
@@ -29,15 +28,6 @@ MAX_SNAPSHOT_BYTES = 2 * 1024**3
 MAX_HANDOFF_BYTES = 512 * 1024**2
 MAX_ARCHIVE_MEMBERS = 10_000
 log = logging.getLogger(__name__)
-
-
-async def _owned(func, /, *args, **kwargs):
-    result, cancelled, error = await _run_owned(func, *args, **kwargs)
-    if cancelled:
-        raise asyncio.CancelledError()
-    if error is not None:
-        raise error
-    return result
 
 
 def _archive_path(parent: Path) -> Path:

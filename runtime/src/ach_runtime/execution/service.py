@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 from urllib.parse import quote
 
 from pydantic import JsonValue
@@ -41,7 +41,7 @@ from ach_runtime.config.public import PublicConfig
 from ach_runtime.config.schema import PromptBlock, RunAction, SandboxRunStart
 from ach_runtime.engine.base import (
     CANCEL_KILL_BOUND_SECONDS,
-    EngineOutcome,
+    Engine,
     EngineReceipt,
     McpToolsUnavailable,
     SnapshotManifest,
@@ -81,50 +81,6 @@ class WorkspaceMismatch(ValueError):
 
 class CapacityExceeded(RuntimeError):
     """The terminal-run registry is full and nothing is old enough to evict (finding #14)."""
-
-
-class Engine(Protocol):
-    async def start(
-        self, invocation: object, *, home: Path, scratch: Path, password: str | None = None
-    ) -> object: ...
-
-    async def status(self, invocation_id: str) -> EngineOutcome: ...
-
-    async def wait_settled(self, invocation_id: str) -> EngineOutcome: ...
-
-    def result(self, invocation_id: str) -> str | None: ...
-
-    def error(self, invocation_id: str) -> str | None: ...
-
-    async def cancel(
-        self, invocation_id: str, reason: str, *, _halt_budget: _HaltBudget | None = None
-    ) -> None: ...
-
-    async def suspend(self, session_ref: str) -> bool: ...
-
-    async def retire_session(self, session_ref: str) -> None: ...
-
-    async def snapshot(
-        self, session_ref: str, *, agent: dict[str, str], workspace_ref: str, registry: dict[str, Any]
-    ) -> SnapshotManifest: ...
-
-    async def restore(
-        self,
-        session_ref: str,
-        manifest: SnapshotManifest,
-        *,
-        expected: dict[str, str],
-        public: PublicConfig,
-        engine_env: dict[str, str],
-        managed_agent: str = "build",
-        home: Path | None = None,
-        scratch: Path | None = None,
-        restored_home: Path | None = None,
-        in_place: bool = False,
-        deadline_at: datetime | None = None,
-    ) -> None: ...
-
-    async def close(self) -> None: ...
 
 
 @dataclass
@@ -273,6 +229,19 @@ async def _require_mcp_tools(catalog: dict[str, Any] | None) -> None:
 
 def _remaining_seconds(deadline_at: datetime) -> float:
     return max(0.0, (deadline_at - datetime.now(timezone.utc)).total_seconds())
+
+
+async def _wait_on_budget(tasks: set[asyncio.Task[Any]], budget: _HaltBudget | None) -> set[asyncio.Task[Any]]:
+    """Wait for `tasks` until the budget's force deadline (now, with no budget), then on to a
+    confirmation deadline a force has frozen since, never a renewed one (I2). Returns the
+    tasks still pending; they are retained, never cancelled."""
+    deadline = budget.force_deadline if budget is not None else time.monotonic()
+    _done, pending = await asyncio.wait(tasks, timeout=max(0.0, deadline - time.monotonic()))
+    if pending and budget is not None and budget.confirmation_deadline is not None:
+        _done, pending = await asyncio.wait(
+            pending, timeout=max(0.0, budget.confirmation_deadline - time.monotonic())
+        )
+    return pending
 
 
 class ExecutionService:
@@ -473,8 +442,6 @@ class ExecutionService:
                 progress = mcp.get("progress") if isinstance(mcp, dict) else None
                 if isinstance(progress, dict) and progress.get("url") == f"{facade}/progress":
                     progress["url"] = f"{facade}/progress/sessions/{quote(request.session_ref, safe='')}/"
-            elif inv.catalog is not None and hasattr(invocation, "mcp"):
-                invocation.mcp = copy.deepcopy(inv.catalog.get("mcp", {}))
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - never built/sent anything: safe pre-send release
@@ -521,7 +488,7 @@ class ExecutionService:
         # Retain the exact receipt before publishing Started — a cleanup claimed between
         # the receipt landing and here must still find it recorded.
         inv.receipt = receipt
-        session.native_session_id = getattr(receipt, "native_session_id", None)
+        session.native_session_id = receipt.native_session_id
         session.suspended = False
         # Marker only after a confirmed native receipt — a rejected Start must not skip
         # the hook on the next attempt for this session (finding #12 ordering).
@@ -698,8 +665,6 @@ class ExecutionService:
         inv: _Invocation,
         reason: str,
         terminal_state: RunState,
-        *,
-        join: Callable[[], Any] | None = None,
     ) -> asyncio.Task[None]:
         """Synchronously claim retained cleanup ownership — the first trigger (deadline,
         explicit cancel, possible-send failure, or settlement loss) wins and stamps the
@@ -720,7 +685,7 @@ class ExecutionService:
                 cleanup_started_at=started_at, force_deadline=started_at + CANCEL_KILL_BOUND_SECONDS
             )
         inv.cancel_task = asyncio.create_task(
-            self._confirm_halt_and_release(inv, reason, terminal_state, join=join)
+            self._confirm_halt_and_release(inv, reason, terminal_state)
         )
         return inv.cancel_task
 
@@ -737,19 +702,7 @@ class ExecutionService:
             return
         if not owner.done():
             owner.cancel()
-            budget = inv.cleanup_budget
-            deadline = budget.force_deadline if budget is not None else time.monotonic()
-            done, _pending = await asyncio.wait({owner}, timeout=max(0.0, deadline - time.monotonic()))
-            if owner not in done and budget is not None and budget.confirmation_deadline is not None:
-                # I2: an actual force has since frozen the shared confirmation deadline —
-                # observation extends to that SAME frozen boundary (never a renewed or
-                # invented one) so an owner finishing within the allowed confirmation
-                # window is not prematurely classified unknown.
-                deadline = budget.confirmation_deadline
-                done, _pending = await asyncio.wait(
-                    {owner}, timeout=max(0.0, deadline - time.monotonic())
-                )
-            if owner not in done:
+            if await _wait_on_budget({owner}, inv.cleanup_budget):
                 raise TimeoutError("owner task did not stop within the shared cleanup deadline")
         if owner.cancelled():
             return
@@ -762,8 +715,6 @@ class ExecutionService:
         inv: _Invocation,
         reason: str,
         terminal_state: RunState,
-        *,
-        join: Callable[[], Any] | None = None,
     ) -> None:
         """The sole retained cleanup worker, claimed exactly once via `_ensure_cleanup`:
         native cancel enters before the owner-stop join is created (I1) — both run
@@ -780,51 +731,36 @@ class ExecutionService:
         inv.engine_cancel_task = asyncio.create_task(
             self._engine.cancel(inv.request.invocation_id, reason, _halt_budget=inv.cleanup_budget)
         )
-        owner_join = join if join is not None else lambda: self._stop_owner(inv)
-        inv.owner_stop_task = asyncio.create_task(owner_join())
+        inv.owner_stop_task = asyncio.create_task(self._stop_owner(inv))
         tasks: list[asyncio.Task[Any]] = [inv.engine_cancel_task, inv.owner_stop_task]
 
-        budget = inv.cleanup_budget
-        assert budget is not None
-        pending = set(tasks)
-        done, pending = await asyncio.wait(
-            pending, timeout=max(0.0, budget.force_deadline - time.monotonic())
-        )
-        if pending and budget.confirmation_deadline is not None:
-            # I2: an actual force has since frozen the shared confirmation deadline —
-            # observation extends to that same frozen boundary, never a renewed one.
-            more_done, pending = await asyncio.wait(
-                pending, timeout=max(0.0, budget.confirmation_deadline - time.monotonic())
-            )
-            done |= more_done
-
-        if pending:
+        assert inv.cleanup_budget is not None
+        if await _wait_on_budget(set(tasks), inv.cleanup_budget):
             # Retained, not cancelled (I1): the unresolved task(s) stay inspectable.
-            inv.state = "unknown"
-            inv.error = f"{inv.error or reason}; cleanup uncertain: observation expired"
-            inv.terminal_at = time.monotonic()
-            self._retain_reporting(inv)
+            self._cleanup_uncertain(inv, reason, "observation expired")
             return
 
         for task in tasks:
             if task.cancelled():
-                inv.state = "unknown"
-                inv.error = f"{inv.error or reason}; cleanup uncertain: retained task was cancelled"
-                inv.terminal_at = time.monotonic()
-                self._retain_reporting(inv)
-                return  # cancellation of either retained proof is not successful cleanup
+                # Cancellation of either retained proof is not successful cleanup.
+                self._cleanup_uncertain(inv, reason, "retained task was cancelled")
+                return
             exc = task.exception()
             if exc is not None:
-                inv.state = "unknown"
-                inv.error = f"{inv.error or reason}; cleanup uncertain: {exc}"
-                inv.terminal_at = time.monotonic()
-                self._retain_reporting(inv)
-                return  # reservation retained: halt could not be proved
+                # Reservation retained: halt could not be proved.
+                self._cleanup_uncertain(inv, reason, str(exc))
+                return
         inv.state = terminal_state
         inv.error = inv.error or reason
         inv.terminal_at = time.monotonic()
         self._retain_reporting(inv)
         self._release_session_lock(inv)
+
+    def _cleanup_uncertain(self, inv: _Invocation, reason: str, why: str) -> None:
+        inv.state = "unknown"
+        inv.error = f"{inv.error or reason}; cleanup uncertain: {why}"
+        inv.terminal_at = time.monotonic()
+        self._retain_reporting(inv)
 
     async def _hold_until_settled(self, inv: _Invocation, session_lock: asyncio.Lock) -> None:
         """Retain the session reservation through correlated terminal settlement — a second
@@ -854,15 +790,11 @@ class ExecutionService:
         inv.state = outcome
         inv.engine_failed = outcome == "failed"
         if outcome == "completed":
-            result_getter = getattr(self._engine, "result", None)
-            if callable(result_getter):
-                text = result_getter(inv.request.invocation_id)
-                if isinstance(text, str):
-                    inv.result = {"text": text}
+            text = self._engine.result(inv.request.invocation_id)
+            if isinstance(text, str):
+                inv.result = {"text": text}
         else:
-            error_getter = getattr(self._engine, "error", None)
-            if callable(error_getter):
-                inv.error = error_getter(inv.request.invocation_id)
+            inv.error = self._engine.error(inv.request.invocation_id)
         inv.terminal = True
         inv.terminal_at = time.monotonic()
         self._retain_reporting(inv)
@@ -879,18 +811,12 @@ class ExecutionService:
         usage_dict = None
         if known_terminal and inv.terminal_at is not None:
             duration_ms = max(0.0, (inv.terminal_at - inv.received_at) * 1000.0)
-            getter = getattr(self._engine, "usage", None)
-            if callable(getter):
-                try:
-                    usage = getter(inv.request.invocation_id)
-                except Exception:
-                    usage = None
-                if usage is not None:
-                    to_dict = getattr(usage, "to_dict", None)
-                    if callable(to_dict):
-                        value = to_dict()
-                        if isinstance(value, dict):
-                            usage_dict = value
+            try:
+                usage = self._engine.usage(inv.request.invocation_id)
+            except Exception:
+                usage = None
+            if usage is not None:
+                usage_dict = usage.to_dict()
         reporting = {"duration_ms": duration_ms, "usage": usage_dict}
         if isinstance(inv.result, dict):
             retained = dict(inv.result)
@@ -907,7 +833,6 @@ class ExecutionService:
         """Fire at the deadline, or earlier once a running invocation shows no engine
         progress for `limits.maxStallSeconds` (a hung tool call holding the slot)."""
         stall = inv.public.limits.max_stall_seconds
-        last_progress = getattr(self._engine, "last_progress", None)
         end = time.monotonic() + _remaining_seconds(inv.request.deadline_at)
         reason = "deadline expired"
         try:
@@ -915,8 +840,8 @@ class ExecutionService:
                 # ponytail: polls at stall/10, so a stall is caught within 1.1x maxStallSeconds
                 await asyncio.sleep(min(remaining, stall / 10))
                 progress = (
-                    last_progress(inv.request.invocation_id)
-                    if callable(last_progress) and inv.state == "running"
+                    self._engine.last_progress(inv.request.invocation_id)
+                    if inv.state == "running"
                     else None
                 )
                 if progress is not None and time.monotonic() - progress >= stall:
@@ -941,7 +866,7 @@ class ExecutionService:
             return
         if not inv.started.done():
             inv.started.set_exception(TimeoutError(reason))
-        await self._ensure_cleanup(inv, reason, "failed", join=lambda: self._stop_owner(inv))
+        await self._ensure_cleanup(inv, reason, "failed")
 
     def _release_session_lock(self, inv: _Invocation) -> None:
         """The sole release operation for an invocation-owned reservation: reads and clears
@@ -1037,13 +962,11 @@ class ExecutionService:
             raise RuntimeError(
                 "invocation cleanup remains uncertain at shutdown: " + ", ".join(uncertain)
             )
-        close = getattr(self._engine, "close", None)
-        if close is not None:
-            task = asyncio.create_task(close())
-            done, pending = await asyncio.wait({task}, timeout=10.0)
-            if pending:
-                raise TimeoutError("native session cleanup exceeded shutdown bound")
-            task.result()
+        task = asyncio.create_task(self._engine.close())
+        done, pending = await asyncio.wait({task}, timeout=10.0)
+        if pending:
+            raise TimeoutError("native session cleanup exceeded shutdown bound")
+        task.result()
 
     def _claim_explicit_cancel(self, inv: _Invocation, reason: str) -> asyncio.Task[None]:
         """Synchronous claim for an explicit public `cancel()` (no `await` before
@@ -1060,7 +983,7 @@ class ExecutionService:
         # (review focus 2), and release/finalization waits for both (R2) — sequencing the
         # owner join first could deadlock if the owner is itself blocked inside the native
         # call that only `engine.cancel()` can unblock.
-        return self._ensure_cleanup(inv, reason, "cancelled", join=lambda: self._stop_owner(inv))
+        return self._ensure_cleanup(inv, reason, "cancelled")
 
     # ------------------------------------------------------------------ retention (finding #14)
 
@@ -1223,7 +1146,6 @@ class ExecutionService:
                 scratch=session.scratch,
                 restored_home=restored_home,
                 in_place=in_place,
-                deadline_at=deadline_at,
             )
             session.native_session_id = manifest.native_session_id
             session.started = (session.home / ".ach-session-started").is_file()

@@ -16,7 +16,6 @@ from ach_runtime.storage.api import (
     ArtifactNotFound,
     ArtifactTooLarge,
     RestoreFailed,
-    StorageUnavailable,
     ArtifactExpired,
 )
 from ach_runtime.storage.refs import StateRef
@@ -286,7 +285,7 @@ async def test_read_is_verified_bounded_and_expiry_is_enforced(monkeypatch: pyte
 
 
 @pytest.mark.asyncio
-async def test_zero_retention_and_missing_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_zero_retention_never_expires(monkeypatch: pytest.MonkeyPatch) -> None:
     client = FakeS3Client()
     receipt = await _storage(client).create_artifact(
         _owner(), _producer(), "forever", _chunks(b"data"),
@@ -296,8 +295,6 @@ async def test_zero_retention_and_missing_backend(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(artifacts, "_utc_now", lambda: T0 + timedelta(days=10000))
     assert (await _storage(client).read_artifact(_owner(), receipt.artifact_id)).metadata.expires_at is None
-    with pytest.raises(StorageUnavailable):
-        await S3Storage(bucket=None, prefix="ach").read_artifact(_owner(), receipt.artifact_id)
 
 
 class _LostAck(FakeS3Client):

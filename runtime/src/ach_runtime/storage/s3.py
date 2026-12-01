@@ -13,7 +13,7 @@ a durable per-snapshot commit record for exact historical receipt recovery after
 moves on, strict registry-document validation (including the explicit-null-vs-omitted
 `latest` distinction), and offloaded/bounded receive+restore I/O with deterministic cleanup
 regardless of cancellation. Each owned blocking step (staging creation, hash, download,
-read, upload, cache I/O) runs its own `asyncio.to_thread` worker; a cancellation is shielded
+read, upload) runs its own `asyncio.to_thread` worker; a cancellation is shielded
 and drained to that worker's real completion (`archive._run_owned`) before any cleanup
 decision is made, so a cancelled await never abandons an open body/file mid-use.
 
@@ -49,13 +49,10 @@ from ach_runtime.storage.api import (
     SnapshotConflict,
     SnapshotExpired,
     SnapshotTransientFailure,
-    Storage,
-    StorageUnavailable,
     WriterFenced,
     WriterLease,
 )
-from ach_runtime.storage.archive import ArchiveTooLarge, _run_owned, write_capped
-from ach_runtime.storage.cache import BoundedCache
+from ach_runtime.storage.archive import ArchiveTooLarge, _owned, _run_owned, write_capped
 from ach_runtime.storage.fencing import LatestEntry, RegistryDoc, assert_lease_current
 from ach_runtime.storage.refs import StateRef
 
@@ -251,7 +248,7 @@ def _parse_retention_date(value: object, label: str, *, nullable: bool = False) 
     if not isinstance(value, str) or not value:
         raise RestoreFailed(f"{label} must be an aware ISO timestamp")
     try:
-        parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+        parsed = datetime.fromisoformat(value)
     except ValueError as exc:
         raise RestoreFailed(f"{label} must be an aware ISO timestamp") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
@@ -274,9 +271,7 @@ def _validate_retention_metadata(data: dict[str, Any], label: str) -> tuple[str 
         raise RestoreFailed(f"{label} retention metadata must contain both fields")
     committed_at = _parse_retention_date(data["committed_at"], f"{label}.committed_at")
     expires_at = _parse_retention_date(data["expires_at"], f"{label}.expires_at", nullable=True)
-    if expires_at is not None and datetime.fromisoformat(expires_at[:-1] + "+00:00") < datetime.fromisoformat(
-        committed_at[:-1] + "+00:00"
-    ):
+    if expires_at is not None and datetime.fromisoformat(expires_at) < datetime.fromisoformat(committed_at):
         raise RestoreFailed(f"{label}.expires_at precedes committed_at")
     return committed_at, expires_at
 
@@ -350,34 +345,24 @@ def _validate_commit_record(data: object) -> dict[str, Any]:
     return data  # validated shape; caller builds the typed PersistReceipt
 
 
-class S3Storage(Storage):
-    """`bucket is None` means no backend was configured: every call fails closed with
-    `StorageUnavailable`, never a volatile fallback (contract §7)."""
-
+class S3Storage:
     def __init__(
         self,
         *,
-        bucket: str | None,
+        bucket: str,
         prefix: str,
-        client: S3Client | None = None,
-        cache: BoundedCache | None = None,
+        client: S3Client,
         max_snapshot_bytes: int = _DEFAULT_MAX_SNAPSHOT_BYTES,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._bucket = bucket
         self._prefix = prefix.strip("/")
         self._client = client
-        self._cache = cache
         self._max_snapshot_bytes = max_snapshot_bytes
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
-    def _require_client(self) -> tuple[S3Client, str]:
-        if self._bucket is None or self._client is None:
-            raise StorageUnavailable("storage backend is not configured")
-        return self._client, self._bucket
-
     async def _read_registry(self, ref: StateRef) -> tuple[RegistryDoc | None, str | None]:
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         key = ref.registry_key(self._prefix)
         try:
             raw, etag = await asyncio.to_thread(_fetch_with_etag, client, bucket, key, _MAX_REGISTRY_BYTES)
@@ -394,7 +379,7 @@ class S3Storage(Storage):
     async def _read_commit_record(
         self, ref: StateRef, snapshot_id: str, *, retention_days: int = 0
     ) -> PersistReceipt | None:
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         key = ref.commit_record_key(self._prefix, snapshot_id)
         try:
             raw, _ = await asyncio.to_thread(
@@ -431,7 +416,7 @@ class S3Storage(Storage):
         )
 
     async def _write_commit_record(self, ref: StateRef, receipt: PersistReceipt) -> None:
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         key = ref.commit_record_key(self._prefix, receipt.snapshot_id)
         document = {
                 "snapshot_id": receipt.snapshot_id,
@@ -468,7 +453,7 @@ class S3Storage(Storage):
     async def _cas_write_registry(
         self, ref: StateRef, doc: RegistryDoc, *, expected_etag: str | None
     ) -> str:
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         key = ref.registry_key(self._prefix)
         document = asdict(doc)
         if doc.latest is not None and doc.latest.committed_at is None:
@@ -506,7 +491,7 @@ class S3Storage(Storage):
         an earlier, never-committed upload of this same attempt (a CAS that failed after the
         upload). Returns `False` for any other matching collision (I1): the caller must treat
         that as ambiguous — never as license to publish a fresh registry generation over it."""
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         key = ref.snapshot_key(self._prefix, snapshot_id)
 
         def _put() -> dict[str, Any]:
@@ -526,11 +511,7 @@ class S3Storage(Storage):
         def _head() -> dict[str, Any]:
             return client.head_object(Bucket=bucket, Key=key)
 
-        existing, head_cancelled, head_exc = await _run_owned(_head)
-        if head_cancelled:
-            raise asyncio.CancelledError()
-        if head_exc is not None:
-            raise head_exc
+        existing = await _owned(_head)
         metadata = existing.get("Metadata") or {}
         if metadata.get("sha256") != checksum or int(existing.get("ContentLength", -1)) != size:
             raise SnapshotConflict(f"snapshot {snapshot_id!r} already exists with different bytes")
@@ -561,7 +542,6 @@ class S3Storage(Storage):
 
     async def current_writer(self, ref: StateRef) -> str | None:
         """Instance ID the registry records as the writer, or None if the domain never persisted."""
-        self._require_client()
         try:
             doc, _ = await self._read_registry(ref)
         except Exception as exc:
@@ -571,7 +551,6 @@ class S3Storage(Storage):
         return doc.writer_instance_id if doc is not None else None
 
     async def acquire_writer(self, ref: StateRef, writer_instance_id: str) -> WriterLease:
-        self._require_client()
         etag: str | None = None
         rejected: str | None = None
         for _ in range(_CAS_RETRY_LIMIT):
@@ -691,7 +670,7 @@ class S3Storage(Storage):
 
             new_version = (current.latest.version if current.latest else 0) + 1
             committed_at = _format_retention_date(self._clock())
-            committed_dt = datetime.fromisoformat(committed_at[:-1] + "+00:00")
+            committed_dt = datetime.fromisoformat(committed_at)
             expires_at = (
                 _format_retention_date(committed_dt + timedelta(days=retention_days))
                 if retention_days > 0 else None
@@ -783,7 +762,7 @@ class S3Storage(Storage):
 
     async def restore(self, ref: StateRef, *, retention_days: int = 0) -> RestoreReceipt | None:
         _validate_retention_days(retention_days)
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         doc, etag = await self._read_registry(ref)
         if doc is None or doc.latest is None:
             return None
@@ -799,44 +778,22 @@ class S3Storage(Storage):
                 f"the {self._max_snapshot_bytes}-byte cap"
             )
         key = ref.snapshot_key(self._prefix, latest.snapshot_id)
-        registry_key = ref.registry_key(self._prefix)
-        cache = self._cache
         max_bytes = self._max_snapshot_bytes
-
-        cached: bytes | None = None
-        if cache is not None:
-            cached, get_cancelled, get_exc = await _run_owned(
-                cache.get, registry_key, latest.version, expected_checksum=latest.checksum
-            )
-            if get_cancelled:
-                raise asyncio.CancelledError()
-            if get_exc is not None:
-                raise get_exc
-
-        if cached is None:
-            # Only touch the backend when the bounded cache has no already-verified copy for
-            # this exact committed version — a cache hit must serve without a backend round
-            # trip (dispatch §4: "cannot hide a changed latest pointer" is handled by keying
-            # on `latest.version`, not by always re-checking the backend).
-            try:
-                obj = await asyncio.to_thread(client.head_object, Bucket=bucket, Key=key)
-            except Exception as exc:
-                if _is_not_found(exc):
-                    raise RestoreFailed(
-                        f"registry references snapshot {latest.snapshot_id!r} but its bytes are missing"
-                    ) from exc
-                raise
-            if int(obj.get("ContentLength", -1)) != latest.size:
+        try:
+            obj = await asyncio.to_thread(client.head_object, Bucket=bucket, Key=key)
+        except Exception as exc:
+            if _is_not_found(exc):
                 raise RestoreFailed(
-                    f"snapshot {latest.snapshot_id!r} size mismatch: registry={latest.size} object={obj.get('ContentLength')}"
-                )
+                    f"registry references snapshot {latest.snapshot_id!r} but its bytes are missing"
+                ) from exc
+            raise
+        if int(obj.get("ContentLength", -1)) != latest.size:
+            raise RestoreFailed(
+                f"snapshot {latest.snapshot_id!r} size mismatch: registry={latest.size} object={obj.get('ContentLength')}"
+            )
 
         async def _open() -> AsyncIterator[bytes]:
             _check_snapshot_expiry(latest, self._clock())
-            if cached is not None:
-                yield cached
-                return
-
             staging, created_cancelled, created_exc = await _run_owned(_new_staging_path)
             if created_exc is not None:
                 if created_cancelled:
@@ -885,8 +842,8 @@ class S3Storage(Storage):
             # races a worker still holding `staging` open. A pre-existing primary
             # failure/cancellation always wins over the cleanup's own outcome; with no
             # primary error, a cleanup failure or cancellation must still be propagated
-            # before any cache write or yield — never silently discarded while serving bytes
-            # whose cleanup never actually completed (I3).
+            # before any yield — never silently discarded while serving bytes whose cleanup
+            # never actually completed (I3).
             _, unlink_cancelled, unlink_exc = await _run_owned(staging.unlink, missing_ok=True)
 
             if primary_cancelled:
@@ -899,16 +856,6 @@ class S3Storage(Storage):
                 raise unlink_exc
             assert payload is not None
 
-            _check_snapshot_expiry(latest, self._clock())
-
-            if cache is not None:
-                _, put_cancelled, put_exc = await _run_owned(
-                    cache.put, registry_key, latest.version, payload
-                )
-                if put_cancelled:
-                    raise asyncio.CancelledError()
-                if put_exc is not None:
-                    raise put_exc
             _check_snapshot_expiry(latest, self._clock())
             yield payload
 
@@ -930,7 +877,7 @@ class S3Storage(Storage):
         self, owner: StateRef, producer: ArtifactProducer, idempotency_key: str,
         stream: AsyncIterator[bytes], *, mime: str, name: str, policy: ArtifactsBlock,
     ) -> ArtifactReceipt:
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         from ach_runtime.storage.artifacts import create_artifact_s3
 
         return await create_artifact_s3(
@@ -939,7 +886,7 @@ class S3Storage(Storage):
         )
 
     async def read_artifact(self, owner: StateRef, artifact_id: str) -> ArtifactReadReceipt:
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         from ach_runtime.storage.artifacts import read_artifact_s3
 
         return await read_artifact_s3(client, bucket, self._prefix, owner, artifact_id)
@@ -948,11 +895,11 @@ class S3Storage(Storage):
         return f"{self._prefix}/records/{name}"
 
     async def put_record(self, name: str, data: bytes) -> None:
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         await asyncio.to_thread(client.put_object, Bucket=bucket, Key=self._record_key(name), Body=data)
 
     async def get_record(self, name: str) -> bytes | None:
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         try:
             raw, _ = await asyncio.to_thread(
                 _fetch_with_etag, client, bucket, self._record_key(name), _MAX_RECORD_BYTES
@@ -965,12 +912,12 @@ class S3Storage(Storage):
 
     async def list_records(self, prefix: str) -> list[tuple[str, datetime]]:
         """(name, LastModified) of every record whose name starts with `prefix`."""
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         base = self._record_key("")
         return await asyncio.to_thread(_list_keys, client, bucket, base, prefix)
 
     async def delete_record(self, name: str) -> None:
-        client, bucket = self._require_client()
+        client, bucket = self._client, self._bucket
         await asyncio.to_thread(client.delete_object, Bucket=bucket, Key=self._record_key(name))
 
 
@@ -989,9 +936,7 @@ def _check_snapshot_expiry(latest: LatestEntry, now: datetime) -> None:
     if latest.expires_at is None:
         return
     now_utc = _format_retention_date(now)
-    if datetime.fromisoformat(now_utc[:-1] + "+00:00") >= datetime.fromisoformat(
-        latest.expires_at[:-1] + "+00:00"
-    ):
+    if datetime.fromisoformat(now_utc) >= datetime.fromisoformat(latest.expires_at):
         raise SnapshotExpired(f"snapshot {latest.snapshot_id!r} expired at {latest.expires_at}")
 
 

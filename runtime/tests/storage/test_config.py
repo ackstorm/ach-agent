@@ -110,7 +110,7 @@ async def test_storage_from_env_standard_s3(
 
     client_mock.assert_called_once_with("s3")
     assert isinstance(storage, S3Storage)
-    assert storage._require_client() == (client_mock.return_value, "runtime-bucket")
+    assert (storage._client, storage._bucket) == (client_mock.return_value, "runtime-bucket")
 
     assert await storage.restore(_ref(cfg)) is None
     assert recording_client.read_kwargs == {
@@ -237,4 +237,4 @@ def test_records_storage_from_env_needs_only_the_bucket(monkeypatch: pytest.Monk
         {"ACH_STORAGE_S3_BUCKET": "runtime-bucket", "ACH_STORAGE_S3_PREFIX": "tenant/runtime"})
     assert isinstance(storage, S3Storage)
     assert storage._prefix == "tenant/runtime"
-    assert storage._require_client() == (client_mock.return_value, "runtime-bucket")
+    assert (storage._client, storage._bucket) == (client_mock.return_value, "runtime-bucket")

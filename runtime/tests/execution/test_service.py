@@ -147,6 +147,15 @@ class FakeEngine:
     async def close(self):
         self.close_calls += 1
 
+    def last_progress(self, invocation_id):
+        return None
+
+    def result(self, invocation_id):
+        return None
+
+    def error(self, invocation_id):
+        return None
+
 
 @dataclass
 class _Invocation:
@@ -2188,9 +2197,7 @@ async def test_cleanup_releases_once_when_owner_stops_cleanly(
     )
     service._invocations[request.invocation_id] = inv
 
-    cleanup_task = service._ensure_cleanup(
-        inv, "test cleanup", "cancelled", join=lambda: service._stop_owner(inv)
-    )
+    cleanup_task = service._ensure_cleanup(inv, "test cleanup", "cancelled")
     await asyncio.wait_for(cleanup_task, timeout=5)
 
     assert inv.state == "cancelled"
@@ -2388,9 +2395,7 @@ async def test_owner_finishing_within_frozen_confirmation_window_is_not_unknown(
     )
     service._invocations[request.invocation_id] = inv
 
-    cleanup_task = service._ensure_cleanup(
-        inv, "test cleanup", "cancelled", join=lambda: service._stop_owner(inv)
-    )
+    cleanup_task = service._ensure_cleanup(inv, "test cleanup", "cancelled")
     await asyncio.sleep(0.25)  # past the 0.2s force_deadline, still inside the +5s window
     assert not cleanup_task.done(), "must still be observing the frozen confirmation window"
     release.set()

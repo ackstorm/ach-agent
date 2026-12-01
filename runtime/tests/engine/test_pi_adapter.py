@@ -186,15 +186,15 @@ async def test_service_cleanup_of_a_hung_pi_ends_timed_out_and_releases_the_sess
         error=None, terminal_at=None, engine_cancel_task=None, owner_stop_task=None,
     )
     released = []
-    service = SimpleNamespace(_engine=engine, _retain_reporting=lambda _inv: None, _release_session_lock=released.append)
-
-    async def join() -> None:
+    async def stop_owner(_inv) -> None:  # noqa: ANN001
         return None
 
-    await ExecutionService._confirm_halt_and_release(service, inv, "deadline", "timed_out", join=join)
+    service = SimpleNamespace(_engine=engine, _retain_reporting=lambda _inv: None,
+                              _release_session_lock=released.append, _stop_owner=stop_owner)
+    await ExecutionService._confirm_halt_and_release(service, inv, "deadline", "timed_out")
     assert (inv.state, bool(released)) == ("timed_out", True), inv.error
     assert time.monotonic() - now < 1.5
-    assert await engine.status("inv-1") == "cancelled"
+    assert engine._state("inv-1").outcome == "cancelled"
     assert not engine._sessions["session-1"].alive
 
 
@@ -220,5 +220,5 @@ async def test_an_old_reader_finishing_after_the_relaunch_leaves_the_new_turn_al
     assert session._proc is not old
     release.set()
     await asyncio.sleep(0.5)  # the old reader runs its exit handling
-    assert await engine.status("inv-2") == "running"
+    assert engine._state("inv-2").outcome == "running"
     assert session.running

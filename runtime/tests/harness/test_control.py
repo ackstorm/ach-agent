@@ -724,6 +724,9 @@ async def test_recovered_control_real_mini_handshake(tmp_path: Path) -> None:
             self.start_calls.append(invocation.invocation_id)
             raise AssertionError("configure and public probes must not start the engine")
 
+        async def close(self):
+            return None
+
     config = _config()
     control = await assemble(
         config, environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
@@ -2298,8 +2301,14 @@ async def test_harness_hydrates_prompt_tar_before_real_mini_engine_start(monkeyp
             self.invocations.append(invocation)
             return EngineReceipt(native_session_id="native", input_id="input")
 
+        async def close(self):
+            return None
+
         async def wait_settled(self, invocation_id):
             return "completed"
+
+        def result(self, invocation_id):
+            return None
 
         async def status(self, invocation_id):
             return "completed"
@@ -2579,6 +2588,9 @@ async def test_assembled_memory_context_reaches_start_and_managed_system_once(
         async def wait_settled(self, invocation_id):
             return "completed"
 
+        def result(self, invocation_id):
+            return None
+
         async def status(self, invocation_id):
             return "completed"
 
@@ -2625,7 +2637,7 @@ async def test_assembled_memory_context_reaches_start_and_managed_system_once(
         for inv in (inv1, inv2):
             assert inv.catalog["mcp"].get("memory") is not None
             fixture = to_fixture(
-                inv.public, managed_agent=inv.managed_agent, catalog=inv.catalog,
+                inv.public, catalog=inv.catalog,
                 resolved_system_prompt=inv.resolved_system_prompt,
             )
             assert fixture["systemPrompt"].count("## Memory Tools") == 1
@@ -2781,6 +2793,9 @@ async def test_concurrent_memory_availability_is_captured_per_start(monkeypatch,
 
         async def wait_settled(self, invocation_id):
             return "completed"
+
+        def result(self, invocation_id):
+            return None
 
         async def status(self, invocation_id):
             return "completed"

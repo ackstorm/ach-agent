@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import signal
 import time
@@ -53,14 +54,6 @@ class RestoreMismatch(RuntimeError):
 EngineOutcome = Literal["running", "completed", "failed", "cancelled", "unknown"]
 
 
-class ArchiveTransfer(Protocol):
-    """Uploads and downloads a session HOME archive. Injected into an engine; the engine's own logic never depends on it."""
-
-    async def upload(self, path: Path, *, session_ref: str) -> str: ...
-
-    async def download(self, ref: str, *, dest: Path) -> None: ...
-
-
 @dataclass
 class EngineInvocation:
     invocation_id: str
@@ -69,7 +62,6 @@ class EngineInvocation:
     prompt: str
     public: PublicConfig
     engine_env: dict[str, str]
-    managed_agent: str = "build"
     catalog: dict[str, Any] | None = None
     mcp: dict[str, Any] | None = None
     # Test-only seam: `public.infrastructure.facade_endpoint` is schema-validated HTTPS-only
@@ -225,10 +217,6 @@ def _linux_descendants(
     return found
 
 
-class OwnedProcessCleanupError(RuntimeError):
-    """Owned native processes remained live after bounded cleanup."""
-
-
 async def _kill_process_group(
     pid: int, *, confirm_timeout: float, force_immediately: bool = False
 ) -> bool:
@@ -305,32 +293,18 @@ class _OwnedProcessGroup:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(identity.pid, sig)
 
-    async def kill_and_confirm(
-        self, *, confirm_timeout: float, force_immediately: bool = False
-    ) -> bool:
-        """`force_immediately` skips the SIGTERM grace phase and confirms the SIGKILL alone
-        within `confirm_timeout` — `_NativeSession._kill()` always uses this mode, since any
-        graceful attempt already happened at the HTTP level before `_kill()` is reached
-        (interfaces: "Direct `_kill` calls force immediately"). The two-phase form (each
-        phase keeping its own `confirm_timeout` window) remains for direct low-level
-        callers that want an OS-level SIGTERM grace period first."""
-        entry = time.monotonic()
-        deadline = entry + confirm_timeout
+    async def kill_and_confirm(self, *, confirm_timeout: float) -> bool:
+        """SIGKILL every owned process and confirm they are gone within `confirm_timeout`: any
+        graceful attempt already happened at the HTTP or stdin level before this is reached
+        (interfaces: "Direct `_kill` calls force immediately")."""
+        deadline = time.monotonic() + confirm_timeout
         if not Path("/proc").is_dir():
             return await _kill_process_group(
-                self._leader_pid, confirm_timeout=confirm_timeout, force_immediately=force_immediately
+                self._leader_pid, confirm_timeout=confirm_timeout, force_immediately=True
             )
         self._refresh()
         if not self._live():
             return True
-        if not force_immediately:
-            self._signal(signal.SIGTERM)
-            term_deadline = min(deadline, entry + confirm_timeout / 2)
-            while time.monotonic() < term_deadline:
-                self._refresh()
-                if not self._live():
-                    return True
-                await asyncio.sleep(0.05)
         self._signal(signal.SIGKILL)
         while time.monotonic() < deadline:
             self._refresh()
@@ -361,6 +335,42 @@ def check_manifest(manifest: SnapshotManifest, expected: dict[str, str]) -> None
     for key, value in expected.items():
         if getattr(manifest, key, None) != value:
             raise RestoreMismatch(f"manifest.{key} does not match expected destination")
+
+
+def write_snapshot_manifest(
+    engine: Any, session_ref: str, *, package: str, version: str, alive_error: str,
+    agent: dict[str, str], workspace_ref: str, registry: dict[str, Any],
+) -> SnapshotManifest:
+    """The manifest of a stopped session, written into its HOME as `.ach-registry.json`: it
+    travels with HOME, never with scratch, which contract §4 excludes from the snapshot."""
+    session = engine._sessions.get(session_ref)
+    if session is None or session.sid is None:
+        raise NativeLaunchFailed(f"no native session to snapshot for {session_ref}")
+    if session.alive:
+        raise NativeLaunchFailed(alive_error)
+    manifest = SnapshotManifest(
+        snapshot_version=SNAPSHOT_VERSION, engine_family=engine.family, engine_package=package,
+        engine_version=version, agent=agent, workspace_ref=workspace_ref, session_ref=session_ref,
+        native_session_id=session.sid, workspace_path=str(registry.get("workspace_path", "")),
+        registry=registry,
+    )
+    (session.home / ".ach-registry.json").write_text(json.dumps(manifest.to_dict()), encoding="utf-8")
+    return manifest
+
+
+def restore_target(
+    engine: Any, session_ref: str, manifest: SnapshotManifest, expected: dict[str, str],
+    home: Path | None, scratch: Path | None,
+) -> Any:
+    """`check_manifest`, then the engine's session for `session_ref`, reserved at `home` and
+    `scratch` when the engine has none yet."""
+    check_manifest(manifest, expected)
+    session = engine._sessions.get(session_ref)
+    if session is None:
+        if home is None or scratch is None:
+            raise RestoreMismatch(f"no reserved session state to restore into for {session_ref}")
+        session = engine._session_for(session_ref, home, scratch)
+    return session
 
 
 def install_restored_home(home: Path, restored_home: Path) -> Path:
@@ -397,7 +407,6 @@ class Engine(Protocol):
     family: str
 
     async def start(self, invocation: EngineInvocation, *, home: Path, scratch: Path) -> EngineReceipt: ...
-    async def status(self, invocation_id: str) -> EngineOutcome: ...
     def last_progress(self, invocation_id: str) -> float | None: ...
     def result(self, invocation_id: str) -> str | None: ...
     def error(self, invocation_id: str) -> str | None: ...
@@ -407,6 +416,6 @@ class Engine(Protocol):
     async def snapshot(self, session_ref: str, *, agent: dict[str, str], workspace_ref: str, registry: dict[str, Any]) -> SnapshotManifest: ...
     async def suspend(self, session_ref: str) -> bool: ...
     async def retire_session(self, session_ref: str) -> None: ...
-    async def restore(self, session_ref: str, manifest: SnapshotManifest, *, expected: dict[str, str], public: PublicConfig, engine_env: dict[str, str], managed_agent: str = "build", home: Path | None = None, scratch: Path | None = None, restored_home: Path | None = None, in_place: bool = False, deadline_at: datetime | None = None) -> None: ...
+    async def restore(self, session_ref: str, manifest: SnapshotManifest, *, expected: dict[str, str], public: PublicConfig, engine_env: dict[str, str], home: Path | None = None, scratch: Path | None = None, restored_home: Path | None = None, in_place: bool = False) -> None: ...
     async def tui_command(self, session_ref: str) -> TuiCommand | None: ...
     async def close(self) -> None: ...

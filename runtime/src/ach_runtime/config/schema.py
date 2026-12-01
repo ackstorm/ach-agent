@@ -83,7 +83,7 @@ class AgentIdentity(BaseModel):
     """`agent.{name,namespace,uid}` — namespace is an opaque, stable, host-assigned scope;
     uid is the canonical lowercase UUID."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str
     namespace: str

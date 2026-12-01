@@ -217,7 +217,7 @@ async def test_cancel_of_a_hung_pi_kills_it_and_its_tools_within_the_bound(tmp_p
         budget = _HaltBudget(cleanup_started_at=now, force_deadline=now + 2.0)
         await asyncio.wait_for(engine.cancel("inv-1", "operator request", _halt_budget=budget), 10)
         assert time.monotonic() - now < 2.5
-        assert await engine.status("inv-1") == "cancelled"
+        assert engine._state("inv-1").outcome == "cancelled"
         assert not _tools()
         assert not engine._sessions["session-1"].alive
 
@@ -235,7 +235,7 @@ async def test_launcher_only_death_is_cancelled_and_stops_the_native_binary(tmp_
             await asyncio.wait_for(session._proc.wait(), 5)
             assert session.alive and not session.running
             await asyncio.wait_for(engine.cancel("inv-1", "operator request"), 15)
-            assert await engine.status("inv-1") == "cancelled"
+            assert engine._state("inv-1").outcome == "cancelled"
             assert not session.alive
             assert await session.stop()
     finally:
@@ -266,7 +266,7 @@ async def test_a_resumed_start_after_a_crash_is_not_failed_by_the_old_reader(tmp
         try:
             await _start(engine, tmp_path, f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1", "inv-2")
             await asyncio.sleep(3)
-            assert await engine.status("inv-2") == "running"
+            assert engine._state("inv-2").outcome == "running"
             assert session.running
         finally:
             server.close()

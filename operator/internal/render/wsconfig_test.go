@@ -225,10 +225,9 @@ func TestRender_AlwaysEmitsAgentName(t *testing.T) {
 	}
 }
 
-// TestRender_WorkspaceHooks: workspaceStart/workspaceStop render as {script,
-// timeoutSeconds} and validate against the vendored schema; unset, the keys are ABSENT
-// (runtimes <= 0.1.12 forbid unknown keys, so an emitted null would crash-loop them) while
-// the three session keys stay present-null.
+// TestRender_WorkspaceHooks: a lifecycle hook renders as {sandbox: {script, timeoutSeconds}} and
+// validates against the vendored schema; unset, workspaceStart/workspaceStop are ABSENT
+// (runtimes <= 0.1.12 forbid unknown keys) while the three session keys stay present-null.
 func TestRender_WorkspaceHooks(t *testing.T) {
 	schema := compileSchema(t, vendoredWorkspaceSchema)
 	render := func(h *v1.HooksSpec) map[string]any {
@@ -255,17 +254,17 @@ func TestRender_WorkspaceHooks(t *testing.T) {
 
 	timeout := int64(30)
 	hooks := render(&v1.HooksSpec{
-		WorkspaceStart: &v1.HookSpec{Script: "./start.sh", TimeoutSeconds: &timeout},
-		WorkspaceStop:  &v1.HookSpec{Script: "./stop.sh"},
+		WorkspaceStart: &v1.HookSpec{Sandbox: &v1.LifecycleScript{Script: "./start.sh", TimeoutSeconds: &timeout}},
+		WorkspaceStop:  &v1.HookSpec{Sandbox: &v1.LifecycleScript{Script: "./stop.sh"}},
 	})
-	if got := hooks["workspaceStart"]; !reflect.DeepEqual(got, map[string]any{"script": "./start.sh", "timeoutSeconds": float64(30)}) {
+	if got := hooks["workspaceStart"]; !reflect.DeepEqual(got, map[string]any{"sandbox": map[string]any{"script": "./start.sh", "timeoutSeconds": float64(30)}}) {
 		t.Errorf("workspaceStart = %v", got)
 	}
-	if got := hooks["workspaceStop"]; !reflect.DeepEqual(got, map[string]any{"script": "./stop.sh"}) {
+	if got := hooks["workspaceStop"]; !reflect.DeepEqual(got, map[string]any{"sandbox": map[string]any{"script": "./stop.sh"}}) {
 		t.Errorf("workspaceStop = %v", got)
 	}
 
-	for _, h := range []*v1.HooksSpec{nil, {SessionStart: &v1.HookSpec{Script: "x"}}} {
+	for _, h := range []*v1.HooksSpec{nil, {SessionStart: &v1.HookSpec{Sandbox: &v1.LifecycleScript{Script: "x"}}}} {
 		hooks = render(h)
 		for _, k := range []string{"workspaceStart", "workspaceStop"} {
 			if _, present := hooks[k]; present {

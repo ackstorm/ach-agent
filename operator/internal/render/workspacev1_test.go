@@ -99,14 +99,11 @@ func gitlabPRReviewerAgent() (filter *v1.FilterSpec, engine *v1.EngineSpec, limi
 			TriggerUsers:      []string{"juancarlos.moreno", "ivan.hernanz"},
 			MergeRequestsOnly: ptr(true),
 		},
-		Handoff: &v1.HandoffSpec{
-			PrepareSpec: v1.PrepareSpec{
-				ForwardEnv:     []string{"GITLAB_TOKEN", "GITLAB_REPO_BASEURL"},
-				TimeoutSeconds: ptr(int64(300)),
-				Script:         "set -eu\ncase \"$ACH_EVENT_PROJECT_PATH\" in\n  \"\"|*[!a-zA-Z0-9_./-]*) exit 1 ;;\nesac\ncase \"/$ACH_EVENT_PROJECT_PATH/\" in\n  *\"/../\"*|*\"/./\"*|*\"//\"*) exit 1 ;;\nesac\ncase \"$ACH_EVENT_MR_IID\" in\n  \"\"|*[!0-9]*) exit 1 ;;\nesac\nAUTH=$(printf 'oauth2:%s' \"$GITLAB_TOKEN\" | base64 -w0)\nexport GIT_CONFIG_COUNT=1\nexport GIT_CONFIG_KEY_0=http.extraHeader\nexport GIT_CONFIG_VALUE_0=\"Authorization: Basic $AUTH\"\nexport GIT_TERMINAL_PROMPT=0\nexport GIT_LFS_SKIP_SMUDGE=1\ngit clone --no-checkout --no-recurse-submodules \\\n  \"$GITLAB_REPO_BASEURL/$ACH_EVENT_PROJECT_PATH.git\" \\\n  \"$ACH_HANDOFF_DIR/repo\"\ngit -C \"$ACH_HANDOFF_DIR/repo\" fetch origin \\\n  \"refs/merge-requests/$ACH_EVENT_MR_IID/head\"\ngit -C \"$ACH_HANDOFF_DIR/repo\" checkout --detach FETCH_HEAD\n",
-			},
-			Destination: "handoff",
-		},
+		Hooks: &v1.ChannelHooks{RunStart: &v1.RunStartHooks{Control: &v1.ControlRunStartHook{
+			TimeoutSeconds: ptr(int64(300)),
+			Files:          "handoff",
+			Script:         "set -eu\ncase \"$ACH_EVENT_PROJECT_PATH\" in\n  \"\"|*[!a-zA-Z0-9_./-]*) exit 1 ;;\nesac\ncase \"/$ACH_EVENT_PROJECT_PATH/\" in\n  *\"/../\"*|*\"/./\"*|*\"//\"*) exit 1 ;;\nesac\ncase \"$ACH_EVENT_MR_IID\" in\n  \"\"|*[!0-9]*) exit 1 ;;\nesac\nAUTH=$(printf 'oauth2:%s' \"$GITLAB_TOKEN\" | base64 -w0)\nexport GIT_CONFIG_COUNT=1\nexport GIT_CONFIG_KEY_0=http.extraHeader\nexport GIT_CONFIG_VALUE_0=\"Authorization: Basic $AUTH\"\nexport GIT_TERMINAL_PROMPT=0\nexport GIT_LFS_SKIP_SMUDGE=1\ngit clone --no-checkout --no-recurse-submodules \\\n  \"$GITLAB_REPO_BASEURL/$ACH_EVENT_PROJECT_PATH.git\" \\\n  \"$ACH_HANDOFF_DIR/repo\"\ngit -C \"$ACH_HANDOFF_DIR/repo\" fetch origin \\\n  \"refs/merge-requests/$ACH_EVENT_MR_IID/head\"\ngit -C \"$ACH_HANDOFF_DIR/repo\" checkout --detach FETCH_HEAD\n",
+		}}},
 	}
 	return filter, engine, limits, workspace, artifacts, env, channel
 }
@@ -213,27 +210,20 @@ func TestWorkspaceV1_ArtifactsBlockMatchesFixture(t *testing.T) {
 }
 
 func TestWorkspaceV1_ChannelMatchesFixture(t *testing.T) {
-	_, _, _, _, _, env, channel := gitlabPRReviewerAgent()
-	env = append(env, corev1.EnvVar{Name: "GITLAB_REPO_BASEURL", Value: "https://git.ackstorm.com"},
-		corev1.EnvVar{Name: "GITLAB_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "ach-agent-gitlab-ro"}, Key: "GITLAB_TOKEN"}}})
-
+	_, _, _, _, _, _, channel := gitlabPRReviewerAgent()
 	webhook := RenderWebhookV1(&channel)
-	handoff, err := RenderHandoffV1(&channel, env)
-	if err != nil {
-		t.Fatal(err)
-	}
 	routing := RenderRoutingV1(channel.Routing)
 
 	got := struct {
-		Name        string          `json:"name"`
-		Type        string          `json:"type"`
-		Concurrency *int64          `json:"concurrency,omitempty"`
-		Source      string          `json:"source,omitempty"`
-		Routing     *WSRoutingBlock `json:"routing"`
-		Prompt      string          `json:"prompt,omitempty"`
-		Webhook     *WSWebhookBlock `json:"webhook,omitempty"`
-		Handoff     *WSHandoffBlock `json:"handoff,omitempty"`
-	}{channel.Name, channel.Type, channel.Concurrency, channel.Source, routing, channel.Prompt, webhook, handoff}
+		Name        string           `json:"name"`
+		Type        string           `json:"type"`
+		Concurrency *int64           `json:"concurrency,omitempty"`
+		Source      string           `json:"source,omitempty"`
+		Routing     *WSRoutingBlock  `json:"routing"`
+		Prompt      string           `json:"prompt,omitempty"`
+		Webhook     *WSWebhookBlock  `json:"webhook,omitempty"`
+		Hooks       *v1.ChannelHooks `json:"hooks,omitempty"`
+	}{channel.Name, channel.Type, channel.Concurrency, channel.Source, routing, channel.Prompt, webhook, channel.Hooks}
 
 	gotJSON, err := json.Marshal(got)
 	if err != nil {
@@ -262,19 +252,10 @@ func TestWorkspaceV1_ChannelMatchesFixture(t *testing.T) {
 	if err := json.Unmarshal(doc.Channels[0], &wantV); err != nil {
 		t.Fatal(err)
 	}
-	// The fixture's channel-secret alias names (ACH_SECRET_GITLAB_WEBHOOK,
-	// ACH_SECRET_GITLAB_RO) are illustrative placeholders, not a mandated naming
-	// scheme — nothing in the contract text specifies one, and this repo already has
-	// an established deterministic generator (channelSecretEnvName/hookSecretEnvName,
-	// used and tested throughout the legacy renderer). Patch the fixture's alias
-	// strings to our deterministic ones before comparing, so the rest of the channel
-	// (including the "env" KEY's presence/shape) still gets byte-exact parity.
+	// The fixture's webhook alias name is an illustrative placeholder; patch in the operator's
+	// deterministic one (channelSecretEnvName) so the rest of the channel gets byte-exact parity.
 	wantMap := wantV.(map[string]any)
 	wantMap["webhook"].(map[string]any)["auth"].(map[string]any)["env"] = channelSecretEnvName(&channel)
-	wantMap["handoff"].(map[string]any)["secretEnv"].(map[string]any)["GITLAB_TOKEN"].(map[string]any)["env"] = hookSecretEnvName(&channel, "HANDOFF", "GITLAB_TOKEN")
-	// handoff.scope is const "event" with a default of "event": the runtime fills it in, so the
-	// renderer leaves it out.
-	delete(wantMap["handoff"].(map[string]any), "scope")
 	wantCanon, _ := json.Marshal(wantMap)
 
 	if string(gotCanon) != string(wantCanon) {
@@ -321,18 +302,6 @@ func TestRenderFilterV1_InstructionsRenderOnlyWhenSet(t *testing.T) {
 		if string(b) != tc.want {
 			t.Errorf("exclude = %s, want %s", b, tc.want)
 		}
-	}
-}
-
-// TestRenderHandoffV1_MissingForwardEnvNameErrors is the Important review finding 6
-// regression: a forwardEnv name absent from the merged environment must fail closed, not
-// silently vanish from the rendered handoff block.
-func TestRenderHandoffV1_MissingForwardEnvNameErrors(t *testing.T) {
-	ch := &v1.ChannelSpec{Name: "c", Handoff: &v1.HandoffSpec{
-		PrepareSpec: v1.PrepareSpec{Script: "true", ForwardEnv: []string{"MISSING"}}, Destination: "handoff",
-	}}
-	if _, err := RenderHandoffV1(ch, nil); err == nil {
-		t.Fatal("expected rejection of a forwardEnv name absent from the merged environment")
 	}
 }
 

@@ -490,10 +490,10 @@
           ],
           "default": null
         },
-        "handoff": {
+        "hooks": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HandoffBlock"
+              "$ref": "#/$defs/ChannelHooks"
             },
             {
               "type": "null"
@@ -699,7 +699,7 @@
               "prompt": {
                 "type": "null"
               },
-              "handoff": {
+              "hooks": {
                 "type": "null"
               },
               "rateLimit": {
@@ -883,6 +883,25 @@
         }
       ]
     },
+    "ChannelHooks": {
+      "additionalProperties": false,
+      "description": "`channels[].hooks`: what runs for each event of this channel.",
+      "properties": {
+        "runStart": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunStartHooks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "ChannelHooks",
+      "type": "object"
+    },
     "CompactionBlock": {
       "additionalProperties": false,
       "properties": {
@@ -920,6 +939,88 @@
         "tokens"
       ],
       "title": "CompactionKeepBlock",
+      "type": "object"
+    },
+    "ControlEnvBlock": {
+      "additionalProperties": false,
+      "description": "`controlEnv`: the Agent's declared env for control hooks (spec \u00a74.4) \u2014 literals in `env`,\nsecret aliases in `secretEnv`. The resolved secrets are also what their output is redacted with.",
+      "properties": {
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Env",
+          "type": "object"
+        },
+        "secretEnv": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SecretAlias"
+          },
+          "title": "Secretenv",
+          "type": "object"
+        }
+      },
+      "title": "ControlEnvBlock",
+      "type": "object"
+    },
+    "ControlRunStart": {
+      "additionalProperties": false,
+      "description": "`channels[].hooks.runStart.control`: runs in the control role with `controlEnv`, before\nany sandbox; `files: handoff` ships what it staged to the workspace's `handoff/`.",
+      "properties": {
+        "script": {
+          "title": "Script",
+          "type": "string"
+        },
+        "timeoutSeconds": {
+          "default": 120,
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "title": "Timeoutseconds",
+          "type": "integer"
+        },
+        "stdin": {
+          "default": "none",
+          "enum": [
+            "none",
+            "prompt"
+          ],
+          "title": "Stdin",
+          "type": "string"
+        },
+        "on": {
+          "patternProperties": {
+            "^(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])$": {
+              "enum": [
+                "continue",
+                "answer",
+                "skip",
+                "fail"
+              ],
+              "type": "string"
+            }
+          },
+          "title": "On",
+          "type": "object",
+          "additionalProperties": false
+        },
+        "files": {
+          "anyOf": [
+            {
+              "const": "handoff",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Files"
+        }
+      },
+      "required": [
+        "script"
+      ],
+      "title": "ControlRunStart",
       "type": "object"
     },
     "CronBlock": {
@@ -1080,79 +1181,6 @@
       "title": "ExchangeKeyParams",
       "type": "object"
     },
-    "HandoffBlock": {
-      "additionalProperties": false,
-      "description": "`channels[].handoff` \u2014 replaces the shared Workspace directory at `destination`.\n\nV1 requires `workspace.maxConcurrentSessions == 1` whenever any channel carries a handoff\n(contract \u00a76) \u2014 the Workspace, not a per-session HOME, is always the destination. It runs\nfor every event; the directory is shared by every session in the workspace, so per-session\nfiles need `routing.workspaceKey: session`. `scope` stays only because ACH renders it.",
-      "properties": {
-        "script": {
-          "title": "Script",
-          "type": "string"
-        },
-        "env": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "title": "Env",
-          "type": "object"
-        },
-        "secretEnv": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SecretAlias"
-          },
-          "title": "Secretenv",
-          "type": "object"
-        },
-        "timeoutSeconds": {
-          "default": 120,
-          "exclusiveMinimum": 0,
-          "maximum": 3600,
-          "title": "Timeoutseconds",
-          "type": "integer"
-        },
-        "scope": {
-          "const": "event",
-          "default": "event",
-          "title": "Scope",
-          "type": "string"
-        },
-        "destination": {
-          "type": "string",
-          "minLength": 1,
-          "allOf": [
-            {
-              "not": {
-                "pattern": "^/"
-              }
-            },
-            {
-              "not": {
-                "pattern": "\\x00"
-              }
-            },
-            {
-              "not": {
-                "pattern": "(?:^|/)\\.\\.(?:/|$)"
-              }
-            },
-            {
-              "not": {
-                "pattern": "^(?:\\.?/)*\\.?$"
-              }
-            },
-            {
-              "pattern": "\\S"
-            }
-          ],
-          "title": "Destination"
-        }
-      },
-      "required": [
-        "script",
-        "destination"
-      ],
-      "title": "HandoffBlock",
-      "type": "object"
-    },
     "HeaderLiteral": {
       "additionalProperties": false,
       "description": "A literal upstream header value. Not a secret: it is never registered for redaction.",
@@ -1195,7 +1223,7 @@
         "workspaceStart": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HookBlock"
+              "$ref": "#/$defs/LifecycleHook"
             },
             {
               "type": "null"
@@ -1206,7 +1234,7 @@
         "sessionStart": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HookBlock"
+              "$ref": "#/$defs/LifecycleHook"
             },
             {
               "type": "null"
@@ -1217,7 +1245,7 @@
         "sessionRestore": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HookBlock"
+              "$ref": "#/$defs/LifecycleHook"
             },
             {
               "type": "null"
@@ -1228,7 +1256,7 @@
         "sessionSuspend": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HookBlock"
+              "$ref": "#/$defs/LifecycleHook"
             },
             {
               "type": "null"
@@ -1239,7 +1267,7 @@
         "workspaceStop": {
           "anyOf": [
             {
-              "$ref": "#/$defs/HookBlock"
+              "$ref": "#/$defs/LifecycleHook"
             },
             {
               "type": "null"
@@ -1269,6 +1297,20 @@
         }
       },
       "title": "InfrastructureBlock",
+      "type": "object"
+    },
+    "LifecycleHook": {
+      "additionalProperties": false,
+      "description": "`hooks.<moment>`: a lifecycle moment runs in the sandbox and passes or fails (spec \u00a74.6).",
+      "properties": {
+        "sandbox": {
+          "$ref": "#/$defs/HookBlock"
+        }
+      },
+      "required": [
+        "sandbox"
+      ],
+      "title": "LifecycleHook",
       "type": "object"
     },
     "LimitsBlock": {
@@ -1571,9 +1613,94 @@
       "title": "RoutingBlock",
       "type": "object"
     },
+    "RunStartHooks": {
+      "additionalProperties": false,
+      "properties": {
+        "control": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ControlRunStart"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sandbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SandboxRunStart"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "RunStartHooks",
+      "type": "object"
+    },
+    "SandboxRunStart": {
+      "additionalProperties": false,
+      "description": "`channels[].hooks.runStart.sandbox`: runs in the sandbox, after sessionStart, before the\nprompt reaches the engine. `stdout: prompt` appends what `continue` printed to the prompt.",
+      "properties": {
+        "script": {
+          "title": "Script",
+          "type": "string"
+        },
+        "timeoutSeconds": {
+          "default": 120,
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "title": "Timeoutseconds",
+          "type": "integer"
+        },
+        "stdin": {
+          "default": "none",
+          "enum": [
+            "none",
+            "prompt"
+          ],
+          "title": "Stdin",
+          "type": "string"
+        },
+        "stdout": {
+          "default": "log",
+          "enum": [
+            "log",
+            "prompt"
+          ],
+          "title": "Stdout",
+          "type": "string"
+        },
+        "on": {
+          "patternProperties": {
+            "^(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])$": {
+              "enum": [
+                "continue",
+                "answer",
+                "skip",
+                "fail"
+              ],
+              "type": "string"
+            }
+          },
+          "title": "On",
+          "type": "object",
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "script"
+      ],
+      "title": "SandboxRunStart",
+      "type": "object"
+    },
     "ScriptBlock": {
       "additionalProperties": false,
-      "description": "Base shape for `channels[].script` (webhook-script handler) and `handoff` (below).\n\n`env` carries literal selected values; `secretEnv` carries private alias NAMES only\n(contract \u00a711: \"Handoff/script env contiene literales seleccionados\" /\n\"secretEnv.<nombre>: {env: ...} contienen solo aliases privados\").",
+      "description": "`channels[].script` (webhook-script handler).\n\n`env` carries literal selected values; `secretEnv` carries private alias NAMES only\n(contract \u00a711: \"Handoff/script env contiene literales seleccionados\" /\n\"secretEnv.<nombre>: {env: ...} contienen solo aliases privados\").",
       "properties": {
         "script": {
           "title": "Script",
@@ -2166,6 +2293,17 @@
     "hooks": {
       "$ref": "#/$defs/HooksBlock"
     },
+    "controlEnv": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ControlEnvBlock"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "memory": {
       "anyOf": [
         {
@@ -2203,12 +2341,34 @@
             "contains": {
               "type": "object",
               "required": [
-                "handoff"
+                "hooks"
               ],
               "properties": {
-                "handoff": {
-                  "not": {
-                    "type": "null"
+                "hooks": {
+                  "type": "object",
+                  "required": [
+                    "runStart"
+                  ],
+                  "properties": {
+                    "runStart": {
+                      "type": "object",
+                      "required": [
+                        "control"
+                      ],
+                      "properties": {
+                        "control": {
+                          "type": "object",
+                          "required": [
+                            "files"
+                          ],
+                          "properties": {
+                            "files": {
+                              "const": "handoff"
+                            }
+                          }
+                        }
+                      }
+                    }
                   }
                 }
               }

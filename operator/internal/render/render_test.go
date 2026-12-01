@@ -342,37 +342,26 @@ func TestResolveEnv_AgentWinsByName(t *testing.T) {
 	}
 }
 
-// TestRender_RejectsCollidingChannelSecretAliases migrates the legacy
-// TestRender_RejectsCollidingChannelSecretAliases off the retired Render() root: two
-// channel hooks whose generated aliases collide must fail Render closed, without leaking
-// the underlying secret data into the error.
+// TestRender_RejectsCollidingChannelSecretAliases: two generated aliases that collide fail
+// Render closed, without leaking the secret reference into the error. The control-env alias of
+// WEBHOOK (ACH_SECRET_CONTROL_ENV_WEBHOOK) meets the auth alias of webhook channel control-env.
 func TestRender_RejectsCollidingChannelSecretAliases(t *testing.T) {
-	secret := func(name, secretName, key string) corev1.EnvVar {
-		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: secretName}, Key: key,
-		}}}
-	}
 	profile, agent := minimalFixture()
-	profile.Spec.Control.Env = []corev1.EnvVar{
-		secret("TOKEN_SCRIPT_X", "handoff-credential", "handoff-key"),
-		secret("X", "script-credential", "script-key"),
-	}
+	profile.Spec.Control.Env = []corev1.EnvVar{{Name: "WEBHOOK", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "env-credential"}, Key: "env-key",
+	}}}}
 	agent.Spec.Channels = []v1.ChannelSpec{
-		{
-			Name: "c", Type: "cron", Cron: &v1.CronSpec{Schedule: "* * * * *"},
-			Handoff: &v1.HandoffSpec{PrepareSpec: v1.PrepareSpec{Script: "true", ForwardEnv: []string{"TOKEN_SCRIPT_X"}}, Destination: "handoff"},
-		},
-		{
-			Name: "c-handoff-token", Type: "webhook-script", Webhook: &v1.WebhookSpec{Auth: v1.WebhookAuthSpec{Type: "hmac"}},
-			Script: &v1.PrepareSpec{Script: "true", ForwardEnv: []string{"X"}},
-		},
+		{Name: "c", Type: "cron", Cron: &v1.CronSpec{Schedule: "* * * * *"},
+			Hooks: &v1.ChannelHooks{RunStart: &v1.RunStartHooks{Control: &v1.ControlRunStartHook{Script: "true"}}}},
+		{Name: "control-env", Type: "webhook", Source: "gitlab",
+			Webhook: &v1.WebhookSpec{Auth: v1.WebhookAuthSpec{Type: "gitlab_token", SecretRef: &v1.SecretKeyRef{Name: "hook-credential", Key: "hook-key"}}}},
 	}
 
 	_, _, err := Render(ResolveProfile(profile, agent))
 	if err == nil || !strings.Contains(err.Error(), "duplicate generated channel secret env alias") {
 		t.Fatalf("Render error = %v", err)
 	}
-	for _, secretData := range []string{"handoff-credential", "handoff-key", "script-credential", "script-key"} {
+	for _, secretData := range []string{"env-credential", "env-key", "hook-credential", "hook-key"} {
 		if strings.Contains(err.Error(), secretData) {
 			t.Fatalf("Render error leaked secret reference data: %v", err)
 		}
@@ -527,14 +516,14 @@ func TestRender_WebhookScriptAuthScriptAndForwardEnv(t *testing.T) {
 	}
 }
 
-func TestHandoff_SecretAliasesDoNotCollapseEnvNameCase(t *testing.T) {
+func TestControlEnv_SecretAliasesDoNotCollapseEnvNameCase(t *testing.T) {
 	secret := func(name, secret string) corev1.EnvVar {
 		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: "key"}}}
 	}
 	p := v1.AgentProfile{Spec: v1.AgentProfileSpec{Control: v1.ControlSpec{Env: []corev1.EnvVar{secret("token", "lower"), secret("TOKEN", "upper")}}}}
 	a := v1.Agent{Spec: v1.AgentSpec{Channels: []v1.ChannelSpec{{
 		Name: "c", Type: "cron", Cron: &v1.CronSpec{Schedule: "* * * * *"},
-		Handoff: &v1.HandoffSpec{PrepareSpec: v1.PrepareSpec{Script: "true", ForwardEnv: []string{"token", "TOKEN"}}, Destination: "handoff"},
+		Hooks: &v1.ChannelHooks{RunStart: &v1.RunStartHooks{Control: &v1.ControlRunStartHook{Script: "true"}}},
 	}}}}
 	refs := ChannelSecretEnv(p, a)
 	if len(refs) != 2 || refs[0].EnvName == refs[1].EnvName {
@@ -701,5 +690,110 @@ func TestRemovedFields(t *testing.T) {
 				t.Errorf("RemovedFields = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestRender_RunStartHooksAndControlEnv: channels[].hooks renders verbatim; controlEnv carries
+// every declared name (literals by value, secrets by alias) and the Pod gets the aliases, only
+// while some channel has a control hook. Without one the config has no controlEnv key.
+func TestRender_RunStartHooksAndControlEnv(t *testing.T) {
+	schema := compileSchema(t, vendoredWorkspaceSchema)
+	profile, agent := minimalFixture()
+	profile.Spec.Control.Env = []corev1.EnvVar{{Name: "GITLAB_REPO_BASEURL", Value: "https://git.example.com"}}
+	agent.Spec.Env = []corev1.EnvVar{{Name: "GITLAB_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "gitlab-ro"}, Key: "token",
+	}}}}
+	agent.Spec.Channels = []v1.ChannelSpec{
+		{Name: "review", Type: "cron", Cron: &v1.CronSpec{Schedule: "* * * * *"}, Hooks: &v1.ChannelHooks{RunStart: &v1.RunStartHooks{
+			Control: &v1.ControlRunStartHook{Script: "git clone", TimeoutSeconds: ptr(int64(300)), Files: "handoff"},
+			Sandbox: &v1.SandboxRunStartHook{Script: "./check.sh", Stdout: "prompt", On: v1.ExitActions{"0": "continue", "78": "skip"}},
+		}}},
+		{Name: "tick", Type: "cron", Cron: &v1.CronSpec{Schedule: "* * * * *"}},
+	}
+	render := func() (WSConfig, map[string]any, string) {
+		t.Helper()
+		cfg, _, err := Render(ResolveProfile(profile, agent))
+		if err != nil {
+			t.Fatalf("Render: %v", err)
+		}
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(any(doc)); err != nil {
+			t.Fatalf("output violates ach-workspace-config-v3:\n%v", err)
+		}
+		return cfg, doc, string(raw)
+	}
+
+	_, doc, raw := render()
+	channels := doc["channels"].([]any)
+	wantHooks := map[string]any{"runStart": map[string]any{
+		"control": map[string]any{"script": "git clone", "timeoutSeconds": float64(300), "files": "handoff"},
+		"sandbox": map[string]any{"script": "./check.sh", "stdout": "prompt", "on": map[string]any{"0": "continue", "78": "skip"}},
+	}}
+	if got := channels[0].(map[string]any)["hooks"]; !reflect.DeepEqual(got, wantHooks) {
+		t.Errorf("channels[review].hooks = %v", got)
+	}
+	if _, present := channels[1].(map[string]any)["hooks"]; present {
+		t.Errorf("channels[tick] has hooks: %v", channels[1])
+	}
+	wantEnv := map[string]any{
+		"env":       map[string]any{"GITLAB_REPO_BASEURL": "https://git.example.com"},
+		"secretEnv": map[string]any{"GITLAB_TOKEN": map[string]any{"env": "ACH_SECRET_CONTROL_ENV_GITLAB_TOKEN"}},
+	}
+	if got := doc["controlEnv"]; !reflect.DeepEqual(got, wantEnv) {
+		t.Errorf("controlEnv = %v, want %v", got, wantEnv)
+	}
+	if strings.Contains(raw, "gitlab-ro") {
+		t.Fatalf("secret reference leaked into the config: %s", raw)
+	}
+	want := ChannelSecretEnvRef{EnvName: "ACH_SECRET_CONTROL_ENV_GITLAB_TOKEN", SecretName: "gitlab-ro", Key: "token"}
+	if refs := ChannelSecretEnv(ResolveProfile(profile, agent)); !slices.Contains(refs, want) {
+		t.Errorf("ChannelSecretEnv = %+v, want it to hold %+v", refs, want)
+	}
+
+	agent.Spec.Channels[0].Hooks.RunStart.Control = nil
+	cfg, _, raw := render()
+	if cfg.ControlEnv != nil || strings.Contains(raw, "controlEnv") {
+		t.Errorf("controlEnv rendered without a control hook: %s", raw)
+	}
+	if refs := ChannelSecretEnv(ResolveProfile(profile, agent)); len(refs) != 0 {
+		t.Errorf("control-env aliases without a control hook: %+v", refs)
+	}
+}
+
+// TestRender_SandboxForwardEnvFillsEngineEnv: spec.sandbox.forwardEnv (the profile's, or the
+// Agent's list whole) becomes engine.env under the rules of engine.forwardEnv.
+func TestRender_SandboxForwardEnvFillsEngineEnv(t *testing.T) {
+	profile, agent := minimalFixture()
+	profile.Spec.Control.Env = []corev1.EnvVar{
+		{Name: "LOG_LEVEL", Value: "debug"},
+		{Name: "TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s"}, Key: "k"}}},
+	}
+	profile.Spec.Sandbox.ForwardEnv = []string{"LOG_LEVEL"}
+	cfg, _, err := Render(ResolveProfile(profile, agent))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !reflect.DeepEqual(cfg.Engine.Env, map[string]string{"LOG_LEVEL": "debug"}) {
+		t.Errorf("engine.env = %v, want the profile's LOG_LEVEL", cfg.Engine.Env)
+	}
+
+	agent.Spec.Sandbox = &v1.AgentSandboxSpec{ForwardEnv: []string{}}
+	if cfg, _, err = Render(ResolveProfile(profile, agent)); err != nil || cfg.Engine.Env != nil {
+		t.Errorf("an empty Agent list must clear the profile's: env=%v err=%v", cfg.Engine.Env, err)
+	}
+
+	for name, want := range map[string]string{"TOKEN": "secretKeyRef", "HOME": "reserved", "NOPE": "not set"} {
+		agent.Spec.Sandbox.ForwardEnv = []string{name}
+		_, _, err := Render(ResolveProfile(profile, agent))
+		if err == nil || !strings.Contains(err.Error(), "sandbox.forwardEnv") || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error = %v, want sandbox.forwardEnv ... %q", name, err, want)
+		}
 	}
 }

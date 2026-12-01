@@ -93,7 +93,7 @@ type WSChannelBlock struct {
 	Routing       *WSRoutingBlock   `json:"routing"`
 	Prompt        string            `json:"prompt,omitempty"`
 	Webhook       *WSWebhookBlock   `json:"webhook,omitempty"`
-	Handoff       *WSHandoffBlock   `json:"handoff,omitempty"`
+	Hooks         *v1.ChannelHooks  `json:"hooks,omitempty"`
 	Script        *PrepareBlock     `json:"script,omitempty"`
 	Cron          *CronBlock        `json:"cron,omitempty"`
 	Queue         *WSQueueBlock     `json:"queue,omitempty"`
@@ -109,21 +109,17 @@ type WSDelivery struct {
 }
 
 // RenderChannelV1 maps one ChannelSpec to the wire shape, reusing the legacy CronBlock
-// (unchanged) and the handoff/webhook/routing/script mappers above, plus the env bindings of
-// its delivery headers.
+// (unchanged), the webhook/routing/script mappers above and the channel's hooks verbatim, plus
+// the env bindings of its delivery headers.
 func RenderChannelV1(ch *v1.ChannelSpec, resolvedEnv []corev1.EnvVar) (WSChannelBlock, []EnvBinding, error) {
-	handoff, err := RenderHandoffV1(ch, resolvedEnv)
-	if err != nil {
-		return WSChannelBlock{}, nil, err
-	}
 	script, err := RenderScriptV1(ch, resolvedEnv)
 	if err != nil {
 		return WSChannelBlock{}, nil, err
 	}
 	cb := WSChannelBlock{
 		Name: ch.Name, Type: ch.Type, Concurrency: ch.Concurrency, RateLimit: ch.RateLimit, RetryLostRuns: ch.RetryLostRuns, Source: ch.Source,
-		Routing: RenderRoutingV1(ch.Routing), Prompt: ch.Prompt,
-		Webhook: RenderWebhookV1(ch), Handoff: handoff, Script: script,
+		Routing: RenderRoutingV1(ch.Routing), Prompt: ch.Prompt, Hooks: ch.Hooks,
+		Webhook: RenderWebhookV1(ch), Script: script,
 		Queue: RenderQueueV1(ch.Queue), A2A: RenderA2AV1(ch), OpenAI: RenderOpenAIV1(ch),
 	}
 	if ch.Cron != nil {
@@ -302,6 +298,27 @@ type WSExchangeKey struct {
 	TokenPath   string `json:"tokenPath"`
 }
 
+// WSControlEnvBlock is controlEnv: the Agent's declared env for control hooks, literals by value
+// and secrets by the Pod env alias ChannelSecretEnv injects (spec §4.4). Both maps are always
+// emitted.
+type WSControlEnvBlock struct {
+	Env       map[string]string        `json:"env"`
+	SecretEnv map[string]WSSecretAlias `json:"secretEnv"`
+}
+
+// renderControlEnv maps every name of the merged env (CEL admits only literals and secretKeyRef).
+func renderControlEnv(resolvedEnv []corev1.EnvVar) *WSControlEnvBlock {
+	out := &WSControlEnvBlock{Env: map[string]string{}, SecretEnv: map[string]WSSecretAlias{}}
+	for _, e := range resolvedEnv {
+		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+			out.SecretEnv[e.Name] = WSSecretAlias{Env: controlEnvSecretName(e.Name)}
+			continue
+		}
+		out.Env[e.Name] = e.Value
+	}
+	return out
+}
+
 // WSConfig is the full workspace-v3 wire document (schema root).
 type WSConfig struct {
 	SchemaVersion  string                `json:"schemaVersion"`
@@ -315,6 +332,7 @@ type WSConfig struct {
 	Channels       []WSChannelBlock      `json:"channels,omitempty"`
 	Prompt         *PromptBlock          `json:"prompt,omitempty"`
 	Hooks          WSHooksBlock          `json:"hooks"`
+	ControlEnv     *WSControlEnvBlock    `json:"controlEnv,omitempty"`
 	Memory         *MemoryBlock          `json:"memory,omitempty"`
 	Infrastructure WSInfrastructureBlock `json:"infrastructure"`
 }
@@ -499,6 +517,18 @@ func Render(p v1.AgentProfile, a v1.Agent) (WSConfig, []EnvBinding, error) {
 	if err != nil {
 		return WSConfig{}, nil, err
 	}
+	// engine.env carries the resolved spec.sandbox.forwardEnv; the old engine.forwardEnv is
+	// refused before Render (RemovedFields).
+	if fe := p.Spec.Sandbox.ForwardEnv; len(fe) > 0 {
+		if err := validateForwardEnv("sandbox.forwardEnv", fe, resolvedEnv); err != nil {
+			return WSConfig{}, nil, err
+		}
+		env := indexEnv(resolvedEnv)
+		engine.Env = make(map[string]string, len(fe))
+		for _, name := range fe {
+			engine.Env[name] = env[name].Value
+		}
+	}
 	limits, err := RenderLimitsV1(a.Spec.Limits)
 	if err != nil {
 		return WSConfig{}, nil, err
@@ -537,6 +567,9 @@ func Render(p v1.AgentProfile, a v1.Agent) (WSConfig, []EnvBinding, error) {
 		Hooks:          RenderHooksV1(a.Spec.Hooks),
 		Memory:         memory,
 		Infrastructure: RenderInfrastructureV2(a.Name, a.Namespace),
+	}
+	if hasControlHook(a) {
+		cfg.ControlEnv = renderControlEnv(resolvedEnv)
 	}
 	deliveryPrefixes := map[string]string{}
 	for i := range a.Spec.Channels {

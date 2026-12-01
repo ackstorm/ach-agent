@@ -150,32 +150,28 @@ func TestBuildAgentEnv_ChannelSecretInjectedAsEnv(t *testing.T) {
 	}
 }
 
-func TestBuildAgentEnv_HandoffSecretGetsGeneratedAlias(t *testing.T) {
+func TestBuildAgentEnv_ControlEnvSecretGetsGeneratedAlias(t *testing.T) {
 	a := &achv1alpha1.Agent{}
 	a.Spec.Env = []corev1.EnvVar{{Name: "GITLAB_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "gl-clone"}, Key: "token",
 	}}}}
 	a.Spec.Channels = []achv1alpha1.ChannelSpec{{
 		Name: "gitlab-mr-review", Type: "cron", Cron: &achv1alpha1.CronSpec{Schedule: "* * * * *"},
-		Handoff: &achv1alpha1.HandoffSpec{PrepareSpec: achv1alpha1.PrepareSpec{Script: "true", ForwardEnv: []string{"GITLAB_TOKEN"}}, Destination: "handoff"},
+		Hooks: &achv1alpha1.ChannelHooks{RunStart: &achv1alpha1.RunStartHooks{
+			Control: &achv1alpha1.ControlRunStartHook{Script: "true", Files: "handoff"}}},
 	}}
 	p := &achv1alpha1.AgentProfile{}
 
-	var original, handoffAlias *corev1.EnvVar
+	var alias *corev1.EnvVar
 	env := buildAgentEnv(a, p, nil)
 	for i := range env {
-		e := &env[i]
-		switch e.Name {
-		case "GITLAB_TOKEN":
-			original = e
-		case "ACH_SECRET_GITLAB_MR_REVIEW_HANDOFF_GITLAB_TOKEN":
-			handoffAlias = e
+		if env[i].Name == "ACH_SECRET_CONTROL_ENV_GITLAB_TOKEN" {
+			alias = &env[i]
 		}
 	}
-	if handoffAlias == nil || handoffAlias.ValueFrom == nil || handoffAlias.ValueFrom.SecretKeyRef == nil ||
-		handoffAlias.ValueFrom.SecretKeyRef.Name != "gl-clone" ||
-		handoffAlias.ValueFrom.SecretKeyRef.Key != "token" {
-		t.Fatalf("handoff alias=%+v original=%+v", handoffAlias, original)
+	if alias == nil || alias.ValueFrom == nil || alias.ValueFrom.SecretKeyRef == nil ||
+		alias.ValueFrom.SecretKeyRef.Name != "gl-clone" || alias.ValueFrom.SecretKeyRef.Key != "token" {
+		t.Fatalf("control-env alias = %+v", alias)
 	}
 }
 

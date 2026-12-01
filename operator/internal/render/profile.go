@@ -6,13 +6,17 @@ import v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
 
 // ResolveProfile lays the Agent's runtime fields over its profile's, once: the returned Agent
 // carries the merged engine, limits, workspace and artifacts; the returned profile carries the
-// merged sandbox image, resources and ready timeout. The sandbox policy is left to BuildPolicy,
-// which merges the two policies by its own rules.
+// merged sandbox image, resources, ready timeout and forwardEnv (an Agent's list replaces the
+// profile's whole). The sandbox policy is left to BuildPolicy, which merges the two policies by
+// its own rules.
 func ResolveProfile(p v1.AgentProfile, a v1.Agent) (v1.AgentProfile, v1.Agent) {
 	p, a = *p.DeepCopy(), *a.DeepCopy()
 	a.Spec.AgentDefaults = mergeDefaults(a.Spec.AgentDefaults, p.Spec.AgentDefaults)
 	if s := a.Spec.Sandbox; s != nil {
 		p.Spec.Sandbox.OpenShell = ResolveOpenShell(p.Spec.Sandbox.OpenShell, s.OpenShell)
+		if s.ForwardEnv != nil {
+			p.Spec.Sandbox.ForwardEnv = s.ForwardEnv
+		}
 	}
 	return p, a
 }

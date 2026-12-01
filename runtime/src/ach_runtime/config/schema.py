@@ -21,7 +21,7 @@ from pathlib import PurePosixPath
 from urllib.parse import quote
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
 
 from ach_runtime.config.canonical import (
     CanonicalizationError,
@@ -619,7 +619,7 @@ class PromptBlock(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# hooks block (contract §6: sessionStart/sessionRestore/sessionSuspend)
+# hooks — `hooks.<moment>.<place>`: lifecycle moments at Agent level, `runStart` per channel
 # ---------------------------------------------------------------------------
 
 
@@ -636,18 +636,62 @@ class HookBlock(BaseModel):
         return self
 
 
+class LifecycleHook(BaseModel):
+    """`hooks.<moment>`: a lifecycle moment runs in the sandbox and passes or fails (spec §4.6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sandbox: HookBlock
+
+
 class HooksBlock(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_by_alias=True, validate_by_name=False)
 
     # Workspace hooks run in the Workspace directory: start after the workspace is restored on a fresh or
     # reactivated pod, stop on a clean idle close before the workspace snapshot.
-    workspace_start: HookBlock | None = Field(default=None, alias="workspaceStart")
-    # sessionStart is also the run gate: exit 78 skips the engine (outcome `skipped`) and its
-    # stdout is appended to the prompt.
-    session_start: HookBlock | None = Field(default=None, alias="sessionStart")
-    session_restore: HookBlock | None = Field(default=None, alias="sessionRestore")
-    session_suspend: HookBlock | None = Field(default=None, alias="sessionSuspend")
-    workspace_stop: HookBlock | None = Field(default=None, alias="workspaceStop")
+    workspace_start: LifecycleHook | None = Field(default=None, alias="workspaceStart")
+    session_start: LifecycleHook | None = Field(default=None, alias="sessionStart")
+    session_restore: LifecycleHook | None = Field(default=None, alias="sessionRestore")
+    session_suspend: LifecycleHook | None = Field(default=None, alias="sessionSuspend")
+    workspace_stop: LifecycleHook | None = Field(default=None, alias="workspaceStop")
+
+
+RunAction = Literal["continue", "answer", "skip", "fail"]
+# An exit code in canonical decimal, 0-255: "0" and "00" cannot both be keys of one `on` map.
+_ExitCode = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])$")]
+
+
+class SandboxRunStart(HookBlock):
+    """`channels[].hooks.runStart.sandbox`: runs in the sandbox, after sessionStart, before the
+    prompt reaches the engine. `stdout: prompt` appends what `continue` printed to the prompt."""
+
+    stdin: Literal["none", "prompt"] = "none"
+    stdout: Literal["log", "prompt"] = "log"
+    on: dict[_ExitCode, RunAction] = Field(default_factory=lambda: {"0": "continue"})
+
+
+class ControlRunStart(HookBlock):
+    """`channels[].hooks.runStart.control`: runs in the control role with `controlEnv`, before
+    any sandbox; `files: handoff` ships what it staged to the workspace's `handoff/`."""
+
+    stdin: Literal["none", "prompt"] = "none"
+    on: dict[_ExitCode, RunAction] = Field(default_factory=lambda: {"0": "continue"})
+    files: Literal["handoff"] | None = None
+
+
+class RunStartHooks(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    control: ControlRunStart | None = None
+    sandbox: SandboxRunStart | None = None
+
+
+class ChannelHooks(BaseModel):
+    """`channels[].hooks`: what runs for each event of this channel."""
+
+    model_config = ConfigDict(extra="forbid", validate_by_alias=True, validate_by_name=False)
+
+    run_start: RunStartHooks | None = Field(default=None, alias="runStart")
 
 
 # ---------------------------------------------------------------------------
@@ -701,10 +745,11 @@ class AchMemoryMemory(BaseModel):
 CONVERSATIONAL_GITLAB_EVENTS = frozenset({"merge_request", "issue", "note"})
 ChannelType = Literal["webhook", "webhook-script", "cron", "queue", "a2a", "openai"]
 
-# Env names the Harness pins for every handoff/script invocation (contract §6). A config entry
-# with one of these names would be silently discarded — reject it instead.
+# Env names the Harness pins for every control script (contract §6). A config entry with one
+# of these names would be silently discarded — reject it instead.
 _RESERVED_HANDOFF_ENV = frozenset(
-    {"ACH_WORKSPACE_KEY", "ACH_SESSION_KEY", "ACH_EVENT_ID", "ACH_CHANNEL", "ACH_HANDOFF_DIR", "HOME"}
+    {"ACH_WORKSPACE_KEY", "ACH_SESSION_KEY", "ACH_EVENT_ID", "ACH_CHANNEL", "ACH_HANDOFF_DIR",
+     "ACH_INVOCATION_ID", "HOME"}
 )
 _RESERVED_HANDOFF_ENV_PREFIX = "ACH_EVENT_"
 
@@ -889,8 +934,19 @@ class QueueBlock(BaseModel):
     key: str
 
 
+def _check_declared_env(env: dict[str, str], secret_env: dict[str, SecretAlias], where: str) -> None:
+    for name in (*env, *secret_env):
+        if not _ENV_NAME_RE.match(name):
+            raise ValueError(f"{where}: not a valid environment variable name: {name!r}")
+        if name in _RESERVED_HANDOFF_ENV or name.startswith(_RESERVED_HANDOFF_ENV_PREFIX):
+            raise ValueError(f"{where}: env name '{name}' is reserved by the harness")
+    clash = set(env) & set(secret_env)
+    if clash:
+        raise ValueError(f"{where}: env name(s) in both env and secretEnv: {sorted(clash)}")
+
+
 class ScriptBlock(BaseModel):
-    """Base shape for `channels[].script` (webhook-script handler) and `handoff` (below).
+    """`channels[].script` (webhook-script handler).
 
     `env` carries literal selected values; `secretEnv` carries private alias NAMES only
     (contract §11: "Handoff/script env contiene literales seleccionados" /
@@ -908,58 +964,23 @@ class ScriptBlock(BaseModel):
     def _check(self) -> ScriptBlock:
         if not self.script.strip():
             raise ValueError("script: 'script' must not be empty")
-        for name in (*self.env, *self.secret_env):
-            if not _ENV_NAME_RE.match(name):
-                raise ValueError(f"script: not a valid environment variable name: {name!r}")
-            if name in _RESERVED_HANDOFF_ENV or name.startswith(_RESERVED_HANDOFF_ENV_PREFIX):
-                raise ValueError(f"script: env name '{name}' is reserved by the harness")
-        clash = set(self.env) & set(self.secret_env)
-        if clash:
-            raise ValueError(f"script: env name(s) in both env and secretEnv: {sorted(clash)}")
+        _check_declared_env(self.env, self.secret_env, "script")
         return self
 
 
-def _valid_relative_destination(v: str) -> str:
-    """Reject anything that is not a proper descendant of the Workspace (review I4).
-
-    `PurePosixPath` collapses spurious slashes and single-dot components (but NOT `..`,
-    which it deliberately leaves unresolved) — so `.`, `./`, `././` and `./.` all normalize
-    to the same empty-`.parts` root. Checking `.parts` rather than the raw string catches
-    every one of those spellings, not just the literal `"."`.
-    """
-    if not v or not v.strip():
-        raise ValueError("handoff.destination must be a non-empty relative path")
-    if "\x00" in v:
-        raise ValueError("handoff.destination must not contain a NUL byte")
-    p = PurePosixPath(v)
-    if p.is_absolute():
-        raise ValueError(f"handoff.destination must be relative, not absolute: {v!r}")
-    if not p.parts or ".." in p.parts:
-        raise ValueError(
-            f"handoff.destination must be a proper descendant of the Workspace, "
-            f"not the Workspace root itself or a path that traverses out of it: {v!r}"
-        )
-    return v
-
-
-class HandoffBlock(ScriptBlock):
-    """`channels[].handoff` — replaces the shared Workspace directory at `destination`.
-
-    V1 requires `workspace.maxConcurrentSessions == 1` whenever any channel carries a handoff
-    (contract §6) — the Workspace, not a per-session HOME, is always the destination. It runs
-    for every event; the directory is shared by every session in the workspace, so per-session
-    files need `routing.workspaceKey: session`. `scope` stays only because ACH renders it.
-    """
+class ControlEnvBlock(BaseModel):
+    """`controlEnv`: the Agent's declared env for control hooks (spec §4.4) — literals in `env`,
+    secret aliases in `secretEnv`. The resolved secrets are also what their output is redacted with."""
 
     model_config = ConfigDict(extra="forbid", validate_by_alias=True, validate_by_name=False)
 
-    scope: Literal["event"] = "event"
-    destination: str
+    env: dict[str, str] = Field(default_factory=dict)
+    secret_env: dict[str, SecretAlias] = Field(default_factory=dict, alias="secretEnv")
 
-    @field_validator("destination")
-    @classmethod
-    def _check_destination(cls, v: str) -> str:
-        return _valid_relative_destination(v)
+    @model_validator(mode="after")
+    def _check(self) -> ControlEnvBlock:
+        _check_declared_env(self.env, self.secret_env, "controlEnv")
+        return self
 
 
 class DeliveryBlock(BaseModel):
@@ -988,7 +1009,7 @@ class ChannelConfig(BaseModel):
     retry_lost_runs: bool | None = Field(default=None, alias="retryLostRuns")
     prompt: str | None = None
     webhook: WebhookBlock | None = None
-    handoff: HandoffBlock | None = None
+    hooks: ChannelHooks | None = None
     script: ScriptBlock | None = None
     cron: CronBlock | None = None
     queue: QueueBlock | None = None
@@ -1009,7 +1030,7 @@ class ChannelConfig(BaseModel):
                 raise ValueError(f"channel '{self.name}': webhook-script requires a webhook block")
             if self.script is None:
                 raise ValueError(f"channel '{self.name}': webhook-script requires a script block")
-            for field, wire_name in (("prompt", "prompt"), ("handoff", "handoff"), ("rate_limit", "rateLimit"),
+            for field, wire_name in (("prompt", "prompt"), ("hooks", "hooks"), ("rate_limit", "rateLimit"),
                                      ("retry_lost_runs", "retryLostRuns")):
                 if getattr(self, field) is not None:
                     raise ValueError(f"channel '{self.name}': webhook-script forbids '{wire_name}'")
@@ -1127,6 +1148,7 @@ class RuntimeConfig(BaseModel):
     channels: list[ChannelConfig] = Field(default_factory=list)
     prompt: PromptBlock | None = None
     hooks: HooksBlock = Field(default_factory=HooksBlock)
+    control_env: ControlEnvBlock | None = Field(default=None, alias="controlEnv")
     memory: AchMemoryMemory | None = None
     infrastructure: InfrastructureBlock = Field(default_factory=InfrastructureBlock)
 
@@ -1183,9 +1205,14 @@ class RuntimeConfig(BaseModel):
 
     @model_validator(mode="after")
     def _shared_handoff_requires_single_session(self) -> RuntimeConfig:
-        if any(c.handoff is not None for c in self.channels) and self.workspace.max_concurrent_sessions != 1:
+        replaces_handoff = any(
+            c.hooks is not None and c.hooks.run_start is not None
+            and c.hooks.run_start.control is not None and c.hooks.run_start.control.files == "handoff"
+            for c in self.channels
+        )
+        if replaces_handoff and self.workspace.max_concurrent_sessions != 1:
             raise ValueError(
-                "a channel handoff replaces the shared Workspace directory: "
+                "hooks.runStart.control.files: handoff replaces the shared Workspace directory: "
                 "workspace.maxConcurrentSessions must be 1"
             )
         return self
@@ -1194,8 +1221,13 @@ class RuntimeConfig(BaseModel):
     def _hook_and_handoff_timeouts_fit_the_lane(self) -> RuntimeConfig:
         limit = self.limits.max_invocation_seconds
         for channel in self.channels:
-            for field in ("handoff", "script"):
-                block = getattr(channel, field)
+            run_start = channel.hooks.run_start if channel.hooks is not None else None
+            blocks = {
+                "script": channel.script,
+                "hooks.runStart.control": run_start.control if run_start is not None else None,
+                "hooks.runStart.sandbox": run_start.sandbox if run_start is not None else None,
+            }
+            for field, block in blocks.items():
                 if block is not None and block.timeout_seconds > limit:
                     raise ValueError(
                         f"channel '{channel.name}': {field}.timeoutSeconds "
@@ -1203,9 +1235,9 @@ class RuntimeConfig(BaseModel):
                     )
         for hook_name in ("session_start", "session_restore"):
             hook = getattr(self.hooks, hook_name)
-            if hook is not None and hook.timeout_seconds > limit:
+            if hook is not None and hook.sandbox.timeout_seconds > limit:
                 raise ValueError(
-                    f"hooks.{hook_name}.timeoutSeconds ({hook.timeout_seconds}) exceeds "
+                    f"hooks.{hook_name}.timeoutSeconds ({hook.sandbox.timeout_seconds}) exceeds "
                     f"limits.maxInvocationSeconds ({limit})"
                 )
         return self

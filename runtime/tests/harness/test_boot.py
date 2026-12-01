@@ -30,7 +30,7 @@ def _supported_config():
     wire = json.loads((Path(__file__).parents[1] / "config/fixtures/pr-review-runtime.json").read_text())
     wire["workspace"]["persistence"] = {"type": "none"}
     wire["artifacts"]["enabled"] = False
-    wire["channels"][0].pop("handoff", None)
+    wire["channels"][0].pop("hooks", None)
     wire["channels"][0]["prompt"] = "Hello {{ payload.title }}"
     wire["configVersion"] = compute_config_version(wire)
     return parse_config(wire)

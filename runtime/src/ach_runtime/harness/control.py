@@ -513,7 +513,7 @@ class Control:
             status, body = await self._mini_json(
                 endpoint, "POST", f"/workspace/hooks/{phase}",
                 {"restored": restored} if phase == "start" else None,
-                timeout=hook.timeout_seconds + 10,
+                timeout=hook.sandbox.timeout_seconds + 10,
             )
         finally:
             self._hook_endpoints.pop(key, None)
@@ -746,9 +746,6 @@ class Control:
             item.download_url for item in (*self.catalog.skills, *self.catalog.prompts, *self.catalog.artifacts)
         ):
             await self._transfer_context(ticket, endpoint)
-        # A resume runs in the session that already holds the handoff.
-        if channel.handoff is not None and event.type != RESUME_EVENT_TYPE:
-            await self._run_handoff(channel.handoff, event, ticket, endpoint)
         context: dict[str, Any] = {
             "payload": event.payload,
             "event": {"id": event.event_id, "channel": event.channel, "type": event.type, **event.context},
@@ -1603,6 +1600,9 @@ def _public_wire(public: Any) -> dict[str, Any]:
     # Sent only when set: an older execution pod's filter has no `include`.
     if not public.capability.filter.include.tools:
         wire["capability"]["filter"].pop("include", None)
+    # Sent only when a channel has hooks.runStart.sandbox: an older execution pod rejects the key.
+    if public.run_start is None:
+        wire.pop("runStart", None)
     return wire
 
 

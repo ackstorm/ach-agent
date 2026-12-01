@@ -34,6 +34,7 @@ from ach_runtime.config.schema import (
     ModelBlock,
     PromptBlock,
     RuntimeConfig,
+    SandboxRunStart,
     _require_endpoint,
 )
 
@@ -79,6 +80,8 @@ class PublicConfig(BaseModel):
     limits: LimitsBlock
     engine: PublicEngineBlock
     hooks: HooksBlock
+    # `channels[].hooks.runStart.sandbox` by channel name; None when no channel has one.
+    run_start: dict[str, SandboxRunStart] | None = Field(default=None, alias="runStart")
     infrastructure: PublicInfrastructureBlock
 
 
@@ -103,6 +106,11 @@ def public_config(config: RuntimeConfig, engine_env: dict[str, str]) -> PublicCo
     facade_endpoint = config.infrastructure.facade_endpoint
     if facade_endpoint is None:
         raise ConfigError("infrastructure.facadeEndpoint is required")
+    run_start = {
+        c.name: c.hooks.run_start.sandbox
+        for c in config.channels
+        if c.hooks is not None and c.hooks.run_start is not None and c.hooks.run_start.sandbox is not None
+    }
     return PublicConfig(
         schemaVersion=config.schema_version,
         agent=config.agent,
@@ -118,6 +126,7 @@ def public_config(config: RuntimeConfig, engine_env: dict[str, str]) -> PublicCo
             denyTools=list(config.engine.deny_tools),
         ),
         hooks=config.hooks,
+        runStart=run_start or None,
         infrastructure=PublicInfrastructureBlock(
             facadeEndpoint=facade_endpoint,
         ),

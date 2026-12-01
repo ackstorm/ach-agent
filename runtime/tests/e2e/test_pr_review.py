@@ -164,7 +164,7 @@ async def test_mr_private_clone_started_and_managed_comment(e2e_stack_factory):
 
 
 async def test_followup_note_reuses_native_session_with_refreshed_checkout(e2e_stack_factory):
-    stack = await e2e_stack_factory(scenario="review", handoff_scope="event")
+    stack = await e2e_stack_factory(scenario="review")
     first_event = "10000000-0000-4000-8000-000000000002"
     first_response = await stack.post_event(event_uuid=first_event)
     assert first_response.status_code == 202

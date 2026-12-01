@@ -200,8 +200,11 @@ class Delivery:
             ):
                 raise DeliveryError("prepared StartRequest does not match immutable ticket/config")
             payload = request.model_dump(by_alias=True, mode="json")
+            # An older execution unit rejects keys it does not know: optional ones go only when set.
             if request.recovery_of is None:
                 payload.pop("recoveryOf", None)
+            if request.run_start is None:
+                payload.pop("runStart", None)
             delay = 0.5
             while True:
                 try:

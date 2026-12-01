@@ -27,8 +27,7 @@ from ach_runtime.harness.workspaces import (
 from fake_host import FakeHost
 
 
-def _config(*, handoff: bool = False, hooks: dict | None = None, persistence: bool = False,
-            retry_lost_runs: bool = True):
+def _config(*, hooks: dict | None = None, persistence: bool = False, retry_lost_runs: bool = True):
     wire = json.loads((Path(__file__).parents[1] / "config/fixtures/pr-review-runtime.json").read_text())
     wire["workspace"]["persistence"] = {"type": "s3", "retentionDays": 90} if persistence else {"type": "none"}
     wire["artifacts"]["enabled"] = False
@@ -36,8 +35,7 @@ def _config(*, handoff: bool = False, hooks: dict | None = None, persistence: bo
     channel["prompt"] = "Review {{ payload.title | default(\"untitled\") }} for {{ internal.agent.name }}"
     if not retry_lost_runs:
         channel["retryLostRuns"] = False
-    if not handoff:
-        channel.pop("handoff", None)
+    channel.pop("hooks", None)
     if hooks:
         wire["hooks"].update(hooks)
     wire["configVersion"] = compute_config_version(wire)
@@ -914,9 +912,9 @@ async def test_prepare_workspace_exclusion_is_scoped(monkeypatch) -> None:
     release_a = asyncio.Event()
     calls_a = 0
 
-    async def hold_a(self, cfg, event, ticket, endpoint):
+    async def hold_a(self, endpoint):
         nonlocal calls_a
-        if ticket.workspace_ref == "a" * 64:
+        if endpoint.ref.workspace_ref == "a" * 64:
             calls_a += 1
             if calls_a == 1:
                 entered_a.set()
@@ -935,10 +933,10 @@ async def test_prepare_workspace_exclusion_is_scoped(monkeypatch) -> None:
         raise AssertionError(request.url)
 
     control = await assemble(
-        _config(handoff=True), environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
+        _config(), environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
         ach_transport=httpx.MockTransport(_catalog_handler), mini_transport=httpx.MockTransport(mini),
     )
-    monkeypatch.setattr("ach_runtime.harness.control.Control._run_handoff", hold_a)
+    monkeypatch.setattr("ach_runtime.harness.control.Control.configure_workspace", hold_a)
     deadline = datetime.now(timezone.utc) + timedelta(seconds=30)
 
     def inputs(key: str, pod: str):
@@ -970,82 +968,6 @@ async def test_prepare_workspace_exclusion_is_scoped(monkeypatch) -> None:
         release_a.set()
         await asyncio.gather(*(task for task in (locals().get("first_a"), locals().get("second_a")) if task),
                              return_exceptions=True)
-        await control.close()
-
-
-async def test_handoff_static_destination_and_failure(monkeypatch) -> None:
-    seen: list[httpx.Request] = []
-    async def fake_handoff(cfg, event, ticket, workspace, *, environ):
-        (workspace / "payload.txt").write_text("checkout")
-    monkeypatch.setattr("ach_runtime.harness.control.run_handoff", fake_handoff)
-    async def mini(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/sessions":  # the inventory read before a session starts
-            return httpx.Response(200, headers={"X-ACH-Instance-Id": request.headers.get("x-ach-instance-id", "")}, json=[])
-        seen.append(request)
-        if request.url.path == "/configure":
-            data = json.loads(request.content)
-            return httpx.Response(200, headers={"X-ACH-Instance-Id": "pod-1"},
-                                  json={"configVersion": data["public"]["configVersion"]})
-        return httpx.Response(200, headers={"X-ACH-Instance-Id": "pod-1"}, json={"status": "imported"})
-
-    control = await assemble(
-        _config(handoff=True), environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
-        ach_transport=httpx.MockTransport(_catalog_handler), mini_transport=httpx.MockTransport(mini),
-    )
-    routed = RoutedEvent(Event("delivery", "gitlab-mr-review", "merge_request", "gitlab", payload={}), "w", "s")
-    ticket = AdmissionTicket("i", control.config.agent.namespace, control.config.agent.uid,
-                             "a" * 64, "b" * 64, routed, datetime.now(timezone.utc),
-                             asyncio.get_running_loop().create_future(), asyncio.get_running_loop().create_future())
-    endpoint = WorkspaceEndpoint(WorkspaceRef(control.config.agent.namespace,
-                                              control.config.agent.uid, "a" * 64),
-                                "workspace", "pod-1", "http://mini")
-    try:
-        request = await control.prepare(ticket, endpoint)
-        assert request.invocation_id == ticket.invocation_id
-        assert (request.workspace_key, request.session_key) == ("w", "s")
-        handoff = next(req for req in seen if req.url.path == "/execution/v1/workspace/handoff")
-        assert dict(handoff.url.params) == {"destination": "handoff"}
-        import gzip
-        import io
-        import tarfile
-        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(handoff.content)), mode="r:") as archive:
-            assert "./payload.txt" in archive.getnames()
-            assert archive.extractfile("./payload.txt").read() == b"checkout"
-    finally:
-        await control.close()
-
-
-async def test_handoff_failure_prevents_started(monkeypatch) -> None:
-    seen = []
-    async def fail(*args, **kwargs):
-        raise TimeoutError("hook timed out")
-    monkeypatch.setattr("ach_runtime.harness.control.run_handoff", fail)
-    async def mini(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/sessions":  # the inventory read before a session starts
-            return httpx.Response(200, headers={"X-ACH-Instance-Id": request.headers.get("x-ach-instance-id", "")}, json=[])
-        seen.append(request.url.path)
-        if request.url.path == "/configure":
-            data = json.loads(request.content)
-            return httpx.Response(200, headers={"X-ACH-Instance-Id": "pod-1"},
-                                  json={"configVersion": data["public"]["configVersion"]})
-        return httpx.Response(200, headers={"X-ACH-Instance-Id": "pod-1"}, json={})
-    config = _config(handoff=True)
-    control = await assemble(config, environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
-                             ach_transport=httpx.MockTransport(_catalog_handler), mini_transport=httpx.MockTransport(mini))
-    routed = RoutedEvent(Event("event", "gitlab-mr-review", "merge_request", "gitlab"), "w", "s")
-    ticket = AdmissionTicket("i", config.agent.namespace, config.agent.uid, "a"*64, "b"*64, routed,
-                             datetime.now(timezone.utc)+timedelta(seconds=30),
-                             asyncio.get_running_loop().create_future(), asyncio.get_running_loop().create_future())
-    endpoint = WorkspaceEndpoint(WorkspaceRef(config.agent.namespace, config.agent.uid, "a"*64),
-                                 "workspace", "pod-1", "http://mini")
-    async def endpoint_for_ticket(_ticket):
-        return endpoint
-    control.delivery._endpoint = endpoint_for_ticket
-    try:
-        with pytest.raises(TimeoutError):
-            await control.delivery.start(ticket)
-        assert "/start" not in seen
-    finally:
         await control.close()
 
 
@@ -3002,7 +2924,7 @@ def _hook_endpoint(config) -> WorkspaceEndpoint:
 
 
 async def test_workspace_start_hook_configures_then_runs() -> None:
-    config = _config(hooks={"workspaceStart": {"script": "true", "timeoutSeconds": 30}})
+    config = _config(hooks={"workspaceStart": {"sandbox": {"script": "true", "timeoutSeconds": 30}}})
     calls: list[tuple[str, object]] = []
     control = await assemble(
         config, environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
@@ -3019,7 +2941,7 @@ async def test_workspace_start_hook_configures_then_runs() -> None:
 
 
 async def test_workspace_stop_hook_runs_without_configure() -> None:
-    config = _config(hooks={"workspaceStop": {"script": "true"}})
+    config = _config(hooks={"workspaceStop": {"sandbox": {"script": "true"}}})
     calls: list[tuple[str, object]] = []
     control = await assemble(
         config, environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
@@ -3050,7 +2972,7 @@ async def test_workspace_hook_not_configured_makes_no_call() -> None:
 
 
 async def test_workspace_hook_failure_raises() -> None:
-    config = _config(hooks={"workspaceStop": {"script": "exit 4"}})
+    config = _config(hooks={"workspaceStop": {"sandbox": {"script": "exit 4"}}})
     control = await assemble(
         config, environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
         ach_transport=httpx.MockTransport(_catalog_handler),
@@ -3066,7 +2988,7 @@ async def test_workspace_hook_failure_raises() -> None:
 async def test_workspace_hook_gets_the_hook_timeout_and_facade_ownership(monkeypatch) -> None:
     """The hook may call the facades (ach-mcp) while its workspace is not published in
     the manager's active endpoints, and the mini call must not inherit the client's 10 s read timeout."""
-    config = _config(hooks={"workspaceStart": {"script": "true", "timeoutSeconds": 300}})
+    config = _config(hooks={"workspaceStart": {"sandbox": {"script": "true", "timeoutSeconds": 300}}})
     endpoint = _hook_endpoint(config)
     seen: dict[str, object] = {}
     control_ref: list = []
@@ -3101,7 +3023,7 @@ async def test_workspace_hook_gets_the_hook_timeout_and_facade_ownership(monkeyp
 
 @pytest.mark.parametrize("hooks,expected", [
     (None, {"sessionStart", "sessionRestore", "sessionSuspend"}),
-    ({"workspaceStop": {"script": "true"}},
+    ({"workspaceStop": {"sandbox": {"script": "true"}}},
      {"sessionStart", "sessionRestore", "sessionSuspend", "workspaceStop"}),
 ])
 async def test_configure_payload_stays_readable_by_older_execution_pods(hooks, expected) -> None:
@@ -3118,6 +3040,7 @@ async def test_configure_payload_stays_readable_by_older_execution_pods(hooks, e
         await control.configure_workspace(_hook_endpoint(config))
         public = calls[0][1]["public"]
         assert set(public["hooks"]) == expected
+        assert "runStart" not in public
         assert "maxStallSeconds" not in public["limits"]
         assert "denyTools" not in public["engine"]
         assert "include" not in public["capability"]["filter"]
@@ -3824,21 +3747,14 @@ def _resume_ticket(config) -> AdmissionTicket:
     )
 
 
-async def test_the_resume_prompt_skips_the_channel_template_and_handoff(monkeypatch) -> None:
+async def test_the_resume_prompt_skips_the_channel_template() -> None:
     from ach_runtime.harness.control import RESUME_PROMPT
 
-    control = await _control(_config(handoff=True))
-    handoffs: list = []
-
-    async def run_handoff(self, *args):
-        handoffs.append(args)
-
-    monkeypatch.setattr(Control, "_run_handoff", run_handoff)
+    control = await _control(_config())
     try:
         request = await control._prepare(_resume_ticket(control.config), _memory_endpoint(control.config))
         assert request.prompt.startswith(RESUME_PROMPT)
         assert request.recovery_of == "x"
-        assert handoffs == []
     finally:
         await control.close()
 
@@ -4161,3 +4077,21 @@ async def test_replay_survives_an_unreadable_journal(caplog) -> None:
         assert "journal_unavailable" in [getattr(r, "kind", None) for r in caplog.records]
     finally:
         await control.close()
+
+
+def test_public_wire_is_unchanged_without_run_start_and_carries_it_when_set() -> None:
+    from ach_runtime.config.public import public_config
+    from ach_runtime.config.schema import ChannelHooks
+    from ach_runtime.harness.control import _public_wire
+
+    plain = _config()
+    assert set(_public_wire(public_config(plain, plain.engine.env))) == {
+        "schemaVersion", "agent", "configVersion", "model", "capability", "prompt",
+        "limits", "engine", "hooks", "infrastructure",
+    }
+    hooks = ChannelHooks.model_validate({"runStart": {"sandbox": {"script": "true"}}})
+    hooked = plain.model_copy(update={"channels": [plain.channels[0].model_copy(update={"hooks": hooks})]})
+    wire = _public_wire(public_config(hooked, hooked.engine.env))
+    assert wire["runStart"] == {plain.channels[0].name: {
+        "script": "true", "timeoutSeconds": 120, "stdin": "none", "stdout": "log", "on": {"0": "continue"},
+    }}

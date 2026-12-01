@@ -15,24 +15,25 @@ every directory is named from its SHA-256 digest, never the raw ref.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import json
-import os
+import logging
 import re
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from ach_runtime.config.schema import HookBlock
-from ach_runtime.engine.base import _kill_process_group
+from ach_runtime.config.schema import LifecycleHook
+from ach_runtime.hookrun import ScriptError, ScriptResult, decide, run_script, tail
 from ach_runtime.storage.archive import _run_owned
 
+log = logging.getLogger(__name__)
+
 SESSION_STARTED_MARKER = ".ach-session-started"
-DEFAULT_HOOK_TIMEOUT_SECONDS = 120.0
-MAX_HOOK_OUTPUT_BYTES = 64 * 1024
-HOOK_KILL_CONFIRM_SECONDS = 5.0
+# sessionStart succeeded (or there is none) — apart from the engine's readiness, which
+# `SESSION_STARTED_MARKER` keeps recording (`initialized` in the session info).
+SESSION_SETUP_MARKER = ".ach-session-setup"
 # Root path ruling: a fixed image/CLI default, not a new CR field — Task 9 composes roots.
 DEFAULT_SESSIONS_ROOT = Path("/sandbox/ach/sessions")
 
@@ -47,7 +48,7 @@ def redact_facade_tokens(text: str) -> str:
 
 
 class SessionHookFailed(RuntimeError):
-    """`hooks.sessionStart`/`sessionRestore` exited non-zero, timed out, or could not start."""
+    """A lifecycle hook exited non-zero, timed out, or could not start."""
 
 
 def _safe_dir_name(session_ref: str) -> str:
@@ -63,6 +64,12 @@ class SessionState:
     started: bool = False
     suspend_hook_failed: bool | None = None
     suspended: bool = False  # its manifest covers every turn run so far
+
+    @property
+    def set_up(self) -> bool:
+        """sessionStart has nothing left to do here. A session from before the setup marker
+        counts as set up once its engine started."""
+        return any((self.home / marker).is_file() for marker in (SESSION_SETUP_MARKER, SESSION_STARTED_MARKER))
 
 
 class SessionRegistry:
@@ -168,6 +175,9 @@ class SessionRegistry:
         (state.home / SESSION_STARTED_MARKER).touch()
         state.started = True
 
+    def mark_set_up(self, state: SessionState) -> None:
+        (state.home / SESSION_SETUP_MARKER).touch()
+
     async def retire(self, session_ref: str) -> None:
         """Delete this session's private HOME/scratch root after a durable close receipt
         (I6). Refuses a symlinked or escaped root rather than deleting the wrong tree.
@@ -189,124 +199,29 @@ class SessionRegistry:
         del self._sessions[session_ref]
 
 
-async def _read_bounded(stream: asyncio.StreamReader, *, cap: int) -> bytes:
-    """Drain a pipe fully (never block the child on a full PIPE buffer) while retaining
-    only the first `cap` bytes — review finding #12: unbounded capture is a memory risk."""
-    collected = bytearray()
-    while True:
-        chunk = await stream.read(8192)
-        if not chunk:
-            break
-        if len(collected) < cap:
-            collected.extend(chunk[: cap - len(collected)])
-    return bytes(collected)
-
-
-@dataclass(frozen=True)
-class HookResult:
-    returncode: int
-    stdout: str
-    stderr: str
-    stdout_overflow: bool = False
-
-
-async def _run_supervised(
-    script: str, *, cwd: Path, env: dict[str, str], bound: float, stdin: bytes | None = None
-) -> HookResult:
-    """Run one hook script under owned process-group supervision.
-
-    A timeout (or cancellation) kills and joins the whole process group, not just the shell
-    leader — a hook that backgrounds a child must not leave it mutating state after
-    rejection (finding #12). Output is drained fully but retained only up to
-    `MAX_HOOK_OUTPUT_BYTES`; `stdout_overflow` reports a truncated stdout. `stdin`, when
-    given, is written to the hook's stdin while its output drains.
-    """
-    proc = await asyncio.create_subprocess_shell(
-        script,
-        cwd=str(cwd),
-        env={**env, "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
-        stdin=asyncio.subprocess.PIPE if stdin is not None else None,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        start_new_session=True,
+def redacted(result: ScriptResult) -> ScriptResult:
+    """`result` with facade tokens redacted from both streams, before anything logs or uses them."""
+    return replace(
+        result, stdout=redact_facade_tokens(result.stdout), stderr=redact_facade_tokens(result.stderr)
     )
-    assert proc.stdout is not None and proc.stderr is not None
-
-    async def feed() -> None:
-        if proc.stdin is None:
-            return
-        try:
-            proc.stdin.write(stdin or b"")
-            await proc.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # a hook that never reads its stdin
-        finally:
-            proc.stdin.close()
-
-    async def drain_and_wait(out_r: asyncio.StreamReader, err_r: asyncio.StreamReader) -> tuple[bytes, bytes]:
-        _, *out = await asyncio.gather(
-            feed(),
-            _read_bounded(out_r, cap=MAX_HOOK_OUTPUT_BYTES + 1),
-            _read_bounded(err_r, cap=MAX_HOOK_OUTPUT_BYTES),
-        )
-        # Inside the bound: a hook that closes its pipes and keeps running must still time out.
-        await proc.wait()
-        return out
-
-    try:
-        stdout, stderr = await asyncio.wait_for(drain_and_wait(proc.stdout, proc.stderr), timeout=bound)
-    except (TimeoutError, asyncio.CancelledError):
-        confirmed = await _kill_process_group(proc.pid, confirm_timeout=HOOK_KILL_CONFIRM_SECONDS)
-        with contextlib.suppress(ProcessLookupError):
-            await proc.wait()
-        if not confirmed:
-            raise SessionHookFailed(
-                f"hook group did not confirm exit after timeout ({bound}s)"
-            ) from None
-        raise SessionHookFailed(f"hook timed out after {bound}s") from None
-    assert proc.returncode is not None
-    return HookResult(
-        proc.returncode,
-        stdout[:MAX_HOOK_OUTPUT_BYTES].decode(errors="replace"),
-        stderr.decode(errors="replace"),
-        stdout_overflow=len(stdout) > MAX_HOOK_OUTPUT_BYTES,
-    )
-
-
-async def run_gate_hook(
-    hook: HookBlock,
-    *,
-    cwd: Path,
-    env: dict[str, str],
-    timeout_seconds: float | None = None,
-    stdin: bytes | None = None,
-) -> HookResult:
-    """Run a hook whose exit code the caller interprets (sessionStart: 0 continue, 78 skip).
-
-    Raises `SessionHookFailed` only on timeout, unconfirmed kill or oversized stdout: the
-    stdout becomes prompt text, so it is never silently truncated.
-    """
-    bound = timeout_seconds if timeout_seconds is not None else float(hook.timeout_seconds)
-    result = await _run_supervised(hook.script, cwd=cwd, env=env, bound=bound, stdin=stdin)
-    if result.stdout_overflow:
-        raise SessionHookFailed(f"hook stdout exceeds {MAX_HOOK_OUTPUT_BYTES} bytes")
-    return result
 
 
 async def run_hook(
-    hook: HookBlock | None,
-    *,
-    cwd: Path,
-    env: dict[str, str],
-    timeout_seconds: float | None = None,
+    hook: LifecycleHook | None, *, cwd: Path, env: dict[str, str], bound: float | None = None
 ) -> None:
-    """Run one agent lifecycle hook to completion; a non-zero exit or a timeout fails
-    closed (`SessionHookFailed`)."""
+    """Run one lifecycle hook (spec §4.6): it passes or fails. A non-zero exit or a technical
+    error raises `SessionHookFailed`; `bound` caps its `timeoutSeconds`; its stdout is logged."""
     if hook is None:
         return
-    bound = timeout_seconds if timeout_seconds is not None else float(hook.timeout_seconds)
-    result = await _run_supervised(hook.script, cwd=cwd, env=env, bound=bound)
-    if result.returncode != 0:
-        raise SessionHookFailed(
-            f"hook exited {result.returncode}: {redact_facade_tokens(result.stderr)}"
-        )
+    limit = float(hook.sandbox.timeout_seconds)
+    if bound is not None:
+        limit = min(limit, bound)
+    try:
+        result = redacted(await run_script(hook.sandbox.script, cwd=cwd, env=env, bound=limit))
+    except ScriptError as exc:
+        raise SessionHookFailed(f"hook {exc}") from None
+    if result.stdout.strip():
+        log.info("lifecycle hook stdout: %s", tail(result.stdout))
+    action, reason = decide({"0": "continue"}, result, stdout_used=False)
+    if action != "continue":
+        raise SessionHookFailed(f"hook {reason}")

@@ -31,7 +31,7 @@ def _config(model_type: str):
     wire["capability"]["ach"]["model"]["type"] = model_type
     wire["workspace"]["persistence"] = {"type": "none"}
     wire["artifacts"]["enabled"] = False
-    wire["channels"][0].pop("handoff", None)
+    wire["channels"][0].pop("hooks", None)
     wire["configVersion"] = compute_config_version(wire)
     return parse_config(wire)
 

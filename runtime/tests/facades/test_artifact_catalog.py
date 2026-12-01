@@ -41,7 +41,7 @@ def _config(enabled: bool):
     )
     wire["workspace"]["persistence"] = {"type": "none"}
     wire["artifacts"]["enabled"] = enabled
-    wire["channels"][0].pop("handoff", None)
+    wire["channels"][0].pop("hooks", None)
     wire["configVersion"] = compute_config_version(wire)
     return parse_config(wire)
 

@@ -38,7 +38,8 @@ def test_pr_review_fixture_is_accepted(pr_review_wire: dict[str, Any]) -> None:
     assert cfg.schema_version == "workspace-v3"
     assert cfg.agent.name == "gitlab-reviewer"
     assert cfg.limits.max_steps == 30
-    assert cfg.channels[0].handoff is not None
+    assert cfg.channels[0].hooks.run_start.control.files == "handoff"
+    assert set(cfg.control_env.secret_env) == {"GITLAB_TOKEN"}
 
 
 def test_pr_review_fixture_configVersion_is_computed_not_arbitrary(
@@ -283,47 +284,6 @@ def test_strict_unknown_nested_field_rejected(pr_review_wire: dict[str, Any]) ->
         parse_config(pr_review_wire)
 
 
-def test_handoff_session_scope_rejected(pr_review_wire: dict[str, Any]) -> None:
-    pr_review_wire["channels"][0]["handoff"]["scope"] = "session"
-    _resign(pr_review_wire)
-    with pytest.raises(ConfigError):
-        parse_config(pr_review_wire)
-
-
-@pytest.mark.parametrize(
-    "bad_destination",
-    [
-        ".",
-        "..",
-        "/abs/path",
-        "a/../b",
-        "",
-        # review I4: PurePosixPath collapses these to the same empty-parts root as "."
-        "./",
-        "././",
-        "./.",
-        "handoff/\x00evil",
-    ],
-)
-def test_handoff_destination_rejected(pr_review_wire: dict[str, Any], bad_destination: str) -> None:
-    pr_review_wire["channels"][0]["handoff"]["destination"] = bad_destination
-    _resign(pr_review_wire)
-    with pytest.raises(ConfigError):
-        parse_config(pr_review_wire)
-
-
-@pytest.mark.parametrize("ok_destination", ["...", "handoff/...", ".hidden", "a/.hidden"])
-def test_handoff_destination_dot_lookalikes_that_are_legitimate_names_accepted(
-    pr_review_wire: dict[str, Any], ok_destination: str
-) -> None:
-    """`PurePosixPath` only ever drops a component that is EXACTLY '.' — "..." and ".hidden"
-    are ordinary (if unusual) directory names, not root-collapse spellings, and must not be
-    rejected alongside them."""
-    pr_review_wire["channels"][0]["handoff"]["destination"] = ok_destination
-    _resign(pr_review_wire)
-    parse_config(pr_review_wire)  # must not raise
-
-
 def test_shared_handoff_with_concurrency_above_one_rejected(pr_review_wire: dict[str, Any]) -> None:
     pr_review_wire["workspace"]["maxConcurrentSessions"] = 2
     _resign(pr_review_wire)
@@ -336,19 +296,88 @@ def test_handoff_with_maxConcurrentSessions_one_is_accepted(pr_review_wire: dict
     parse_config(pr_review_wire)  # must not raise
 
 
-def test_handoff_secret_env_name_clashing_with_env_rejected(pr_review_wire: dict[str, Any]) -> None:
-    handoff = pr_review_wire["channels"][0]["handoff"]
-    handoff["secretEnv"]["GITLAB_REPO_BASEURL"] = {"env": "ACH_SECRET_CLASH"}
-    _resign(pr_review_wire)
-    with pytest.raises(ConfigError):
-        parse_config(pr_review_wire)
+def _run_start(wire: dict[str, Any]) -> dict[str, Any]:
+    return wire["channels"][0]["hooks"]["runStart"]
 
 
-def test_handoff_reserved_env_name_rejected(pr_review_wire: dict[str, Any]) -> None:
-    pr_review_wire["channels"][0]["handoff"]["env"]["ACH_SESSION_KEY"] = "x"
-    _resign(pr_review_wire)
+def test_run_start_defaults(pr_review_wire: dict[str, Any]) -> None:
+    _run_start(pr_review_wire)["sandbox"] = {"script": "true"}
+    run_start = parse_config(_resign(pr_review_wire)).channels[0].hooks.run_start
+    control, sandbox = run_start.control, run_start.sandbox
+    assert (control.timeout_seconds, control.stdin, control.on, control.files) == (
+        300, "none", {"0": "continue"}, "handoff")
+    assert (sandbox.timeout_seconds, sandbox.stdin, sandbox.stdout, sandbox.on) == (
+        120, "none", "log", {"0": "continue"})
+
+
+@pytest.mark.parametrize("code", ["0", "1", "9", "78", "99", "100", "199", "249", "255"])
+def test_run_start_on_accepts_canonical_exit_codes(pr_review_wire: dict[str, Any], code: str) -> None:
+    _run_start(pr_review_wire)["control"]["on"] = {code: "answer"}
+    assert parse_config(_resign(pr_review_wire)).channels[0].hooks.run_start.control.on == {code: "answer"}
+
+
+@pytest.mark.parametrize("code", ["00", "01", "256", "300", "-1", " 1", "1.0", ""])
+def test_run_start_on_rejects_non_canonical_exit_codes(pr_review_wire: dict[str, Any], code: str) -> None:
+    _run_start(pr_review_wire)["control"]["on"] = {code: "continue"}
     with pytest.raises(ConfigError):
-        parse_config(pr_review_wire)
+        parse_config(_resign(pr_review_wire))
+
+
+def test_run_start_on_rejects_an_unknown_action(pr_review_wire: dict[str, Any]) -> None:
+    _run_start(pr_review_wire)["control"]["on"] = {"0": "retry"}
+    with pytest.raises(ConfigError):
+        parse_config(_resign(pr_review_wire))
+
+
+@pytest.mark.parametrize(("place", "key", "value"), [
+    ("control", "stdout", "prompt"),   # only the sandbox appends to the prompt
+    ("sandbox", "files", "handoff"),   # only control stages handoff files
+])
+def test_run_start_places_take_only_their_fields(
+    pr_review_wire: dict[str, Any], place: str, key: str, value: str
+) -> None:
+    _run_start(pr_review_wire).setdefault(place, {"script": "true"})[key] = value
+    with pytest.raises(ConfigError):
+        parse_config(_resign(pr_review_wire))
+
+
+def test_run_start_timeout_must_fit_the_invocation(pr_review_wire: dict[str, Any]) -> None:
+    _run_start(pr_review_wire)["sandbox"] = {"script": "true", "timeoutSeconds": 901}
+    with pytest.raises(ConfigError, match="exceeds limits.maxInvocationSeconds"):
+        parse_config(_resign(pr_review_wire))
+
+
+def test_run_start_without_handoff_files_allows_concurrent_sessions(pr_review_wire: dict[str, Any]) -> None:
+    del _run_start(pr_review_wire)["control"]["files"]
+    pr_review_wire["workspace"]["maxConcurrentSessions"] = 2
+    parse_config(_resign(pr_review_wire))  # must not raise
+
+
+def test_channel_handoff_is_no_longer_accepted(pr_review_wire: dict[str, Any]) -> None:
+    pr_review_wire["channels"][0]["handoff"] = {"script": "true", "destination": "handoff"}
+    with pytest.raises(ConfigError):
+        parse_config(_resign(pr_review_wire))
+
+
+def test_hooks_forbidden_on_webhook_script(pr_review_wire: dict[str, Any]) -> None:
+    pr_review_wire["channels"][0].update(
+        type="webhook-script", prompt=None,
+        script={"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10})
+    with pytest.raises(ConfigError, match="webhook-script forbids 'hooks'"):
+        parse_config(_resign(pr_review_wire))
+
+
+def test_control_env_secret_clashing_with_env_rejected(pr_review_wire: dict[str, Any]) -> None:
+    pr_review_wire["controlEnv"]["secretEnv"]["GITLAB_REPO_BASEURL"] = {"env": "ACH_SECRET_CLASH"}
+    with pytest.raises(ConfigError):
+        parse_config(_resign(pr_review_wire))
+
+
+@pytest.mark.parametrize("name", ["ACH_SESSION_KEY", "ACH_INVOCATION_ID", "ACH_EVENT_FOO", "HOME"])
+def test_control_env_reserved_name_rejected(pr_review_wire: dict[str, Any], name: str) -> None:
+    pr_review_wire["controlEnv"]["env"][name] = "x"
+    with pytest.raises(ConfigError):
+        parse_config(_resign(pr_review_wire))
 
 
 # ---------------------------------------------------------------------------
@@ -399,7 +428,8 @@ def test_rate_limit_parsed(pr_review_wire: dict[str, Any]) -> None:
 
 def test_rate_limit_forbidden_on_webhook_script(pr_review_wire: dict[str, Any]) -> None:
     channel = pr_review_wire["channels"][0]
-    channel.update(type="webhook-script", prompt=None, handoff=None, rateLimit={"maxPerHour": 5},
+    channel.pop("hooks")
+    channel.update(type="webhook-script", prompt=None, rateLimit={"maxPerHour": 5},
                    script={"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10})
     _resign(pr_review_wire)
     with pytest.raises(ConfigError, match="webhook-script forbids 'rateLimit'"):
@@ -420,7 +450,8 @@ def test_retry_lost_runs_false_is_kept(pr_review_wire: dict[str, Any]) -> None:
 
 def test_retry_lost_runs_forbidden_on_webhook_script(pr_review_wire: dict[str, Any]) -> None:
     channel = pr_review_wire["channels"][0]
-    channel.update(type="webhook-script", prompt=None, handoff=None, retryLostRuns=True,
+    channel.pop("hooks")
+    channel.update(type="webhook-script", prompt=None, retryLostRuns=True,
                    script={"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10})
     _resign(pr_review_wire)
     with pytest.raises(ConfigError, match="webhook-script forbids 'retryLostRuns'"):
@@ -649,13 +680,13 @@ def test_fixture_system_prompt_matches_yaml_source_exactly(pr_review_wire: dict[
 
 
 def test_workspace_hooks_are_accepted(pr_review_wire: dict[str, Any]) -> None:
-    pr_review_wire["hooks"]["workspaceStart"] = {"script": "true"}
-    pr_review_wire["hooks"]["workspaceStop"] = {"script": "true", "timeoutSeconds": 5}
+    pr_review_wire["hooks"]["workspaceStart"] = {"sandbox": {"script": "true"}}
+    pr_review_wire["hooks"]["workspaceStop"] = {"sandbox": {"script": "true", "timeoutSeconds": 5}}
     cfg = parse_config(_resign(pr_review_wire))
     assert cfg.hooks.workspace_start is not None
-    assert cfg.hooks.workspace_start.timeout_seconds == 120
+    assert cfg.hooks.workspace_start.sandbox.timeout_seconds == 120
     assert cfg.hooks.workspace_stop is not None
-    assert cfg.hooks.workspace_stop.timeout_seconds == 5
+    assert cfg.hooks.workspace_stop.sandbox.timeout_seconds == 5
 
 
 def test_workspace_hooks_default_to_none(pr_review_wire: dict[str, Any]) -> None:
@@ -665,7 +696,17 @@ def test_workspace_hooks_default_to_none(pr_review_wire: dict[str, Any]) -> None
 
 
 def test_unknown_hook_name_rejected(pr_review_wire: dict[str, Any]) -> None:
-    pr_review_wire["hooks"]["preStart"] = {"script": "true"}
+    pr_review_wire["hooks"]["preStart"] = {"sandbox": {"script": "true"}}
+    with pytest.raises(ConfigError):
+        parse_config(_resign(pr_review_wire))
+
+
+@pytest.mark.parametrize("hook", [
+    {"script": "true"},                       # the 0.8.17 flat shape
+    {"control": {"script": "true"}},          # lifecycle moments take only `sandbox`
+])
+def test_lifecycle_hook_takes_only_the_sandbox_place(pr_review_wire: dict[str, Any], hook: dict) -> None:
+    pr_review_wire["hooks"]["sessionStart"] = hook
     with pytest.raises(ConfigError):
         parse_config(_resign(pr_review_wire))
 

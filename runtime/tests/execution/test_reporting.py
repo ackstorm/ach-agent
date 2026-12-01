@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from ach_runtime.engine.base import EngineReceipt, SnapshotManifest
-from ach_runtime.config.schema import HookBlock, HooksBlock
+from ach_runtime.config.schema import HookBlock, HooksBlock, LifecycleHook
 from ach_runtime.execution.service import ExecutionService
 from ach_runtime.execution.sessions import SessionRegistry
 from ach_runtime.execution.wire import StartRequest
@@ -130,12 +130,12 @@ async def test_failed_suspend_hook_is_reported_without_blocking_snapshot(
     from ach_runtime.execution.sessions import SessionHookFailed
 
     async def fail_hook(hook, *args, **kwargs):
-        if hook is not None and hook.script == "exit 1":
+        if hook is not None and hook.sandbox.script == "exit 1":
             raise SessionHookFailed("suspend-secret")
 
     monkeypatch.setattr(service_module, "run_hook", fail_hook)
     public = public_config_fixture.model_copy(deep=True)
-    public = public.model_copy(update={"hooks": HooksBlock(sessionSuspend=HookBlock(script="exit 1"))})
+    public = public.model_copy(update={"hooks": HooksBlock(sessionSuspend=LifecycleHook(sandbox=HookBlock(script="exit 1")))})
     engine = ReportingEngine()
     engine.release.set()
     service = ExecutionService(engine=engine, sessions=SessionRegistry(tmp_path / "sessions"),

@@ -187,3 +187,30 @@ def test_run_status_without_recovery_fields_still_parses() -> None:
     })
     assert (status.workspace_key, status.session_key, status.recovery_of, status.observed) == (None, None, None, False)
     assert status.engine_failed is False
+
+
+def _hooked(**overrides: object) -> StartRequest:
+    fields: dict[str, object] = dict(
+        prompt="rendered\n\n<output_format>json</output_format>",
+        runStart={"prompt": "rendered", "eventId": "ev-1", "eventEnv": {"ACH_EVENT_KIND": "push"}},
+    )
+    fields.update(overrides)
+    return _start_request(**fields)
+
+
+def test_start_request_run_start_defaults_to_none_and_round_trips() -> None:
+    assert _start_request().run_start is None
+    req = _hooked()
+    assert req.run_start.event_env == {"ACH_EVENT_KIND": "push"}
+    assert StartRequest.model_validate(req.model_dump(by_alias=True, mode="json")) == req
+
+
+def test_start_request_prompt_must_start_with_the_run_start_prompt() -> None:
+    with pytest.raises(ValidationError):
+        _hooked(prompt="something else")
+
+
+@pytest.mark.parametrize("name", ["ACH_CHANNEL", "PATH", "ACH_EVENTX"])
+def test_run_start_event_env_takes_ach_event_names_only(name: str) -> None:
+    with pytest.raises(ValidationError):
+        _hooked(runStart={"prompt": "rendered", "eventId": "ev-1", "eventEnv": {name: "x"}})

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from ach_runtime.execution.wire import CancelRequest, RunStatus, Started, StartRequest
+from ach_runtime.execution.wire import CancelRequest, RunStartContext, RunStatus, Started, StartRequest
 from ach_runtime.harness.admission import AdmissionTicket
 from ach_runtime.harness.delivery import Delivery, DeliveryError, GatewayUnavailable, StartOutcomeUnknown
 from ach_runtime.harness.workspaces import WorkspaceEndpoint, WorkspaceManager, WorkspaceRef
@@ -655,4 +655,26 @@ async def test_start_payload_carries_recovery_of_only_when_set(public_config_fix
     await d.start(t)
     assert ("recoveryOf" in bodies[0]) is (recovery_of is not None)
     assert bodies[0].get("recoveryOf") == recovery_of
+    await d.close()
+
+
+@pytest.mark.parametrize("run_start", [None, {"prompt": "do work", "eventId": "ev-1"}])
+async def test_start_payload_carries_run_start_only_when_set(public_config_fixture, run_start):
+    t = ticket()
+    bodies = []
+
+    async def handler(req):
+        payload = json.loads(await req.aread())
+        bodies.append(payload)
+        return pod_response(202, json={"invocationId": payload["invocationId"], "sessionRef": payload["sessionRef"], "runId": "run-1", "configVersion": payload["configVersion"]})
+
+    async def prepare(ticket_, endpoint):
+        context = None if run_start is None else RunStartContext.model_validate(run_start)
+        return request(ticket_, public_config_fixture.config_version).model_copy(update={"run_start": context})
+
+    d = make_delivery(handler, public_config_fixture, prepare=prepare)
+    await d.start(t)
+    assert ("runStart" in bodies[0]) is (run_start is not None)
+    if run_start is not None:
+        assert bodies[0]["runStart"] == {**run_start, "eventEnv": {}}
     await d.close()

@@ -4,18 +4,18 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from collections.abc import Callable
 from typing import Any, cast
 
-import structlog
 
 from ach_runtime.channels.event import Event
 from ach_runtime.channels.metrics import CHANNEL_INBOUND
 from ach_runtime.channels.routing import route
 from ach_runtime.config.schema import ChannelConfig
 
-log = structlog.get_logger(__name__)
+log = logging.getLogger(__name__)
 
 _READ_COUNT = 10
 _BLOCK_MS = 5000
@@ -61,7 +61,7 @@ class QueueConsumer:
             try:
                 await self._client.aclose()
             except Exception as exc:  # noqa: BLE001
-                log.warning("queue: redis client close error", channel=self._cfg.name, error=str(exc))
+                log.warning("queue: redis client close error: %s", exc, extra={"channel": self._cfg.name})
 
     async def _ensure_group(self) -> None:
         try:
@@ -72,11 +72,8 @@ class QueueConsumer:
             if "BUSYGROUP" in str(exc):
                 return
             log.warning(
-                "queue: xgroup_create error",
-                channel=self._cfg.name,
-                stream=self._stream,
-                group=self._group,
-                error=str(exc),
+                "queue: xgroup_create error: stream=%s group=%s: %s", self._stream, self._group, exc,
+                extra={"channel": self._cfg.name}
             )
 
     async def _run(self) -> None:
@@ -87,9 +84,7 @@ class QueueConsumer:
                 raise
             except Exception as exc:  # noqa: BLE001
                 log.warning(
-                    "queue: consume iteration error — continuing",
-                    channel=self._cfg.name,
-                    error=str(exc),
+                    "queue: consume iteration error — continuing: %s", exc, extra={"channel": self._cfg.name}
                 )
                 await asyncio.sleep(_BLOCK_MS / 1000)
 
@@ -135,10 +130,8 @@ class QueueConsumer:
             await self._client.xack(self._stream, self._group, message_id)
         except Exception as exc:  # noqa: BLE001
             log.warning(
-                "queue: xack failed for a deleted pending entry — retried on next sweep",
-                channel=self._cfg.name,
-                message_id=str(message_id),
-                error=str(exc),
+                "queue: xack failed for a deleted pending entry — retried on next sweep: message_id=%s: %s", str(message_id), exc,
+                extra={"channel": self._cfg.name}
             )
 
     async def _handle_message(self, message_id: Any, fields: Any) -> None:
@@ -156,18 +149,14 @@ class QueueConsumer:
             await asyncio.shield(ticket.started)
         except Exception as exc:  # noqa: BLE001
             log.warning(
-                "queue: delivery left pending before Started",
-                channel=self._cfg.name,
-                message_id=event_id,
-                error=str(exc),
+                "queue: delivery left pending before Started: message_id=%s: %s", event_id, exc,
+                extra={"channel": self._cfg.name}
             )
             return
         try:
             await self._client.xack(self._stream, self._group, message_id)
         except Exception as exc:  # noqa: BLE001
             log.warning(
-                "queue: xack failed — message left pending for redelivery",
-                channel=self._cfg.name,
-                message_id=event_id,
-                error=str(exc),
+                "queue: xack failed — message left pending for redelivery: message_id=%s: %s", event_id, exc,
+                extra={"channel": self._cfg.name}
             )

@@ -5,7 +5,7 @@ import sys
 import textwrap
 
 # Import names of the `control` extra in pyproject.toml and of what it pulls in.
-CONTROL_ONLY = ("boto3", "botocore", "s3transfer", "croniter", "redis", "structlog", "a2a", "google")
+CONTROL_ONLY = ("boto3", "botocore", "s3transfer", "croniter", "redis", "a2a", "google")
 # What the execution image runs: the unit (`python -m ach_runtime execution`) and `ach-mcp`.
 UNIT_MODULES = ("ach_runtime.__main__", "ach_runtime.execution.boot", "ach_runtime.execution.app",
                 "ach_runtime.execution.service", "ach_runtime.engine.opencode", "ach_runtime.mcpcall",

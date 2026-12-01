@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-import structlog.testing
 from fastapi import FastAPI
 
 from ach_runtime.channels.a2a import (
@@ -1015,18 +1014,18 @@ def test_recovery_writes_a_recovered_runs_reply_into_its_task() -> None:
     assert store.log == [("finish", "completed", "the report")]
 
 
-def test_recovery_that_cannot_read_its_tasks_logs_and_returns() -> None:
+def test_recovery_that_cannot_read_its_tasks_logs_and_returns(caplog) -> None:
     class _Unreadable(_Store):
         async def prune(self, older_than) -> None:
             raise RuntimeError("storage down")
 
-    async def scenario() -> list[dict]:
+    async def scenario() -> None:
         bridge, _ = _recovering()
-        with structlog.testing.capture_logs() as logs:
-            await bridge.recover(_Unreadable(_stored_task()))
-        return logs
+        await bridge.recover(_Unreadable(_stored_task()))
 
-    assert [e["event"] for e in asyncio.run(scenario())] == ["a2a task recovery could not read its tasks"]
+    with caplog.at_level("WARNING", logger="ach_runtime.channels.a2a"):
+        asyncio.run(scenario())
+    assert [r.getMessage() for r in caplog.records] == ["a2a task recovery could not read its tasks: storage down"]
 
 
 def test_recovery_fails_a_task_whose_run_is_unknown() -> None:

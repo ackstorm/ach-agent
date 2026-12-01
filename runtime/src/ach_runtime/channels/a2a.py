@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import hmac
 import json
 import os
@@ -13,7 +14,6 @@ from datetime import UTC, datetime, timedelta
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
-import structlog
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ach_runtime.channels.event import Event
@@ -29,7 +29,7 @@ from ach_runtime.harness.admission import (
 )
 from ach_runtime.harness.workspaces import WorkspaceAssemblyUnavailable
 
-log = structlog.get_logger(__name__)
+log = logging.getLogger(__name__)
 
 _CARD_PATHS = frozenset({"/.well-known/agent-card.json", "/.well-known/agent.json"})
 _FENCE_RE = re.compile(r"```(?:json)?\s*\n?(.*?)\n?\s*```", re.DOTALL)
@@ -423,7 +423,7 @@ class A2AAgentExecutorBridge:
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.warning("a2a admission or result failed", channel=self._channel_cfg.name)
+            log.warning("a2a admission or result failed", extra={"channel": self._channel_cfg.name})
             await _stop(watcher)
             await event_queue.enqueue_event(
                 _status_event("failed", "Invocation failed", task_id, context_id)
@@ -466,7 +466,9 @@ class A2AAgentExecutorBridge:
             await store.prune(older_than=datetime.now(UTC) - timedelta(days=retention))
             pending = await store.pending()
         except Exception as exc:
-            log.warning("a2a task recovery could not read its tasks", channel=self._channel_cfg.name, error=str(exc))
+            log.warning(
+                "a2a task recovery could not read its tasks: %s", exc, extra={"channel": self._channel_cfg.name}
+            )
             return
         await asyncio.gather(*(self._recover_task(store, task) for task in pending))
 
@@ -485,7 +487,9 @@ class A2AAgentExecutorBridge:
             await store.finish(task, state, text)
         except Exception:
             # The task stays non-terminal: the next control's recovery tries again.
-            log.warning("a2a task recovery failed", channel=self._channel_cfg.name, task_id=task.id)
+            log.warning(
+                "a2a task recovery failed: task_id=%s", task.id, extra={"channel": self._channel_cfg.name}
+            )
 
     async def cancel(self, context: Any, event_queue: Any) -> None:
         task_id = getattr(context, "task_id", None) or ""

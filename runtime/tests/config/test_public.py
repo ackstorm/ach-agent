@@ -60,6 +60,7 @@ def test_public_config_only_contains_execution_data(pr_review_wire: dict[str, An
         "limits",
         "engine",
         "hooks",
+        "runStart",
         "infrastructure",
     }
     assert set(dumped["infrastructure"]) == {"facadeEndpoint"}
@@ -240,3 +241,25 @@ def test_public_config_requires_facade_endpoint(pr_review_wire: dict[str, Any]) 
     cfg = parse_config(pr_review_wire)
     with pytest.raises(ConfigError, match="infrastructure.facadeEndpoint is required"):
         public_config(cfg, {})
+
+
+def test_public_config_has_no_run_start_without_a_sandbox_hook(pr_review_wire: dict[str, Any]) -> None:
+    """The fixture's channel has only `runStart.control`: control hooks never leave control."""
+    cfg = parse_config(pr_review_wire)
+    pub = public_config(cfg, _approved_engine_env(pr_review_wire))
+    assert pub.run_start is None
+    serialized = json.dumps(pub.model_dump(mode="json", by_alias=True))
+    assert "git clone" not in serialized and "controlEnv" not in serialized
+
+
+def test_public_config_carries_sandbox_run_start_by_channel(pr_review_wire: dict[str, Any]) -> None:
+    run_start = pr_review_wire["channels"][0]["hooks"]["runStart"]
+    run_start["sandbox"] = {"script": "echo hi", "stdout": "prompt", "on": {"0": "continue", "78": "skip"}}
+    pr_review_wire["configVersion"] = compute_config_version(pr_review_wire)
+    pub = public_config(parse_config(pr_review_wire), _approved_engine_env(pr_review_wire))
+    dumped = pub.model_dump(mode="json", by_alias=True)
+    assert dumped["runStart"] == {"gitlab-mr-review": {
+        "script": "echo hi", "timeoutSeconds": 120, "stdin": "none", "stdout": "prompt",
+        "on": {"0": "continue", "78": "skip"},
+    }}
+    assert "git clone" not in json.dumps(dumped)

@@ -222,3 +222,16 @@ def test_cli_promote_init_prints_the_skeleton(tmp_path, capsys) -> None:
     config, _ = _files(tmp_path, agent="ach: {environment: e}\nmodel: {name: m}\n")
     assert main(["promote", "--config", str(config), "--init"]) == 0
     assert yaml.safe_load(capsys.readouterr().out)["spec"]["ach"]["baseUrl"] == "CHANGE_ME"
+
+
+def test_promote_copies_lifecycle_hooks_and_leaves_run_start_to_the_channels(tmp_path) -> None:
+    agent = AGENT + "hooks:\n  workspaceStart: {sandbox: {script: make deps}}\n  runStart: {sandbox: {script: cat, on: {0: skip}}}\n"
+    config, deploy = _files(tmp_path, agent=agent)
+    text = promote(config, deploy, name="finops")
+    assert yaml.safe_load(text)["spec"]["hooks"] == {"workspaceStart": {"sandbox": {"script": "make deps"}}}
+    assert "runStart" not in text
+
+
+def test_deploy_skeleton_names_no_removed_channel_type(tmp_path) -> None:
+    config, _ = _files(tmp_path)
+    assert "webhook-script" not in deploy_skeleton(config)

@@ -58,7 +58,7 @@ La identidad de Workspace es `(namespace, ACHAgent UID, workspace_key)`. Usar el
 
 `channels[].rateLimit` caps the invocations a channel admits per sliding hour. `maxPerHour` caps the whole channel; each `perKey` entry `{key, maxPerHour}` caps one key, a `{{ }}` template rendered with the same context as `routing` (e.g. `ticket:{{ payload.ticket_id }}`, `sender:{{ payload.sender }}`). Every limit is optional and counted on its own, per channel; a key that fails to render rejects the event like a routing override. Over any limit the event is rejected before admission: HTTP 429 on webhooks, `Rate limited` on A2A; a cron tick is dropped and a Redis queue entry stays pending and is retried later. A duplicate delivery is deduplicated first and does not count. The count lives in the control process and resets when it restarts.
 
-`channels[].retryLostRuns` (boolean, default `true`, forbidden on `webhook-script`) opts a channel out of lost-run recovery (§3) when `false`; the lost run then ends `unknown` or `failed` and only the alarm reports it.
+`channels[].retryLostRuns` (boolean, default `true`) opts a channel out of lost-run recovery (§3) when `false`; the lost run then ends `unknown` or `failed` and only the alarm reports it.
 
 Defaults aprobados el 1 de octubre de 2026:
 
@@ -91,23 +91,23 @@ Dos eventos de un Workspace inactivo comparten una única activación. El primer
 | `workspace.maxConcurrentSessions` | Sesiones vivas en un Workspace: las que ejecutan trabajo y las inactivas cuyo motor sigue arrancado. Una sesión que necesita sitio cierra la que lleva más tiempo inactiva. |
 | `channels[].concurrency` | Ejecuciones activas de ese channel, a través de todos los Workspaces. |
 | `limits.maxQueuedTotal` | Eventos admitidos aún no terminados; siempre finito. |
-| `limits.maxInvocationSeconds` | Plazo desde la admisión, incluyendo espera, activación, handoff y ejecución. |
+| `limits.maxInvocationSeconds` | Deadline from admission: waiting, `runStart` hooks, activation and execution. |
 | `limits.maxStallSeconds` | Opcional (300 por defecto). Una ejecución sin progreso del motor (ninguna parte de mensaje ni cambio de estado de herramienta nuevos) durante este tiempo se cancela como `failed` con motivo `stalled`. |
 | `limits.maxSteps` | Pasos OpenCode por entrada; entero positivo, sin valor ilimitado. |
 | `limits.idempotencyWindowSeconds` | Retención mínima del registro de entregas terminadas; no expira una entrega en curso. |
-| `limits.maxConcurrentScripts` | Ejecuciones deterministas `webhook-script`, separadas de los procesos OpenCode. |
+| `limits.maxConcurrentScripts` | Kept only for the refused `webhook-script`; removed in the next release. |
 
-Webhook HTTP ACK is returned after validation, deduplication and successful admission to the Harness's existing in-memory queue. It does not wait for Workspace activation, handoff, mini-harness Started or an execution result. This applies to both `webhook` and `webhook-script`. A full or closed admission queue returns HTTP 503; invalid input/authentication remains 4xx, and filtered events remain HTTP 200.
+Webhook HTTP ACK is returned after validation, deduplication and successful admission to the Harness's existing in-memory queue. It does not wait for `runStart` hooks, Workspace activation, mini-harness Started or an execution result. A full or closed admission queue returns HTTP 503; invalid input/authentication remains 4xx, and filtered events remain HTTP 200.
 
 ```text
 Channel -> Harness admission queue -> HTTP 202 to webhook caller
                        |
-                       -> activate Workspace -> handoff -> mini-harness
+                       -> runStart.control -> activate Workspace -> handoff files -> mini-harness
                                                            |
                                    internal Started(invocationId, sessionRef)
 ```
 
-Once admitted, startup failure, success, failure, cancellation, timeout or pod loss do not revoke the webhook ACK. Only lost-run recovery (§3) runs an event again. Admission retains the internal Started/completed outcomes and the Harness's existing alarms report startup anomalies. A `webhook-script` does not acquire a Workspace or Session; script spawn remains its internal Started boundary, not its HTTP ACK boundary.
+Once admitted, startup failure, success, failure, cancellation, timeout or pod loss do not revoke the webhook ACK. Only lost-run recovery (§3) runs an event again. Admission retains the internal Started/completed outcomes and the Harness's existing alarms report startup anomalies. A run that a `runStart.control` hook ends (`answer`, `skip`, `fail`) acquires no Workspace: the Harness settles Started successfully, then the result, and records the result by invocation id for `limits.idempotencyWindowSeconds`.
 
 The internal mini-harness Started signal still confirms execution acceptance, after session reservation and preparation; it does not wait for a first token or final result. Queue adapters still acknowledge their source at Started, cron still records startup without replaying old ticks, and A2A retains its existing protocol. These adapters are not changed by the webhook HTTP ACK decision.
 
@@ -149,9 +149,9 @@ El operador monta un JSON versionado `schemaVersion: "workspace-v1"` en `/etc/ac
 
 `configVersion` is 64 lowercase hexadecimal characters, with no prefix: SHA-256 of the RFC 8785/JCS UTF-8 bytes of the complete wire object, excluding only its top-level `configVersion` member. Arrays retain their order, Unicode is not normalized, and accepted nulls and empty values remain present. The producer resolves defaults before hashing; the consumer verifies that original wire object before applying internal defaults or changing presence. Keys sort by UTF-16 code units, not native Go/Python map order. Numbers must be finite binary64 values within ±9007199254740991; out-of-range numbers and NaN/Infinity are rejected. Ingress uses ordinary `encoding/json` or `json.loads`: standard-library parsing rejects malformed JSON and trailing data, while the existing config boundary rejects non-object roots and unsupported numbers. Duplicate object keys use the last value. Raw Unicode/surrogate handling follows the standard parsers and pinned JCS libraries; there is no custom scanner or cross-language duplicate/raw-Unicode rejection guarantee. The shared byte/digest corpus verifies exact positive compatibility and the shared numeric/trailing-data rejections. Secret-rotation rollout hashes are independent and never enter this object.
 
-SecretRefs del CR se traducen a variables privadas del pod de control. El JSON no contiene valores de secretos. `spec.env` vive en Channels + Harness; `engine.forwardEnv` selecciona nombres para procesos del pod de ejecución y `handoff.forwardEnv` selecciona nombres para scripts del Harness. Solo se reservan los nombres propiedad del runtime o necesarios para su arranque: `HOME`, los espacios `ACH_`, `XDG_` y `OPENCODE_CONFIG`, y los nombres de servidor/bootstrap OpenCode existentes. La selección explícita del operador puede incluir nombres AWS/Azure/GCP, TLS/CA, loader/interpreter o proxy. En v1 solo valores literales pueden llegar por `engine.forwardEnv`; SecretRefs se usan en Harness o fachadas. Seleccionar un nombre inexistente produce error de configuración.
+Each SecretRef of the CR becomes a private variable of the control pod. The JSON holds no secret value. `spec.env` lives in Channels and the Harness. A `runStart.control` hook gets every declared name through `controlEnv` (literals in `env`, secrets as `secretEnv` aliases). `spec.sandbox.forwardEnv` selects the names for the execution pod's processes and sandbox hooks. Only the names the runtime owns or needs at boot are reserved: `HOME`, the `ACH_` and `XDG_` spaces, `OPENCODE_CONFIG`, and the existing OpenCode server/bootstrap names. The operator's explicit selection may include AWS/Azure/GCP, TLS/CA, loader/interpreter or proxy names. Only literal values reach the sandbox through `sandbox.forwardEnv`; SecretRefs are used in the Harness or the facades. Selecting a name that does not exist is a configuration error.
 
-El mini-harness recibe una proyección pública: modelo, permisos, prompts, URLs de fachadas, solo los valores literales que el operador seleccionó explícitamente para `engine.forwardEnv`, hooks sin secretos, límites y referencias de ejecución. No hereda las credenciales de ACH o Storage: `ek_`, credenciales S3 del runtime, PAT GitLab y la clave privada de autenticación del control nunca se exportan implícitamente. El operador puede seleccionar explícitamente valores de entorno AWS/Azure/GCP para el motor. El canal de control usa credenciales internas acotadas al pod; no son credenciales de los servicios externos. No se exponen en configuración OpenCode ni logs.
+El mini-harness recibe una proyección pública: modelo, permisos, prompts, URLs de fachadas, the literal values selected through `sandbox.forwardEnv`, the sandbox hooks (lifecycle moments, and `runStart.sandbox` keyed by channel; a control hook never leaves the control role), límites y referencias de ejecución. No hereda las credenciales de ACH o Storage: `ek_`, credenciales S3 del runtime, PAT GitLab y la clave privada de autenticación del control nunca se exportan implícitamente. El operador puede seleccionar explícitamente valores de entorno AWS/Azure/GCP para el motor. El canal de control usa credenciales internas acotadas al pod; no son credenciales de los servicios externos. No se exponen en configuración OpenCode ni logs.
 
 El Harness conserva hidratación, identidad, scopes y secretos. Se reutiliza la conversión de modelos y transforms de [alitellm-auth](../../../alitellm-auth/clients/opencode/index.mjs) mediante un plugin de configuración v2 separado del login OAuth. El plugin consume un documento público suministrado por el mini-harness: providers/modelos autorizados, capacidades, costes, límites de contexto/salida, MCP con URLs de fachada y skills hidratadas. No consulta el endpoint de configuración de usuarios con un ek_. No registra OAuth ni escribe tokens. Configuración esencial ausente o inválida impide iniciar ejecución; no hay fallback silencioso a providers externos.
 
@@ -159,27 +159,91 @@ Configuración y plugins del checkout no pueden sustituir el modelo gestionado, 
 
 Cada invocación usa una configVersion fija. La siguiente ejecución usa la nueva configuración disponible en el Harness; cambios que exijan relanzar el proceso se aplican entre ejecuciones. Losing the Workspace (closed, replaced, or no longer owned by this Harness) blocks its facade access on the next request; capability-filter changes take effect when the Harness loads the new configuration, not mid-run. Cambiar una plantilla de routing afecta futuros eventos, no renombra Workspaces existentes. Un rollout del pod de control puede perder pendientes en RAM; no se promete hot-reload de un ConfigMap montado con subPath. Los StatefulSets de ejecución usan OnDelete: cambiar su plantilla no elimina un escritor activo. The Harness stamps each Workspace StatefulSet with a hash of its rendered pod template (`runtime.ach.ackstorm.ai/template-hash`); when an ensure finds an idle Workspace (scaled to zero by close) whose hash differs or is missing, it deletes that StatefulSet (UID-preconditioned) and creates a fresh one, then restores from Storage. A Workspace with a live replica keeps its old template until it is next closed. El mini-harness informa versión de protocolo, motor y snapshot al conectarse; incompatibilidad impide Start y se resuelve en una desactivación segura.
 
-## 6. Handoff y hooks
+## 6. Hooks
 
-`channels[].handoff` es un script estático del Harness con scope `event` (único valor admitido; `session` se rechaza porque el destino es un directorio compartido por todas las sesiones del Workspace — los archivos por sesión usan `workspaceKey: session`), destino relativo, timeout y forwardEnv propio. Se ejecuta en cada evento. El script trabaja en staging vacío y recibe variables validadas `ACH_WORKSPACE_KEY`, `ACH_SESSION_KEY`, `ACH_EVENT_ID`, `ACH_CHANNEL`, `ACH_HANDOFF_DIR`, y `ACH_EVENT_*` específicas del adapter. No se renderiza código shell desde el payload.
+Scripts are addressed `hooks.<moment>.<place>`.
+- Agent level (`hooks.*`): `workspaceStart`, `workspaceStop`, `sessionStart`, `sessionRestore`,
+  `sessionSuspend`, each `{sandbox: {script, timeoutSeconds}}`.
+- Channel level (`channels[].hooks.runStart`): `control: {script, timeoutSeconds, stdin, on, files}` and
+  `sandbox: {script, timeoutSeconds, stdin, stdout, on}`.
+- Defaults: `timeoutSeconds: 120`, `stdin: none`, `stdout: log`, `on: {"0": continue}`.
+- `on` keys are canonical decimal exit codes, 0-255.
+- The public config carries only sandbox hooks, the `runStart.sandbox` of each channel keyed by channel name.
 
-Su salida se importa solo en el destino declarado dentro del Workspace. No se copia el entorno ni se reemplaza todo el Workspace. Se rechazan escapes de rutas, archivos especiales y archivos que excedan los límites de importación. A handoff failure prevents internal Started, but does not revoke an already admitted webhook's HTTP ACK. No se hacen checkouts o pushes implícitos fuera de los scripts declarados.
+Runner.
+- Every hook runs `/bin/sh -eu -c <script>`.
+- It is bounded by the lesser of its timeout and the invocation's remaining deadline. A hook with no
+  invocation, such as one on an idle close, has only its timeout.
+- Its process group is killed on expiry and on cancel.
+- Each stream is capped at 64 KiB, and stderr keeps its tail.
+- stdout and stderr pass through secret and facade-token redaction before they are logged, appended or
+  returned. Redaction does not cover handoff files or derived values.
 
-Un handoff que reemplaza un directorio compartido requiere exclusión de todos los procesos que puedan usarlo. V1 exige `workspace.maxConcurrentSessions: 1` si hay handoff con destino compartido; no basta con bloquear dos importaciones entre sí. La revisión de PR utiliza esta restricción.
+Order for an event.
+1. `runStart.control`, in the Harness.
+2. If the run continues: the Workspace is activated (`workspaceStart` when it activates).
+3. `sessionRestore`, when the session is not live.
+4. The handoff files are installed.
+5. `sessionStart`, when the session is new.
+6. `runStart.sandbox`.
+7. The prompt is sent.
 
-Los hooks de agente `sessionStart`, `sessionRestore` y `sessionSuspend` se ejecutan en mini-harness con solo el entorno autorizado de engine. Start se ejecuta una vez al crear sesión; Restore al restaurar; Suspend antes del snapshot/cierre. Start/Restore fallidos impiden el arranque de esa invocación. Suspend fallido se registra y alarma, pero no autoriza perder el snapshot ni bloquea indefinidamente el cierre. No se reejecuta inicialización como consecuencia de restaurar.
+`runStart` runs once per attempt: a harness resume runs none, a lost-run retry runs it again, and an
+ambiguous start that reuses its receipt is the same attempt. `sessionStart`'s success is recorded per
+session, apart from the engine's readiness. A session that holds the old marker counts as set up.
 
-Agent lifecycle hooks, all in the mini-harness (`hooks.*`, `{script, timeoutSeconds}`, no secrets):
+Input.
+- `stdin: prompt` is the rendered prompt (the channel template, else the payload text, else the payload
+  JSON), without the runtime's blocks.
+- Every other hook reads an empty stdin.
+- Variables, by scope:
+  - Workspace: `ACH_WORKSPACE` (sandbox), and `ACH_WORKSPACE_RESTORED` (`workspaceStart`).
+  - Run (`runStart`): `ACH_CHANNEL`, `ACH_EVENT_ID`, `ACH_INVOCATION_ID`, `ACH_WORKSPACE_KEY`,
+    `ACH_SESSION_KEY`, and the validated `ACH_EVENT_*`.
+  - Sandbox place: `ACH_MCP_URLS`, `ACH_MCP_HEADERS`, `ACH_MODEL_URL`, `ACH_MODEL_HEADERS`, `ACH_MODEL_NAME`.
+  - Control place: `ACH_HANDOFF_DIR`.
+- A control hook gets `controlEnv` and `GIT_TERMINAL_PROMPT=0`, a throwaway HOME, and cwd its empty
+  staging directory. A sandbox hook gets `engine.env` and the facades, in the session HOME (workspace
+  hooks: `/sandbox/ach/workspace`).
+- No shell code is rendered from the payload.
+
+Results.
+- `continue` goes on. With `stdout: prompt` the engine gets prompt, stdout, then the runtime's blocks.
+- `answer` ends the run `completed` with `result: {text: <stdout>, source: "hook"}`. An empty stdout fails
+  it.
+- `skip` ends it `skipped`.
+- `fail`, or a code not in `on`, ends it `failed` with the stderr tail.
+- A timeout, a cancel, a launch error or an overflow of stdout used as prompt or answer fails the run,
+  whatever `on` says.
+- With `files: handoff`, at `continue` the staged files replace the workspace's `handoff/` (an empty
+  directory empties it); at any other result they are discarded. Path escapes, special files and files over
+  the import limits are rejected. A channel with `files: handoff` requires
+  `workspace.maxConcurrentSessions: 1`.
+
+A run that a control hook ends never reaches a sandbox:
+- The Harness settles Started successfully, then the result.
+- It records the result by invocation id for `limits.idempotencyWindowSeconds` before it forgets the journal
+  entry.
+- A recovery returns the recorded result without running the hook again.
+- For such a channel, admission takes the channel permit and the per-project order at accept, and the
+  global and workspace permits when the run enters the sandbox.
 
 | Hook | Runs | cwd | Failure |
 |---|---|---|---|
-| `workspaceStart` | Fresh, reactivated or recovered pod, after the workspace restore, before the first session. `ACH_WORKSPACE_RESTORED=true\|false`. | `/sandbox/ach/workspace` | Anomaly `workspace_start_failed`; never blocks the workspace (gate runs in `sessionStart`). |
-| `sessionStart` | First engine send of a session (cron: every tick). | session HOME | See the gate below. |
-| `sessionRestore` | Session restored from a snapshot. | session HOME | The invocation does not start. |
-| `sessionSuspend` | Before a session snapshot. | session HOME | Recorded and alarmed; never blocks the snapshot. |
+| `workspaceStart` | Fresh, reactivated or recovered pod, after the workspace restore, before the first session. | `/sandbox/ach/workspace` | Anomaly `workspace_start_failed`; never blocks the workspace. |
+| `sessionStart` | A session that does not exist yet. | session HOME | The invocation fails. |
+| `sessionRestore` | A session that exists and is not live (snapshot, or resumed in place). | session HOME | The invocation fails. |
+| `sessionSuspend` | Before the runtime saves or closes a session; not on a crash, a lost sandbox or a hydration import. | session HOME | Recorded and alarmed; never blocks the snapshot. |
 | `workspaceStop` | Clean idle close, before the workspace snapshot (also without persistence). | `/sandbox/ach/workspace` | Anomaly `workspace_stop_failed`; never blocks the close. |
 
-`sessionStart` is the run gate: it reads the invocation's rendered prompt on stdin; exit `0` continues and non-empty stdout (at most 64 KiB) is appended to the prompt after a blank line; exit `78` ends the invocation without calling the engine: `completed` with the trimmed stdout as its answer (`result.text`) when the hook printed anything, else `skipped`; any other exit or a timeout ends it `failed` (`sessionStart exited N: <stderr tail>`). Skipped and failed gates publish Started first, so the run is recorded, and the session is not marked started, so the gate runs again on its next invocation. Hook scripts get the approved engine env plus `ACH_WORKSPACE` and `ACH_MCP_URLS` and `ACH_MCP_HEADERS` (the pod's MCP facade URLs and request headers, used by `ach-mcp call <server> <tool> '<json>'` to call tools as the agent), and `ACH_MODEL_URL`, `ACH_MODEL_HEADERS` and `ACH_MODEL_NAME` (the model facade's base URL and request headers, and the one model it accepts); `sessionStart` also gets `ACH_CHANNEL`, `ACH_INVOCATION_ID`, `ACH_SESSION_REF`, `ACH_WORKSPACE_KEY` and `ACH_SESSION_KEY` (the routed keys; the other hooks get no keys). `webhook-script` runs without a workspace or session and sets no `ACH_SESSION_KEY`. Workspace hooks may call `ach-mcp` while the workspace is not yet (start) or no longer (stop) serving runs. `workspaceStop` may run again when a close is retried, so it must be idempotent; a close whose snapshot fails transiently returns the workspace to service without re-running `workspaceStart`. Workspace hooks do not run on unclean pod death.
+- `workspaceStop` may run again when a close is retried, so it must be idempotent.
+- A close whose snapshot fails transiently returns the workspace to service without re-running
+  `workspaceStart`.
+- Workspace hooks may call `ach-mcp` while the workspace is not yet serving runs (start) or no longer
+  serving them (stop), and they do not run on unclean pod death.
+- A `sessionRestore` that fails on an in-place resume is not retried:
+  - opencode runs it again on the next resume.
+  - pi finds the session live and runs none.
 
 ## 7. Persistencia y recuperación
 
@@ -211,7 +275,7 @@ El Artifact no depende del pod ni de que el Workspace siga montado. Los resultad
 
 ## 9. Resultados y observabilidad
 
-Cada run pasa de queued a starting, running y después completed, failed o cancelled; `skipped` is the terminal state of a run that `sessionStart` decided not to start (exit 78 with no output). `unknown` expresa pérdida de observación tras una posible ejecución; solo la recuperación de runs perdidos (§3) puede repetirla, una vez. Timeout produce failed con razón timeout. Started is the internal execution-acceptance boundary; webhook HTTP ACK occurs earlier, at Harness admission. Completed no significa que el agente haya decidido publicar un comentario o Artifact.
+Cada run pasa de queued a starting, running y después completed, failed o cancelled; `skipped` is the terminal state of a run that a `runStart` hook ended with `skip`. `unknown` expresa pérdida de observación tras una posible ejecución; solo la recuperación de runs perdidos (§3) puede repetirla, una vez. Timeout produce failed con razón timeout. Started is the internal execution-acceptance boundary; webhook HTTP ACK occurs earlier, at Harness admission. Completed no significa que el agente haya decidido publicar un comentario o Artifact.
 
 El mini-harness expone estado por invocationId y stream con secuencia de eventos. El Harness registra actor, channel, referencias, configVersion, duración, tokens y resultado. El origen obtiene resultados mediante sus herramientas/canal; no se inventa un JSON terminal obligatorio para todo agente. Un esquema de resultado específico puede añadirse después por caso de uso.
 
@@ -228,14 +292,14 @@ Esta tabla evita que una ausencia en el ejemplo se interprete como decisión acc
 | Identidad, entorno y filtros ACH | Bajo `ach`; conservar exclusión de tools/MCP/skills. |
 | Modelo, params, thinking | Conservar; traducción efectiva a settings de modelo/provider v2, verificada en spike. |
 | Prompt text/file/ach, append/replace | Conservar; file/ach se resuelven en hidratación. |
-| Engine forwardEnv/startup | Conservar; literal y allowlist explícita. |
+| Sandbox forwardEnv/startup | Keep; literal values, explicit allowlist (`spec.sandbox.forwardEnv`). |
 | MaxSteps | Conservar como límite obligatorio por invocación. |
 | MaxToolCalls, maxTokens, overflow, terminalOutputRetries | No se exponen en v1; compaction nativa y resultados explícitos. |
 | Engine Pi/type/home/workDir/idleTtl | Retirar; único motor, rutas internas y timeouts nuevos. |
 | Cost.source | Retirar selector; registrar uso y procedencia de cualquier coste, no confundir estimación con facturación. |
-| Channels webhook/webhook-script/cron/queue/a2a | Conservar superficies como tareas posteriores al recorrido PR review; el runtime rechaza tipos aún no implementados. |
+| Channels webhook/cron/queue/a2a | Conservar superficies como tareas posteriores al recorrido PR review; el runtime rechaza tipos aún no implementados. |
 | Session none/auto/custom | Defaults de identidad internos del adapter; routing opcional con overrides independientes. Clave estable permite resume; por entrega/tick crea conversación independiente. |
-| Handoff y hooks | Conservar con Workspace compartido y Restore explícito. |
+| Hooks | Keep, nested by place (`hooks.<moment>.<place>`), with a shared Workspace and explicit Restore. |
 | Ach-memory | Conservar fachada, exclusión del MCP bruto y scope fijado. |
 | Codemem | Fuera del primer recorrido; no implementar por arrastre. Decisión de inclusión separada. |
 | MCP adicional local/remote | Soporte adicional planificado mediante frontera del Harness; no conservar passthrough secreto al motor. |
@@ -266,7 +330,7 @@ The control name is `agent-<agent name>`; an agent name longer than 46 character
 
 La configuración privada incluye `infrastructure.control.{serviceAccount}` y `infrastructure.execution.{image,serviceAccount,controlEndpoint,facadeEndpoint,resources,ephemeralStorage,terminationGracePeriodSeconds,imagePullSecrets,nodeSelector,tolerations}`. Los endpoints son Service DNS del clúster (`http://agent-<agent name>.<namespace>.svc:8081`, y su ruta `/facades`); se valida que sean un endpoint http(s) con host, no un esquema obligatorio. La proyección pública excluye por completo infrastructure.control. The Storage broker, its client TLS and the execution pod's projected-token authentication (formerly `infrastructure.control.broker`, `infrastructure.control.tls` and `infrastructure.execution.auth`) are excluded from this schema, not relocated to D1/D2: D1 is globally configured Storage access with an explicit error when a requested backend is missing, and D2 is minimal reuse of the existing signed mini-harness bearer and HMAC facade authentication for authenticated application calls — neither reintroduces a broker, client TLS or projected-token/CA/audience scheme.
 
-El JSON renderizado usa camelCase, distinto del YAML de autoría cuando resuelve credenciales: `ach.identity: {env: "ACH_SECRET_IDENTITY"}`, webhook/A2A `auth.env` y handoff/script `secretEnv.<nombre>: {env: "ACH_SECRET_..."}` contienen solo aliases privados. Handoff/script `env` contiene literales seleccionados. CR `engine.forwardEnv` se resuelve a JSON `engine.env: {nombre: valorLiteral}`; no se copian SecretRefs ni se realiza expansión contra el entorno privado. Hooks solo heredan ese mapa. El renderer comprueba procedencia y nombres ausentes antes de producir JSON; el runtime rechaza valores no string y nombres reservados del mapa. Campos de políticas renderizados tienen valores resueltos; `maxSteps` sigue siendo requerido positivo. La configuración canónica usada para configVersion excluye solo configVersion, no UID, infraestructura ni políticas. El fixture de render y el schema generado son el acuerdo compartido entre Go y Python.
+El JSON renderizado usa camelCase, distinto del YAML de autoría cuando resuelve credenciales: `ach.identity: {env: "ACH_SECRET_IDENTITY"}`, webhook/A2A `auth.env` and `controlEnv.secretEnv.<name>: {env: "ACH_SECRET_..."}` hold only private aliases. `controlEnv.env` holds selected literals. CR `spec.sandbox.forwardEnv` resolves a JSON `engine.env: {nombre: valorLiteral}`; no se copian SecretRefs ni se realiza expansión contra el entorno privado. Sandbox hooks inherit only that map. El renderer comprueba procedencia y nombres ausentes antes de producir JSON; el runtime rechaza valores no string y nombres reservados del mapa. Campos de políticas renderizados tienen valores resueltos; `maxSteps` sigue siendo requerido positivo. La configuración canónica usada para configVersion excluye solo configVersion, no UID, infraestructura ni políticas. El fixture de render y el schema generado son el acuerdo compartido entre Go y Python.
 
 Control y ejecución usan SAs distintos. La SA de ejecución es `ach-execution-<uid>`, derivada del UID y verificada por este schema. La SA de control es `ach-harness-<uid>` salvo que el AgentProfile fije una SA estable preexistente (`controlServiceAccountName`); el schema solo exige que sea una etiqueta DNS-1123. The execution pod's projected-token design, the Storage broker's TokenReview verification and the Harness presenting a token to the broker (issuer/audience/admission for those authenticated calls) are excluded entirely, not a D1/D2-owned integration limit to implement later; they are not a requirement of this resolved configuration nor of the public/bootstrap boundary described above. D1/D2 define the actual remaining limit: globally configured Storage access that fails explicitly without a backend (D1), and minimal reuse of the existing signed bearer/HMAC facade authentication for application calls (D2) — no new enrollment, capability or admission framework.
 

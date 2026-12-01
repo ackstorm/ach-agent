@@ -389,6 +389,152 @@ config and the rules the controller reports as conditions (for example the grace
 cat profile.yaml agent.yaml | docker run --rm -i ghcr.io/ackstorm/ach-agent-operator:0.8.17 validate -f -
 ```
 
+### Hooks
+
+A script runs at a fixed moment, addressed `hooks.<moment>.<place>`. `spec.hooks` holds the moments of the
+Agent's workspaces and sessions. `channels[].hooks.runStart` runs on each event of one channel. Everything a
+hook reads, and everything its result does, is written on the hook: no exit code and no stdout has a meaning
+the YAML does not show.
+
+```yaml
+spec:
+  sandbox:
+    forwardEnv: [LOG_LEVEL]               # spec.env literals the sandbox and its hooks get
+  hooks:
+    workspaceStart: {sandbox: {script: "make deps", timeoutSeconds: 300}}
+  channels:
+    - name: review
+      type: webhook
+      source: gitlab
+      hooks:
+        runStart:
+          control:                        # control pod: the Agent's env, Secrets included
+            script: |
+              git clone "$REPO_URL/$ACH_EVENT_PROJECT_PATH.git" "$ACH_HANDOFF_DIR/repo"
+            timeoutSeconds: 300
+            files: handoff                # $ACH_HANDOFF_DIR replaces the workspace's handoff/
+          sandbox:                        # sandbox, before the prompt is sent
+            script: ./checks.sh
+            stdout: prompt
+            "on": {"0": continue, "78": skip}
+```
+
+Write the key `"on"` quoted. Kubernetes' YAML parser and PyYAML read a bare `on` as `true`.
+
+| Field | Where | Values | Meaning |
+|---|---|---|---|
+| `script` | every hook | string | run as `/bin/sh -eu -c <script>` |
+| `timeoutSeconds` | every hook | 1-3600, default 120 | its bound, never past the invocation's deadline |
+| `stdin` | `runStart.*` | `none` (default), `prompt` | what the script reads |
+| `on` | `runStart.*` | exit code (`"0"`-`"255"`) to `continue`, `answer`, `skip`, `fail`; default `{"0": continue}` | what its result does; a code not listed fails the run |
+| `stdout` | `runStart.sandbox` | `log` (default), `prompt` | what `continue` does with stdout |
+| `files` | `runStart.control` | `handoff` | what the script leaves in `$ACH_HANDOFF_DIR` replaces the workspace's `handoff/` |
+
+**Order for an event.**
+1. `runStart.control`.
+2. If the run continues to the sandbox: the sandbox is acquired (`workspaceStart` when the workspace
+   activates).
+3. `sessionRestore`, when the session is not live.
+4. The handoff files are installed.
+5. `sessionStart`, when the session is new.
+6. `runStart.sandbox`.
+7. The prompt is sent to the engine.
+
+`runStart` runs once per attempt. A resume after a control restart runs none; a retry of a run lost with its
+sandbox runs it again. Every hook can run more than once for one moment (restarts, retries, replays): make it
+idempotent, or accept the duplicate.
+
+**Results.**
+- `continue`: the run goes on. With `stdout: prompt` the engine gets the rendered prompt, then the hook's
+  stdout, then the runtime's own blocks.
+- `answer`: the run ends `completed`, with stdout as the reply. An empty stdout fails it.
+- `skip`: the run ends `skipped`, with nothing for the caller.
+- `fail`: the run ends `failed`, with the stderr tail.
+- A timeout, a cancel, a launch error, or stdout over 64 KiB when it is used as prompt or answer fails the
+  run, whatever `on` says.
+
+**Lifecycle hooks** take `script` and `timeoutSeconds` only, and pass or fail. A failing `sessionStart` or
+`sessionRestore` fails the invocation that needs the session. Any other failing lifecycle hook raises an alarm.
+
+**What a caller sees.**
+
+| Result | A2A | OpenAI | `delivery` |
+|---|---|---|---|
+| `answer` | `completed`, the reply | the reply | `state: completed`, `text` |
+| `skip` | `TASK_STATE_REJECTED`, "The agent did not run for this request." | HTTP 200, `content: ""` (streamed: role chunk, stop chunk, `[DONE]`) | `state: skipped` |
+| `fail` | `failed`, the stderr tail | HTTP 500 error body | `state: failed`, `error` |
+
+A turn that ended in `answer` or `skip` leaves no OpenAI session to continue. The next request carries the
+whole visible conversation instead. A queue message is acknowledged whatever the result.
+
+**Input and environment.**
+- `stdin: prompt` gives the channel's `prompt` template rendered. Without a template it gives the payload's
+  text, else the payload as JSON. It never includes the runtime's blocks: memory, A2A instructions, OpenAI
+  progress, attachments, the retry notice.
+- On an `openai` channel the payload's text holds the visible conversation whenever no session continues.
+- Lifecycle hooks and `stdin: none` read an empty stdin.
+
+| Variables | Hooks |
+|---|---|
+| `ACH_WORKSPACE`; `ACH_WORKSPACE_RESTORED` (`workspaceStart`) | sandbox hooks |
+| `ACH_CHANNEL`, `ACH_EVENT_ID`, `ACH_INVOCATION_ID`, `ACH_WORKSPACE_KEY`, `ACH_SESSION_KEY`, `ACH_EVENT_*` | `runStart` |
+| `ACH_MCP_URLS`, `ACH_MCP_HEADERS`, `ACH_MODEL_URL`, `ACH_MODEL_HEADERS`, `ACH_MODEL_NAME` | sandbox hooks |
+| `ACH_HANDOFF_DIR` | `runStart.control` |
+
+- A `control` hook gets the Agent's declared env: `spec.env` merged over the profile's `control.env`,
+  Secrets included. It never gets a runtime-owned name. It runs in its empty `$ACH_HANDOFF_DIR` with a
+  throwaway HOME.
+- A `sandbox` hook gets the names in `spec.sandbox.forwardEnv` (literals only: naming a Secret is an error)
+  the facades, the same as the engine, and `PATH`. It runs with the session's HOME as its working directory
+  (`HOME` is not set); workspace hooks run in `/sandbox/ach/workspace`.
+- A control hook hands data to the sandbox only through `files: handoff`. Two runs must not share a replaced
+  `handoff/`, so a channel with `files: handoff` needs `workspace.maxConcurrentSessions: 1`.
+
+**Exit codes.**
+- Under `-e` a failing command ends the script with its own code: 1 or 2 for most errors, 126 or 127 for
+  a command that cannot run, 128+n for a signal.
+- Map to an action only codes your script returns on purpose, and none of those. 78 is the conventional
+  "nothing to do".
+- Leave 1 unmapped, so an unexpected error fails the run instead of skipping or answering.
+
+**Redaction.**
+- stdout and stderr pass through secret and facade-token redaction before they are logged, put in the
+  prompt or returned.
+- Redaction matches the values as they are. A file in `$ACH_HANDOFF_DIR`, a base64 of a token or any other
+  derived value is not redacted.
+- Never write a credential into a handoff file or to stdout.
+
+**What the old fields did that this does not.**
+- Control scripts of one Agent are not isolated from each other: a clone hook sees every declared Secret.
+  Separate Secrets per channel means separate Agents.
+- A control script cannot put text into the prompt. Write a file (`files: handoff`) instead.
+- A lifecycle hook cannot put text into the prompt. Use a `runStart.sandbox` that reads a marker file in
+  HOME.
+- `handoff.destination` is gone: the destination is always `handoff/`.
+- `webhook-script` had its own capacity pool and metrics. Its events are now ordinary runs, under `rateLimit`
+  and `retryLostRuns`.
+- Rolling back to 0.8.17 loses the saved sessions of Agents with hooks.
+
+#### From 0.8.17
+
+The operator refuses an Agent that still sets `channels[].handoff`, `channels[].script`, type `webhook-script`,
+`spec.hooks.<moment>.script` or `engine.forwardEnv` (on the Agent or its profile):
+- The Agent shows `WorkloadApplied=False`, reason `RemovedFields`, with a message naming each field and its
+  replacement.
+- The running workload stays as it was.
+- `operator validate` refuses the Agent too.
+
+| Before | After |
+|---|---|
+| `handoff: {destination: handoff, forwardEnv: [TOKEN], script: ..., timeoutSeconds: 300}` | `hooks: {runStart: {control: {script: ..., timeoutSeconds: 300, files: handoff}}}` |
+| `type: webhook-script` with `script: {script: ..., forwardEnv: [...]}` | `type: webhook`, `routing.sessionKey: <fixed>` for project events, `hooks: {runStart: {control: {script: ..., "on": {"0": answer}}}}` |
+| `spec.hooks.sessionStart` gate: `[ "$ACH_CHANNEL" = tick ] \|\| exit 0`, exit 78 to skip, stdout into the prompt | on channel `tick`: `hooks: {runStart: {sandbox: {script: ..., stdout: prompt, "on": {"0": continue, "78": skip}}}}`, no channel guard |
+| `spec.hooks.sessionStart` reading the prompt and answering with exit 78 | on the channel: `hooks: {runStart: {sandbox: {script: ..., stdin: prompt, "on": {"0": answer}}}}`, exit 0, no cut of the runtime's blocks (stdin no longer has them) |
+| `spec.hooks.<moment>: {script: ..., timeoutSeconds: N}` | `spec.hooks.<moment>: {sandbox: {script: ..., timeoutSeconds: N}}` |
+| `engine.forwardEnv: [NAME]` | `sandbox.forwardEnv: [NAME]` |
+
+A control script now gets every name the Agent declares, not a `forwardEnv` list.
+
 ### Engine
 
 `engine.type` (AgentProfile) or `spec.engine.type` (Agent) selects `opencode` (default) or `pi`. The sandbox image
@@ -470,14 +616,16 @@ The callback continues the session that started the job only if both runs use th
 session key (`routing.workspaceKey` and `routing.sessionKey` on both channels), and only while the
 session is open (`workspace.session.idleTimeoutSeconds`) or, with `persistence: s3` or `volume`, saved.
 
-A cron tick checks. A `cron` channel plus a `hooks.sessionStart` script that checks the job: exit 78 with
-no output skips the tick with no model call (with output, that output is the run's answer), exit 0 runs the agent with the script's stdout appended to the prompt. Every
-cron tick is a new session, so the hook runs on each one. Hooks are per Agent, so the script must exit 0
-for the other channels (`$ACH_CHANNEL` names the channel). It runs in the sandbox with no Secret
-(`engine.forwardEnv` takes literal values only), so it fits a status the job publishes without a
-credential, and it reaches the job's host only through a network rule in
-`spec.sandbox.openshell.policy`. With `delivery` on the cron channel, a skipped tick is POSTed with
-`state: skipped`.
+A cron tick checks. A `cron` channel with a `hooks.runStart.sandbox` script checks the job before the model is
+called. With `stdout: prompt` and `"on": {"0": continue, "78": skip}`:
+- Exit 78 skips the tick with no model call.
+- Exit 0 runs the agent with the script's stdout after the prompt.
+- Any other exit fails the tick.
+
+The hook belongs to the channel, so the other channels never run it. It runs in the sandbox with no Secret
+(`spec.sandbox.forwardEnv` takes literal values only), so it fits a status the job publishes without a
+credential. It reaches the job's host only through a network rule in `spec.sandbox.openshell.policy`. With
+`delivery` on the cron channel, a skipped tick is POSTed with `state: skipped`.
 
 ```yaml
 channels:
@@ -485,13 +633,15 @@ channels:
     type: cron
     cron: {schedule: "*/2 * * * *"}
     prompt: "Write the report for the finished job."
-hooks:
-  sessionStart:
-    script: |
-      [ "$ACH_CHANNEL" = job-check ] || exit 0
-      status=$(wget -qO- https://jobs.example.com/v1/latest)
-      echo "$status" | grep -q '"state": *"done"' || exit 78
-      echo "$status"
+    hooks:
+      runStart:
+        sandbox:
+          stdout: prompt
+          "on": {"0": continue, "78": skip}
+          script: |
+            status=$(wget -qO- https://jobs.example.com/v1/latest)
+            echo "$status" | grep -q '"state": *"done"' || exit 78
+            echo "$status"
 ```
 
 ## 7. An ACH Agent
@@ -564,12 +714,12 @@ above `0` the HOME stays in the sandbox, so the next message of that conversatio
 instead of restoring it from S3; with a `0` timeout it is deleted. Only once no session of the
 Workspace is running does `workspace.idleTimeoutSeconds` start; when it runs out the Workspace
 is committed and the sandbox deleted. `0` acts on the next lifecycle tick (about a second); a
-`sessionStart` gate that skips the run (exit 78) counts as the end of its work.
+run that a `runStart` hook ends counts as the end of its work.
 `workspace.idleTimeoutSeconds: -1` never deletes the sandbox for idleness.
 
 `workspace.idleTimeoutSeconds` is per Agent. `workspace.session.idleTimeoutSeconds`, when set, also
 applies to every channel; unset, a session takes the default of the channel it last ran on: `0` for
-`cron` and `webhook-script`, whose sessions never get a follow-up, and `60` for `a2a`, `openai`, `webhook` and
+`cron`, whose sessions never get a follow-up, and `60` for `a2a`, `openai`, `webhook` and
 `queue`. An Agent with a cron and a chat channel and `workspace.idleTimeoutSeconds: 0` then deletes
 the sandbox right after a tick, and a minute after the last chat message.
 
@@ -611,7 +761,7 @@ Recovery has limits:
 conversation its own sandbox, so every new conversation pays the full cold start. For a chat
 channel, a per-user key (`"{{ event.headers.x-litellm-user-id }}"`) sends a user's new conversations
 to their running sandbox; set `workspace.maxConcurrentSessions` to the channel concurrency. A user's
-conversations then share `/sandbox/ach/workspace`, and a channel with a `handoff` needs `workspaceKey: session`.
+conversations then share `/sandbox/ach/workspace`, and a channel with `files: handoff` needs `workspaceKey: session`.
 `maxConcurrentSessions` counts live sessions, idle ones whose engine is still up included, so the
 profile's memory must fit that many engines (opencode takes about 200 MiB each). At the limit a new
 conversation closes the longest-idle one as its idle timeout would: with `persistence: s3` or `volume`
@@ -711,10 +861,12 @@ theirs. Changing `type` on a live Agent starts every Workspace fresh: after a ch
 
 ### Accepted events and restarts
 
-The control keeps every event it acknowledged in agent storage until the event's run reaches a sandbox
-(a `webhook-script` event: until it finishes). After a restart the next control runs what is left, once,
-before it accepts new events. Channels `webhook`, `webhook-script`, `cron`, `queue` and `a2a`, and a resume,
-are kept. `openai` is not: its caller holds the connection and retries when it drops.
+The control keeps every event it acknowledged in agent storage until the event's run reaches a sandbox or a
+`runStart.control` hook ends it. It records the result of a run a control hook ended by invocation id for
+`limits.idempotencyWindowSeconds`, so a replayed event returns that result without running the hook again;
+a crash before the record runs the hook again. After a restart the next control runs what is left, once,
+before it accepts new events. Channels `webhook`, `cron`, `queue` and `a2a`, and a resume, are kept. `openai`
+is not: its caller holds the connection and retries when it drops.
 
 - It needs the operator's storage bucket. With none, an event still queued when the control stops is lost.
 - An entry older than `limits.maxInvocationSeconds` is dropped.

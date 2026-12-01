@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 import ach_runtime
 
-from ach_runtime.config.schema import HookBlock
+from ach_runtime.config.schema import HookBlock, LifecycleHook
 from ach_runtime.execution.app import create_app
 from ach_runtime.execution.auth import create_authenticated_app
 from ach_runtime.execution.service import ExecutionService
@@ -554,7 +554,7 @@ async def test_hydration_archive_installs_before_start(tmp_path: Path, public_co
     assert skills_link.resolve() == (home_context / "skills").resolve()
 
 
-def _hooked_client(tmp_path: Path, public_config_fixture, **hooks: HookBlock) -> TestClient:
+def _hooked_client(tmp_path: Path, public_config_fixture, **hooks: LifecycleHook) -> TestClient:
     service = ExecutionService(
         engine=FakeEngine(),
         sessions=SessionRegistry(tmp_path / "sessions"),
@@ -571,7 +571,7 @@ def _hooked_client(tmp_path: Path, public_config_fixture, **hooks: HookBlock) ->
 
 def test_workspace_start_hook_runs_in_the_workspace(tmp_path: Path, public_config_fixture) -> None:
     script = 'pwd > out.txt; echo "$ACH_WORKSPACE_RESTORED $ACH_MCP_URLS" >> out.txt'
-    client = _hooked_client(tmp_path, public_config_fixture, workspace_start=HookBlock(script=script))
+    client = _hooked_client(tmp_path, public_config_fixture, workspace_start=LifecycleHook(sandbox=HookBlock(script=script)))
     response = client.post("/workspace/hooks/start", json={"restored": True})
     assert response.status_code == 200, response.text
     assert response.json() == {"status": "ok"}
@@ -581,7 +581,7 @@ def test_workspace_start_hook_runs_in_the_workspace(tmp_path: Path, public_confi
 
 def test_workspace_stop_hook_runs(tmp_path: Path, public_config_fixture) -> None:
     client = _hooked_client(
-        tmp_path, public_config_fixture, workspace_stop=HookBlock(script="touch stopped")
+        tmp_path, public_config_fixture, workspace_stop=LifecycleHook(sandbox=HookBlock(script="touch stopped"))
     )
     response = client.post("/workspace/hooks/stop")
     assert response.status_code == 200, response.text
@@ -596,7 +596,7 @@ def test_workspace_hook_not_configured_is_skipped(tmp_path: Path, public_config_
 
 def test_workspace_hook_failure_is_502(tmp_path: Path, public_config_fixture) -> None:
     client = _hooked_client(
-        tmp_path, public_config_fixture, workspace_stop=HookBlock(script="echo nope >&2; exit 4")
+        tmp_path, public_config_fixture, workspace_stop=LifecycleHook(sandbox=HookBlock(script="echo nope >&2; exit 4"))
     )
     response = client.post("/workspace/hooks/stop")
     assert response.status_code == 502

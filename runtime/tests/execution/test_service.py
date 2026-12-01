@@ -8,15 +8,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 import ach_runtime.execution.service as service_module
-from ach_runtime.config.schema import HookBlock
+from ach_runtime.config.schema import HookBlock, LifecycleHook, SandboxRunStart
 from ach_runtime.engine.base import EngineReceipt, SnapshotManifest, finish_mcp_check, start_mcp_check
 from ach_runtime.config.schema import PromptBlock, SystemAch, SystemFile, SystemText
 from ach_runtime.execution.service import (
@@ -27,6 +29,7 @@ from ach_runtime.execution.service import (
 )
 from ach_runtime.execution.sessions import SessionHookFailed, SessionRegistry
 from ach_runtime.execution.wire import StartRequest
+from ach_runtime.hookrun import MAX_OUTPUT_BYTES
 
 
 class _Ambiguous(RuntimeError):
@@ -289,13 +292,49 @@ async def test_ambiguous_native_send_never_replays(tmp_path, public_config_fixtu
 
 
 def _with_session_start(public, script: str, timeout: int = 5):
-    return public.model_copy(
-        update={
-            "hooks": public.hooks.model_copy(
-                update={"session_start": HookBlock(script=script, timeoutSeconds=timeout)}
-            )
-        }
+    hook = LifecycleHook(sandbox=HookBlock(script=script, timeoutSeconds=timeout))
+    return public.model_copy(update={"hooks": public.hooks.model_copy(update={"session_start": hook})})
+
+
+def _with_run_start(public, script: str, **fields: object):
+    """`public` with a `runStart.sandbox` on the `webhook` channel `_request` uses."""
+    hook = SandboxRunStart.model_validate({"script": script, **fields})
+    return public.model_copy(update={"run_start": {"webhook": hook}})
+
+
+def _hooked_request(config_version: str, rendered: str = "do the thing", **overrides: object) -> StartRequest:
+    """A request whose prompt is the rendered prompt followed by a runtime block."""
+    return _request(
+        config_version, prompt=f"{rendered}\n\n<output_format>json</output_format>",
+        runStart={"prompt": rendered, "eventId": "ev-1", "eventEnv": {"ACH_EVENT_KIND": "push"}},
+        **overrides,
     )
+
+
+def _env_of(path: Path) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in path.read_text().splitlines() if "=" in line)
+
+
+_FACADE_CATALOG = {
+    "mcp": {"mcp-k8sgpt-ro": {"url": "http://facade/mcp/x", "headers": {"x-ach-facade-token": "tok"}}},
+}
+
+
+def _capturing(tmp_path: Path, public) -> tuple[ExecutionService, FakeEngine, list[str]]:
+    """A service whose invocation builder records the prompt the engine would get."""
+    prompts: list[str] = []
+
+    def build(request, public, workspace_dir):
+        prompts.append(request.prompt)
+        return _Invocation(request.invocation_id)
+
+    engine = FakeEngine()
+    service = ExecutionService(
+        engine=engine, sessions=SessionRegistry(tmp_path),
+        workspace_dir=tmp_path / "workspace", build_invocation=build,
+    )
+    service.configure(public)
+    return service, engine, prompts
 
 
 async def test_hook_failure_sends_zero_prompts(tmp_path, public_config_fixture):
@@ -307,7 +346,7 @@ async def test_hook_failure_sends_zero_prompts(tmp_path, public_config_fixture):
     assert engine.start_calls == []
     status = await service.status("inv-1")
     assert status.state == "failed"
-    assert "sessionStart exited 3" in status.error and "boom" in status.error
+    assert "sessionStart hook exited 3" in status.error and "boom" in status.error
     assert status.result["reporting"]["duration_ms"] >= 0
     assert status.result["reporting"]["usage"] is None
 
@@ -368,82 +407,40 @@ async def test_session_start_timeout_is_a_recorded_failed_run(tmp_path, public_c
     assert engine.start_calls == []
 
 
-async def test_session_start_exit_78_skips_the_engine(tmp_path, public_config_fixture):
+async def test_session_start_exit_78_fails_the_run(tmp_path, public_config_fixture):
+    """Lifecycle hooks pass or fail: 78 has no meaning of its own (spec §4.6)."""
     service, engine = _service(tmp_path, public_config_fixture)
     service.configure(_with_session_start(public_config_fixture, "exit 78"))
     started = await service.start(_request(public_config_fixture.config_version))
     assert started.run_id
     status = await service.status("inv-1")
-    assert status.state == "skipped"
-    assert status.error is None
-    assert status.result["reporting"]["duration_ms"] >= 0
+    assert (status.state, status.error) == ("failed", "sessionStart hook exited 78")
     assert engine.start_calls == []
-    # The session lock is released and the session is not marked started: the gate runs
-    # again for the next invocation of the same session.
+    # Not set up: the next invocation of the same session runs the hook again.
     await service.start(_request(public_config_fixture.config_version, invocation_id="inv-2"))
-    assert (await service.status("inv-2")).state == "skipped"
-    assert not service._sessions.get_or_create("se" * 16).started
+    assert (await service.status("inv-2")).state == "failed"
 
 
-async def test_session_start_exit_78_with_stdout_answers_without_the_engine(tmp_path, public_config_fixture):
+async def test_session_start_reads_an_empty_stdin(tmp_path, public_config_fixture):
+    (tmp_path / "workspace").mkdir()
     service, engine = _service(tmp_path, public_config_fixture)
-    service.configure(_with_session_start(public_config_fixture, "echo '  the answer  '; exit 78"))
+    service.configure(_with_session_start(public_config_fixture, 'cat > "$ACH_WORKSPACE/stdin.txt"'))
     await service.start(_request(public_config_fixture.config_version))
-    status = await service.status("inv-1")
-    assert status.state == "completed"
-    assert status.result["text"] == "the answer"
-    assert status.result["reporting"]["duration_ms"] >= 0
-    assert engine.start_calls == []
-
-
-async def test_session_start_reads_the_prompt_on_stdin(tmp_path, public_config_fixture):
-    service, _ = _service(tmp_path, public_config_fixture)
-    service.configure(_with_session_start(public_config_fixture, 'printf "drew: "; cat; exit 78'))
-    await service.start(_request(public_config_fixture.config_version))
-    status = await service.status("inv-1")
-    assert status.state == "completed"
-    assert status.result["text"] == "drew: do the thing"
-
-
-async def test_session_start_stdout_is_appended_to_the_prompt(tmp_path, public_config_fixture):
-    prompts: list[str] = []
-
-    def build(request, public, workspace_dir):
-        prompts.append(request.prompt)
-        return _Invocation(request.invocation_id)
-
-    engine = FakeEngine()
-    service = ExecutionService(
-        engine=engine, sessions=SessionRegistry(tmp_path),
-        workspace_dir=tmp_path / "workspace", build_invocation=build,
-    )
-    service.configure(_with_session_start(public_config_fixture, "echo 'NEW: Pod/a/b'"))
-    request = _request(public_config_fixture.config_version)
-    await service.start(request)
-    assert prompts == ["do the thing\n\nNEW: Pod/a/b\n"]
-    assert engine.start_calls == ["inv-1"]
-    # The admitted request is untouched: a retry with the same payload is still idempotent.
-    assert await service.start(request) is not None
+    assert (tmp_path / "workspace" / "stdin.txt").read_bytes() == b""
     assert engine.start_calls == ["inv-1"]
 
 
-async def test_session_start_empty_stdout_keeps_the_prompt(tmp_path, public_config_fixture):
-    prompts: list[str] = []
-
-    def build(request, public, workspace_dir):
-        prompts.append(request.prompt)
-        return _Invocation(request.invocation_id)
-
-    service = ExecutionService(
-        engine=FakeEngine(), sessions=SessionRegistry(tmp_path),
-        workspace_dir=tmp_path / "workspace", build_invocation=build,
+async def test_session_start_stdout_never_reaches_the_prompt(tmp_path, public_config_fixture):
+    service, engine, prompts = _capturing(
+        tmp_path, _with_session_start(public_config_fixture, "echo 'NEW: Pod/a/b'")
     )
-    service.configure(_with_session_start(public_config_fixture, "true"))
     await service.start(_request(public_config_fixture.config_version))
     assert prompts == ["do the thing"]
+    assert engine.start_calls == ["inv-1"]
 
 
-async def test_session_start_env_and_cwd(tmp_path, public_config_fixture):
+async def test_session_start_env_has_no_run_scope(tmp_path, public_config_fixture):
+    """sessionStart is a session-scope hook: no channel, event or routed keys (spec §4.3)."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     service, _ = _service(tmp_path, public_config_fixture)
@@ -451,21 +448,18 @@ async def test_session_start_env_and_cwd(tmp_path, public_config_fixture):
     service.configure(
         _with_session_start(public_config_fixture, script),
         catalog={
-            "mcp": {"mcp-k8sgpt-ro": {"url": "http://facade/mcp/x", "headers": {"x-ach-facade-token": "tok"}}},
+            **_FACADE_CATALOG,
             "providers": {public_config_fixture.model.type: {
                 "baseURL": "http://facade/model/v1", "headers": {"x-ach-facade-token": "tok"}}},
         },
     )
     await service.start(_request(public_config_fixture.config_version))
-    env = dict(
-        line.split("=", 1) for line in (workspace / "env.txt").read_text().splitlines() if "=" in line
-    )
+    env = _env_of(workspace / "env.txt")
+    for name in ("ACH_CHANNEL", "ACH_EVENT_ID", "ACH_INVOCATION_ID", "ACH_SESSION_REF",
+                 "ACH_WORKSPACE_KEY", "ACH_SESSION_KEY"):
+        assert name not in env
     assert env["ACH_WORKSPACE"] == str(workspace)
-    assert env["ACH_CHANNEL"] == "webhook"
-    assert env["ACH_INVOCATION_ID"] == "inv-1"
-    assert env["ACH_SESSION_REF"] == "se" * 16
-    assert env["ACH_WORKSPACE_KEY"] == "wk"
-    assert env["ACH_SESSION_KEY"] == "sk"
+    assert env["PATH"] == os.environ["PATH"]
     assert json.loads(env["ACH_MCP_URLS"]) == {"mcp-k8sgpt-ro": "http://facade/mcp/x"}
     assert json.loads(env["ACH_MCP_HEADERS"]) == {"mcp-k8sgpt-ro": {"x-ach-facade-token": "tok"}}
     assert env["ACH_MODEL_URL"] == "http://facade/model/v1"
@@ -667,23 +661,21 @@ async def test_cancel_stops_preparing_owner_before_prompt_submission(
         public = public_config_fixture.model_copy(
             update={
                 "hooks": public_config_fixture.hooks.model_copy(
-                    update={"session_start": HookBlock(script="true", timeoutSeconds=5)}
+                    update={"session_start": LifecycleHook(sandbox=HookBlock(script="true", timeoutSeconds=5))}
                 )
             }
         )
         service.configure(public)
 
-        async def _blocking_hook(hook, *, cwd, env, timeout_seconds=None, stdin=None):
+        async def _blocking_hook(hook, *, cwd, env, bound=None):
             entered.set()
             try:
                 await permit.wait()
             except asyncio.CancelledError:
-                # Mirrors the existing `sessions.run_hook` behavior (read-only, not
-                # edited here): a cancellation mid-hook is converted into
-                # `SessionHookFailed`, never re-raised as `CancelledError` (I2).
+                # A hook that turns its cancellation into SessionHookFailed must not win over cancel's own outcome (I2).
                 raise SessionHookFailed("session hook cancelled") from None
 
-        monkeypatch.setattr("ach_runtime.execution.service.run_gate_hook", _blocking_hook)
+        monkeypatch.setattr("ach_runtime.execution.service.run_hook", _blocking_hook)
 
     session_ref = "preparing-owner"
     lock = _ObservedLock()
@@ -1292,7 +1284,7 @@ async def test_real_snapshot_run_roundtrip(tmp_path, public_config_fixture) -> N
     manifest = await service.snapshot(request.session_ref)
 
     record = manifest.registry["runs"][0]
-    assert record["request"] == request.model_dump(by_alias=True, mode="json", exclude={"recovery_of"})
+    assert record["request"] == request.model_dump(by_alias=True, mode="json", exclude={"recovery_of", "run_start"})
     assert record["started"] == started.model_dump(by_alias=True, mode="json")
     assert record["runId"] == started.run_id
     assert record["state"] == "completed"
@@ -1737,7 +1729,7 @@ async def test_original_watchdog_claims_cleanup_despite_cancellation_resistant_o
         public = public_config_fixture.model_copy(
             update={
                 "hooks": public_config_fixture.hooks.model_copy(
-                    update={"session_start": HookBlock(script="true", timeoutSeconds=5)}
+                    update={"session_start": LifecycleHook(sandbox=HookBlock(script="true", timeoutSeconds=5))}
                 )
             }
         )
@@ -1745,7 +1737,7 @@ async def test_original_watchdog_claims_cleanup_despite_cancellation_resistant_o
 
         resisted_once = False
 
-        async def _resistant_hook(hook, *, cwd, env, timeout_seconds=None, stdin=None):
+        async def _resistant_hook(hook, *, cwd, env, bound=None):
             nonlocal resisted_once
             if resisted_once:
                 return
@@ -1755,7 +1747,7 @@ async def test_original_watchdog_claims_cleanup_despite_cancellation_resistant_o
                 await resistant_release.wait()
             await resistant_release.wait()
 
-        monkeypatch.setattr("ach_runtime.execution.service.run_gate_hook", _resistant_hook)
+        monkeypatch.setattr("ach_runtime.execution.service.run_hook", _resistant_hook)
 
     request = _request(
         public_config_fixture.config_version, session_ref=session_ref, deadline_seconds=0.05
@@ -1823,7 +1815,7 @@ async def test_release_waits_for_owner_join_not_just_engine_cancel(
     public = public_config_fixture.model_copy(
         update={
             "hooks": public_config_fixture.hooks.model_copy(
-                update={"session_start": HookBlock(script="true", timeoutSeconds=5)}
+                update={"session_start": LifecycleHook(sandbox=HookBlock(script="true", timeoutSeconds=5))}
             )
         }
     )
@@ -1831,7 +1823,7 @@ async def test_release_waits_for_owner_join_not_just_engine_cancel(
 
     resisted_once = False
 
-    async def _resistant_hook(hook, *, cwd, env, timeout_seconds=None, stdin=None):
+    async def _resistant_hook(hook, *, cwd, env, bound=None):
         nonlocal resisted_once
         if resisted_once:
             return
@@ -1841,7 +1833,7 @@ async def test_release_waits_for_owner_join_not_just_engine_cancel(
             await release_owner.wait()
         await release_owner.wait()
 
-    monkeypatch.setattr("ach_runtime.execution.service.run_gate_hook", _resistant_hook)
+    monkeypatch.setattr("ach_runtime.execution.service.run_hook", _resistant_hook)
 
     request = _request(
         public_config_fixture.config_version, session_ref=session_ref, deadline_seconds=60.0
@@ -2451,3 +2443,189 @@ async def test_run_restored_from_a_snapshot_is_observed(tmp_path, public_config_
         "error": "lost",
     })
     assert (await service.status(request.invocation_id)).observed is True
+
+
+async def test_run_start_stdout_goes_between_the_rendered_prompt_and_the_runtime_blocks(
+    tmp_path, public_config_fixture
+):
+    service, engine, prompts = _capturing(
+        tmp_path, _with_run_start(public_config_fixture, "echo 'NEW: Pod/a/b'", stdout="prompt")
+    )
+    request = _hooked_request(public_config_fixture.config_version)
+    await service.start(request)
+    assert prompts == ["do the thing\n\nNEW: Pod/a/b\n\n\n<output_format>json</output_format>"]
+    assert engine.start_calls == ["inv-1"]
+    # The admitted request is untouched: a retry with the same payload is still idempotent.
+    assert await service.start(request) is not None
+    assert engine.start_calls == ["inv-1"]
+
+
+async def test_run_start_logged_stdout_never_reaches_the_prompt(tmp_path, public_config_fixture):
+    service, engine, prompts = _capturing(tmp_path, _with_run_start(public_config_fixture, "echo hi"))
+    request = _hooked_request(public_config_fixture.config_version)
+    await service.start(request)
+    assert prompts == [request.prompt]
+
+
+async def test_run_start_answer_reads_only_the_rendered_prompt(tmp_path, public_config_fixture):
+    service, engine = _service(tmp_path, public_config_fixture)
+    service.configure(_with_run_start(
+        public_config_fixture, 'printf "drew: "; cat', stdin="prompt", on={"0": "answer"}))
+    started = await service.start(_hooked_request(public_config_fixture.config_version))
+    assert started.run_id
+    status = await service.status("inv-1")
+    assert status.state == "completed"
+    assert (status.result["text"], status.result["source"]) == ("drew: do the thing", "hook")
+    assert status.result["reporting"]["duration_ms"] >= 0
+    assert engine.start_calls == []
+
+
+async def test_run_start_stdin_none_reads_end_of_file(tmp_path, public_config_fixture):
+    service, _ = _service(tmp_path, public_config_fixture)
+    service.configure(_with_run_start(public_config_fixture, "cat; echo end", on={"0": "answer"}))
+    await service.start(_hooked_request(public_config_fixture.config_version))
+    assert (await service.status("inv-1")).result["text"] == "end"
+
+
+async def test_run_start_skip_ends_the_run_with_nothing_for_the_caller(tmp_path, public_config_fixture):
+    service, engine = _service(tmp_path, public_config_fixture)
+    service.configure(_with_run_start(public_config_fixture, "exit 78", on={"0": "continue", "78": "skip"}))
+    await service.start(_hooked_request(public_config_fixture.config_version))
+    status = await service.status("inv-1")
+    assert (status.state, status.error) == ("skipped", None)
+    assert "text" not in status.result
+    assert engine.start_calls == []
+
+
+@pytest.mark.parametrize(("script", "fields", "error"), [
+    ("echo boom >&2; exit 3", {}, "runStart.sandbox exited 3: boom"),
+    ("echo boom >&2; exit 4", {"on": {"0": "continue", "4": "fail"}}, "runStart.sandbox exited 4: boom"),
+    ("true", {"on": {"0": "answer"}}, "runStart.sandbox answered with empty stdout"),
+    ("sleep 30", {"timeoutSeconds": 1}, "runStart.sandbox timed out after 1s"),
+    (f"head -c {MAX_OUTPUT_BYTES + 1} /dev/zero | tr '\\0' x", {"stdout": "prompt"},
+     f"runStart.sandbox stdout exceeds {MAX_OUTPUT_BYTES} bytes"),
+])
+async def test_run_start_failures_fail_the_run(tmp_path, public_config_fixture, script, fields, error):
+    service, engine = _service(tmp_path, public_config_fixture)
+    service.configure(_with_run_start(public_config_fixture, script, **fields))
+    await service.start(_hooked_request(public_config_fixture.config_version))
+    status = await service.status("inv-1")
+    assert (status.state, status.error) == ("failed", error)
+    assert engine.start_calls == []
+
+
+async def test_run_start_runs_only_when_the_request_carries_its_context(tmp_path, public_config_fixture):
+    """A resume carries no `runStart`: the hook does not run (spec §4.2)."""
+    (tmp_path / "workspace").mkdir()
+    service, engine = _service(tmp_path, public_config_fixture)
+    service.configure(_with_run_start(public_config_fixture, 'touch "$ACH_WORKSPACE/ran"'))
+    await service.start(_request(public_config_fixture.config_version))
+    assert engine.start_calls == ["inv-1"]
+    assert not (tmp_path / "workspace" / "ran").exists()
+
+
+async def test_run_start_env_has_the_run_scope(tmp_path, public_config_fixture):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    service, _ = _service(tmp_path, public_config_fixture)
+    service.configure(
+        _with_run_start(public_config_fixture, 'env > "$ACH_WORKSPACE/env.txt"; pwd > "$ACH_WORKSPACE/cwd.txt"'),
+        catalog=_FACADE_CATALOG,
+    )
+    await service.start(_hooked_request(public_config_fixture.config_version))
+    env = _env_of(workspace / "env.txt")
+    assert {name: env[name] for name in (
+        "ACH_CHANNEL", "ACH_EVENT_ID", "ACH_EVENT_KIND", "ACH_INVOCATION_ID", "ACH_WORKSPACE_KEY", "ACH_SESSION_KEY",
+    )} == {
+        "ACH_CHANNEL": "webhook", "ACH_EVENT_ID": "ev-1", "ACH_EVENT_KIND": "push",
+        "ACH_INVOCATION_ID": "inv-1", "ACH_WORKSPACE_KEY": "wk", "ACH_SESSION_KEY": "sk",
+    }
+    assert "ACH_SESSION_REF" not in env
+    assert env["ACH_WORKSPACE"] == str(workspace)
+    assert json.loads(env["ACH_MCP_URLS"]) == {"mcp-k8sgpt-ro": "http://facade/mcp/x"}
+    session_home = service._sessions.get_or_create("se" * 16).home
+    assert (workspace / "cwd.txt").read_text().strip() == str(session_home)
+
+
+async def test_session_start_runs_once_even_when_no_run_reached_the_engine(tmp_path, public_config_fixture):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    service, engine = _service(tmp_path, public_config_fixture)
+    public = _with_run_start(
+        _with_session_start(public_config_fixture, 'echo x >> "$ACH_WORKSPACE/setup.log"'),
+        "exit 78", on={"78": "skip"},
+    )
+    service.configure(public)
+    for invocation_id in ("inv-1", "inv-2"):
+        await service.start(_hooked_request(public.config_version, invocation_id=invocation_id))
+        assert (await service.status(invocation_id)).state == "skipped"
+    assert (workspace / "setup.log").read_text() == "x\n"
+    assert engine.start_calls == []
+    assert (await service.session_info("se" * 16))["initialized"] is False
+
+
+async def test_a_session_from_before_the_setup_marker_counts_as_set_up(tmp_path, public_config_fixture):
+    home = SessionRegistry(tmp_path).get_or_create("se" * 16).home
+    (home / ".ach-session-started").touch()
+    service, engine = _service(tmp_path, public_config_fixture)
+    service.configure(_with_session_start(public_config_fixture, "exit 1"))
+    await service.start(_request(public_config_fixture.config_version))
+    assert engine.start_calls == ["inv-1"]
+
+
+async def test_a_session_without_a_session_start_hook_is_set_up_at_once(tmp_path, public_config_fixture):
+    service, _ = _service(tmp_path, public_config_fixture)
+    service.configure(_with_run_start(public_config_fixture, "exit 78", on={"78": "skip"}))
+    await service.start(_hooked_request(public_config_fixture.config_version))
+    service.configure(_with_run_start(
+        _with_session_start(public_config_fixture, "exit 1"), "exit 78", on={"78": "skip"}))
+    await service.start(_hooked_request(public_config_fixture.config_version, invocation_id="inv-2"))
+    assert (await service.status("inv-2")).state == "skipped"
+
+
+async def test_a_session_whose_engine_never_started_is_not_resumed(tmp_path, public_config_fixture):
+    from ach_runtime.execution import snapshots
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    service, _ = _service(tmp_path, public_config_fixture)
+    public = _with_run_start(public_config_fixture, "exit 78", on={"78": "skip"})
+    restore = LifecycleHook(sandbox=HookBlock(script='touch "$ACH_WORKSPACE/restored"'))
+    service.configure(public.model_copy(
+        update={"hooks": public.hooks.model_copy(update={"session_restore": restore})}))
+    await service.start(_hooked_request(public.config_version))
+    assert await snapshots.resume_session(service, "se" * 16) == "fresh"
+    assert not (workspace / "restored").exists()
+
+
+def _v0817_start_request():
+    """`StartRequest` as release 0.8.17 parsed it: strict, extra keys forbidden, no `runStart`."""
+    from pydantic import create_model
+
+    from ach_runtime.execution.wire import _WireModel
+
+    fields = {
+        name: (info.annotation, info)
+        for name, info in StartRequest.model_fields.items()
+        if name != "run_start"
+    }
+    return create_model("StartRequestV0817", __base__=_WireModel, **fields)
+
+
+@pytest.mark.parametrize("hooked", [False, True])
+async def test_snapshot_registry_keeps_run_start_only_when_set(hooked, tmp_path, public_config_fixture) -> None:
+    """A snapshot of a run without `runStart` restores on 0.8.17 (spec §7 rollback boundary)."""
+    service, _ = _service(tmp_path, public_config_fixture)
+    if hooked:
+        service.configure(_with_run_start(public_config_fixture, "true"))
+    request = (_hooked_request if hooked else _request)(public_config_fixture.config_version)
+    await service.start(request)
+    await asyncio.sleep(0)
+    saved = (await service.snapshot(request.session_ref)).registry["runs"][0]["request"]
+    assert ("runStart" in saved) is hooked
+    legacy = _v0817_start_request()
+    if hooked:
+        with pytest.raises(ValidationError):
+            legacy.model_validate_json(json.dumps(saved))
+    else:
+        assert legacy.model_validate_json(json.dumps(saved)).invocation_id == request.invocation_id

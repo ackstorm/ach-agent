@@ -51,10 +51,8 @@ type EngineSpec struct {
 	// +optional
 	// +kubebuilder:validation:Enum=opencode;pi
 	Type *string `json:"type,omitempty"`
-	// ForwardEnv selects literal-valued names from the merged env to the engine subprocess
-	// (contract §5). Only literal values are permitted — a name resolving to a secretKeyRef,
-	// a reserved name or a name absent from the merged env is a configuration error
-	// (agentrender.Render), not a silent drop.
+	// ForwardEnv is the old form: refused by the operator (reason RemovedFields), deleted in
+	// the next release. Use sandbox.forwardEnv.
 	// +optional
 	ForwardEnv []string `json:"forwardEnv,omitempty"`
 	// DenyTools names native engine tools (e.g. question, execute, websearch, webfetch)
@@ -177,8 +175,8 @@ type WorkspaceVolumeSpec struct {
 // WorkspaceSessionSpec is workspace.session (contract §7). Pointer fields: per-field merge.
 type WorkspaceSessionSpec struct {
 	// IdleTimeoutSeconds saves and closes a session this long after its last run; 0 does it
-	// as soon as the run ends. Unset, it depends on the channel of that run: 0 for cron and
-	// webhook-script, 60 for the others.
+	// as soon as the run ends. Unset, it depends on the channel of that run: 0 for cron, 60
+	// for the others.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	IdleTimeoutSeconds *int64 `json:"idleTimeoutSeconds,omitempty"`
@@ -206,7 +204,7 @@ type WorkspaceSpec struct {
 	ShutdownTimeoutSeconds *int64 `json:"shutdownTimeoutSeconds,omitempty"`
 	// MaxConcurrentSessions bounds the live sessions in a Workspace: running ones and idle
 	// ones whose engine is still up. A session that needs room closes the longest-idle one.
-	// A handoff with a shared destination requires this to be 1 (contract §6).
+	// A channel with hooks.runStart.control.files: handoff requires this to be 1.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	MaxConcurrentSessions *int64 `json:"maxConcurrentSessions,omitempty"`
@@ -331,6 +329,11 @@ type OpenShellSpec struct {
 type ProfileSandboxSpec struct {
 	// +kubebuilder:validation:Required
 	OpenShell OpenShellSpec `json:"openshell"`
+	// ForwardEnv selects literal-valued names from the merged env for the sandbox of every Agent
+	// of the profile that sets none: the engine and the sandbox hooks get them. A secretKeyRef, a
+	// reserved name or a name absent from the merged env is a configuration error.
+	// +optional
+	ForwardEnv []string `json:"forwardEnv,omitempty"`
 }
 
 // AgentProfileSpec is how its Agents run: the control pod, the sandbox and the runtime defaults

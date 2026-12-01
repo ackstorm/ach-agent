@@ -107,6 +107,7 @@ def _admission(
     channel_concurrency: dict[str, int] | None = None,
     max_concurrent_scripts: int | None = None,
     rate_limits: dict[str, ChannelRateLimit] | None = None,
+    control_hook_channels: set[str] | None = None,
     alarm=None,
 ) -> Admission:
     options = {}
@@ -122,6 +123,7 @@ def _admission(
         workspace_max_concurrent_sessions=workspace_max_concurrent_sessions,
         channel_concurrency=channel_concurrency,
         rate_limits=rate_limits,
+        control_hook_channels=control_hook_channels,
         clock=clock,
         runner=runner,
         alarm=alarm,
@@ -2164,6 +2166,90 @@ def test_a_finished_script_is_forgotten_only_after_it_was_recorded() -> None:
         assert await accepting is ticket
         await _wait_until(lambda: journal.ops == ["record", "forget"])
         assert journal.records == [(ticket.invocation_id, "script")]
+        await admission.close()
+
+    asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------------------
+# runStart.control channels: channel permit and lane at admission, sandbox permits on entry
+# ---------------------------------------------------------------------------
+
+
+def test_control_hook_runs_for_two_projects_while_every_review_permit_is_held() -> None:
+    """Spec §5.6: a runStart.control runs under its channel permit and its lane only; the global
+    and workspace permits are taken when the run enters the sandbox."""
+    async def scenario() -> None:
+        review_gate = asyncio.Event()
+        answered: list[str] = []
+        entered: list[str] = []
+
+        async def runner(routed_event: RoutedEvent, ticket: AdmissionTicket) -> None:
+            ticket.mark_started()
+            if routed_event.channel == "review":
+                await review_gate.wait()
+            elif routed_event.event_id.startswith("register"):
+                answered.append(routed_event.event_id)  # the hook answered: no sandbox
+            else:
+                await ticket.enter_sandbox()
+                entered.append(routed_event.event_id)
+
+        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
+        admission = _admission(runner, clock=clock, max_concurrent_invocations=2,
+                               channel_concurrency={"review": 2, "register": 2},
+                               control_hook_channels={"register"})
+        reviews = [admission.admit(_routed(f"review-{i}", channel="review", session_key=f"mr:{i}"))
+                   for i in range(2)]
+        await _wait_until(lambda: all(t.started.done() for t in reviews))
+
+        projects = [admission.admit(_routed(f"register-{p}", channel="register",
+                                            workspace_key=f"gitlab:register:{p}", session_key="register"))
+                    for p in (1, 2)]
+        await asyncio.wait_for(asyncio.gather(*(t.completed for t in projects)), 1)
+        assert sorted(answered) == ["register-1", "register-2"]
+
+        sandbox = admission.admit(_routed("continue-3", channel="register",
+                                          workspace_key="gitlab:register:3", session_key="register"))
+        await _wait_until(lambda: sandbox.started.done())
+        await asyncio.sleep(POLL * 5)
+        assert entered == [], "entering the sandbox waits for a global permit"
+        review_gate.set()
+        await asyncio.wait_for(sandbox.completed, 1)
+        assert entered == ["continue-3"]
+        await _wait_until(lambda: admission.queued_total == 0)
+        assert admission._global_sem._value == 2 and admission._sandbox_held == set()
+        await admission.close()
+
+    asyncio.run(scenario())
+
+
+def test_enter_sandbox_gives_up_at_the_deadline_and_frees_the_channel_permit() -> None:
+    async def scenario() -> None:
+        alarms: list[str] = []
+        hold = asyncio.Event()
+
+        async def runner(routed_event: RoutedEvent, ticket: AdmissionTicket) -> None:
+            ticket.mark_started()
+            if routed_event.channel == "review":
+                await hold.wait()
+            else:
+                await ticket.enter_sandbox()
+
+        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
+        admission = _admission(runner, clock=clock, max_concurrent_invocations=1,
+                               control_hook_channels={"register"},
+                               alarm=lambda reason, _ticket: alarms.append(reason))
+        review = admission.admit(_routed("review-1", channel="review"))
+        await _wait_until(lambda: review.started.done())
+        register = admission.admit(_routed("register-1", channel="register",
+                                           workspace_key="gitlab:register:1", session_key="register"))
+        await _wait_until(lambda: register.started.done())
+        clock.advance(601)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(register.completed, 1)
+        assert alarms == ["deadline exceeded while waiting for permits"]
+        assert admission._channel_sem("register")._value == 1
+        hold.set()
         await admission.close()
 
     asyncio.run(scenario())

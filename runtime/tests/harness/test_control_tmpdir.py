@@ -13,7 +13,7 @@ from ach_runtime.channels.event import Event, RoutedEvent
 from ach_runtime.config.schema import ScriptBlock
 from ach_runtime.harness import lifecycle
 from ach_runtime.harness.admission import AdmissionTicket
-from ach_runtime.harness.handoff import run_handoff
+from ach_runtime.harness.runstart import run_control_hook
 from ach_runtime.harness.scripts import run_webhook_script
 from ach_runtime.storage import s3
 
@@ -36,12 +36,13 @@ def test_control_writers_stay_under_tmpdir(monkeypatch, tmp_path: Path) -> None:
         ticket = AdmissionTicket("inv", "ach", "3fa0b3b2-9c7a-4e1d-8a2f-6d1c0e9b4a77", "w" * 64, "s" * 64,
                                  routed, datetime.now(UTC) + timedelta(seconds=20),
                                  loop.create_future(), loop.create_future())
-        # control._run_handoff hands run_handoff a workspace inside a TemporaryDirectory.
-        with tempfile.TemporaryDirectory(prefix="ach-handoff-") as temporary:
+        # control._attempt hands run_control_hook a staging dir inside a TemporaryDirectory.
+        with tempfile.TemporaryDirectory(prefix="ach-runstart-") as temporary:
             handoff_out = Path(temporary) / "out"
-            cfg = SimpleNamespace(script=_PROBE, env={"OUT": str(handoff_out)}, secret_env={},
-                                  timeout_seconds=5, destination="handoff", scope="event")
-            await run_handoff(cfg, routed.event, ticket, Path(temporary) / "workspace", environ=environ)
+            cfg = SimpleNamespace(script=_PROBE, timeout_seconds=5, stdin="none", on={"0": "continue"}, files=None)
+            declared = SimpleNamespace(env={"OUT": str(handoff_out)}, secret_env={})
+            await run_control_hook(cfg, prompt="", event=routed.event, routed=routed, ticket=ticket,
+                                   declared=declared, environ=environ, staging=Path(temporary))
             handoff = handoff_out.read_text()
         script_out = tmp / "script-out"
         script = ScriptBlock.model_validate({"script": _PROBE, "env": {"OUT": str(script_out)}, "timeoutSeconds": 5})

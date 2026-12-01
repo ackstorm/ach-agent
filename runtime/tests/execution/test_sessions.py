@@ -8,15 +8,19 @@ import asyncio
 
 import pytest
 
-from ach_runtime.config.schema import HookBlock
+from ach_runtime.config.schema import HookBlock, LifecycleHook
 from ach_runtime.execution.sessions import (
-    MAX_HOOK_OUTPUT_BYTES,
+    SESSION_STARTED_MARKER,
     SessionHookFailed,
     redact_facade_tokens,
     SessionRegistry,
-    run_gate_hook,
     run_hook,
 )
+from ach_runtime.hookrun import MAX_OUTPUT_BYTES
+
+
+def _hook(script: str, timeout: int = 120) -> LifecycleHook:
+    return LifecycleHook(sandbox=HookBlock(script=script, timeoutSeconds=timeout))
 
 
 def test_traversal_and_absolute_refs_cannot_escape_root(tmp_path) -> None:
@@ -45,48 +49,22 @@ def test_same_ref_always_maps_to_the_same_home(tmp_path) -> None:
 
 async def test_hook_timeout_kills_the_whole_process_group(tmp_path) -> None:
     marker = tmp_path / "escaped"
-    hook = HookBlock(
-        script=f"(sleep 5; touch {marker}) & disown; sleep 30",
-        timeoutSeconds=1,
-    )
-    with pytest.raises(SessionHookFailed):
-        await run_hook(hook, cwd=tmp_path, env={})
-    await asyncio.sleep(1.5)
+    with pytest.raises(SessionHookFailed, match="hook timed out"):
+        await run_hook(_hook(f"(sleep 2; touch {marker}) & sleep 30", 1), cwd=tmp_path, env={})
+    await asyncio.sleep(2.5)
     assert not marker.exists(), "a backgrounded grandchild must not outlive a rejected hook"
 
 
 async def test_hook_output_is_bounded(tmp_path) -> None:
-    hook = HookBlock(script="yes | head -c 10000000; exit 1", timeoutSeconds=10)
+    hook = _hook("yes | head -c 10000000; exit 1", 10)
     with pytest.raises(SessionHookFailed) as excinfo:
         await run_hook(hook, cwd=tmp_path, env={})
     assert len(str(excinfo.value)) < 200_000
 
 
-async def test_gate_hook_returns_exit_code_and_stdout(tmp_path) -> None:
-    result = await run_gate_hook(HookBlock(script="echo hi; echo oops >&2; exit 78"), cwd=tmp_path, env={})
-    assert (result.returncode, result.stdout, result.stderr) == (78, "hi\n", "oops\n")
-
-
-async def test_gate_hook_rejects_oversized_stdout(tmp_path) -> None:
-    script = f"head -c {MAX_HOOK_OUTPUT_BYTES + 1} /dev/zero | tr '\\0' x"
-    with pytest.raises(SessionHookFailed, match="exceeds"):
-        await run_gate_hook(HookBlock(script=script), cwd=tmp_path, env={})
-
-
-async def test_gate_hook_accepts_stdout_at_the_cap(tmp_path) -> None:
-    script = f"head -c {MAX_HOOK_OUTPUT_BYTES} /dev/zero | tr '\\0' x"
-    result = await run_gate_hook(HookBlock(script=script), cwd=tmp_path, env={})
-    assert len(result.stdout) == MAX_HOOK_OUTPUT_BYTES
-
-
-async def test_gate_hook_timeout_fails(tmp_path) -> None:
-    with pytest.raises(SessionHookFailed, match="timed out"):
-        await run_gate_hook(HookBlock(script="sleep 30", timeoutSeconds=1), cwd=tmp_path, env={})
-
-
 async def test_plain_hook_tolerates_large_stdout(tmp_path) -> None:
-    script = f"head -c {MAX_HOOK_OUTPUT_BYTES * 2} /dev/zero"
-    await run_hook(HookBlock(script=script), cwd=tmp_path, env={})
+    script = f"head -c {MAX_OUTPUT_BYTES * 2} /dev/zero"
+    await run_hook(_hook(script), cwd=tmp_path, env={})
 
 
 
@@ -105,14 +83,14 @@ def test_redaction_keeps_other_hex_digests() -> None:
 async def test_hook_failure_message_redacts_facade_tokens(tmp_path) -> None:
     token = "workspace-1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     with pytest.raises(SessionHookFailed) as excinfo:
-        await run_hook(HookBlock(script=f"echo '{token}' >&2; exit 2"), cwd=tmp_path, env={})
+        await run_hook(_hook(f"echo '{token}' >&2; exit 2"), cwd=tmp_path, env={})
     assert token not in str(excinfo.value)
     assert "hook exited 2" in str(excinfo.value)
 
 
 async def test_hook_failure_message_names_the_exit_code(tmp_path) -> None:
     with pytest.raises(SessionHookFailed) as excinfo:
-        await run_hook(HookBlock(script="exit 2"), cwd=tmp_path, env={})
+        await run_hook(_hook("exit 2"), cwd=tmp_path, env={})
     assert "hook exited 2" in str(excinfo.value)
 
 
@@ -121,13 +99,32 @@ async def test_hook_timeout_covers_a_process_that_closed_its_pipes(tmp_path) -> 
     started_at = asyncio.get_running_loop().time()
     with pytest.raises(SessionHookFailed, match="timed out"):
         await run_hook(
-            HookBlock(script="exec >/dev/null 2>&1; sleep 30", timeoutSeconds=1),
+            _hook("exec >/dev/null 2>&1; sleep 30", 1),
             cwd=tmp_path,
             env={},
         )
     assert asyncio.get_running_loop().time() - started_at < 10
 
 
-async def test_gate_hook_that_ignores_a_large_stdin_still_finishes(tmp_path):
-    result = await run_gate_hook(HookBlock(script="echo done"), cwd=tmp_path, env={}, stdin=b"x" * 1_000_000)
-    assert (result.returncode, result.stdout.strip()) == (0, "done")
+async def test_lifecycle_hook_reads_an_empty_stdin(tmp_path) -> None:
+    await run_hook(_hook("cat > got"), cwd=tmp_path, env={})
+    assert (tmp_path / "got").read_bytes() == b""
+
+
+async def test_lifecycle_hook_runs_under_sh_eu(tmp_path) -> None:
+    with pytest.raises(SessionHookFailed, match="hook exited"):
+        await run_hook(_hook('echo "$NOT_SET_ANYWHERE"'), cwd=tmp_path, env={})
+
+
+async def test_bound_caps_the_hook_timeout(tmp_path) -> None:
+    with pytest.raises(SessionHookFailed, match="timed out after 1s"):
+        await run_hook(_hook("sleep 30", 120), cwd=tmp_path, env={}, bound=1)
+
+
+def test_set_up_counts_either_marker(tmp_path) -> None:
+    registry = SessionRegistry(tmp_path)
+    fresh, old, new = (registry.get_or_create(ref) for ref in ("fresh", "old", "new"))
+    (old.home / SESSION_STARTED_MARKER).touch()  # a session from before the setup marker
+    registry.mark_set_up(new)
+    assert (fresh.set_up, old.set_up, new.set_up) == (False, True, True)
+    assert not new.started  # the engine's readiness stays its own marker

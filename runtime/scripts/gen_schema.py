@@ -49,11 +49,10 @@ SCHEMA_PATH = (
 # lookaround. Non-capturing groups `(?:...)`, alternation, anchors and character classes are
 # all ordinary RE2 and used freely.
 #
-# Only three things remain genuinely outside JSON Schema's reach, regex dialect aside: (1)
-# the configVersion digest itself — needs computation, not a structural check; (2) real filesystem
-# containment/symlink resolution for handoff.destination — the contract already defers this
-# to the handoff implementation, not to config validation; (3) workspace.session.retentionDays
-# <= workspace.persistence.retentionDays — a comparison between two values.
+# Only two things remain genuinely outside JSON Schema's reach, regex dialect aside: (1) the
+# configVersion digest itself — needs computation, not a structural check; (2)
+# workspace.session.retentionDays <= workspace.persistence.retentionDays — a comparison
+# between two values.
 
 
 def _nonempty_non_whitespace_string() -> dict:
@@ -82,28 +81,6 @@ def _engine_env_property_names_schema() -> dict:
     }
 
 
-def _handoff_destination_schema() -> dict:
-    # Nonempty, not absolute, no NUL, no ".." path segment, and not a pure dot/slash spelling
-    # of the Workspace root itself — but "..." (three literal dots, an ordinary directory
-    # name) must NOT be caught by that last rule: `PurePosixPath` only ever drops a
-    # component that is EXACTLY "." (and leaves ".." alone), it is not a generic
-    # "starts with dot" rule. Each condition is its own unanchored-or-anchored `not`
-    # pattern — not one PCRE lookahead chain — so every single pattern is plain RE2.
-    return {
-        "type": "string",
-        "minLength": 1,
-        "allOf": [
-            _not_matching(r"^/"),  # not absolute
-            _not_matching(r"\x00"),  # no NUL byte anywhere
-            _not_matching(r"(?:^|/)\.\.(?:/|$)"),  # no ".." path segment anywhere
-            _not_matching(r"^(?:\.?/)*\.?$"),  # not a pure "/"-joined ""/"." collapse to root
-            # fix-2 gap B: minLength/path conditions alone admitted "   " — Python's check is
-            # `.strip()`-based, same unanchored-substring-search trick as RoutingBlock's "\S".
-            {"pattern": r"\S"},
-        ],
-    }
-
-
 def _patch_routing_block(defs: dict) -> None:
     routing = defs["RoutingBlock"]["properties"]
     for key in ("workspaceKey", "sessionKey"):
@@ -112,13 +89,6 @@ def _patch_routing_block(defs: dict) -> None:
 
 def _patch_engine_block(defs: dict) -> None:
     defs["EngineBlock"]["properties"]["env"]["propertyNames"] = _engine_env_property_names_schema()
-
-
-def _patch_handoff_block(defs: dict) -> None:
-    defs["HandoffBlock"]["properties"]["destination"] = {
-        **_handoff_destination_schema(),
-        "title": defs["HandoffBlock"]["properties"]["destination"].get("title", "Destination"),
-    }
 
 
 def _not_null() -> dict:
@@ -131,8 +101,9 @@ _ALL_CHANNEL_BLOCKS = ("webhook", "cron", "queue", "a2a", "openai", "script")
 def _patch_channel_config(defs: dict) -> None:
     """Mirror `ChannelConfig._check_type_block_coherence` (schema.py) in full: required
     transport block per type, every foreign block forced null, `webhook-script`'s nested
-    `webhook.gitlabEvents` requirement and its `prompt`/`handoff` prohibition, and `webhook`'s
-    restriction to the conversational GitLab event kinds (`CONVERSATIONAL_GITLAB_EVENTS`).
+    `webhook.gitlabEvents` requirement and its `prompt`/`hooks` prohibition, and `webhook`'s
+    restriction to the conversational GitLab event kinds (`CONVERSATIONAL_GITLAB_EVENTS`) unless
+    `routing.sessionKey` is set.
     """
     channel = defs["ChannelConfig"]
     required_by_type = {
@@ -173,7 +144,7 @@ def _patch_channel_config(defs: dict) -> None:
             # generic non-null `source` constraint the fields loop above already set.
             then["properties"]["source"] = {"const": "gitlab"}
             # The required "webhook" block must itself carry gitlabEvents; webhook-script
-            # forbids prompt/handoff (routed project/system events have no conversational
+            # forbids prompt/hooks (routed project/system events have no conversational
             # target for those to apply to).
             then["properties"]["webhook"] = _merge_webhook_constraint(
                 {
@@ -182,19 +153,26 @@ def _patch_channel_config(defs: dict) -> None:
                 }
             )
             then["properties"]["prompt"] = {"type": "null"}
-            then["properties"]["handoff"] = {"type": "null"}
+            then["properties"]["hooks"] = {"type": "null"}
             then["properties"]["rateLimit"] = {"type": "null"}
             then["properties"]["retryLostRuns"] = {"type": "null"}
         if type_ == "webhook":
-            # If gitlabEvents is present at all, every entry must be a conversational kind —
-            # project/system kinds belong to webhook-script (schema.py's `extra` check).
-            then["properties"]["webhook"] = _merge_webhook_constraint(
+            # Project/system kinds carry no merge request or issue: a webhook channel lists them
+            # only with routing.sessionKey (schema.py's `extra` check); else conversational kinds.
+            then["anyOf"] = [
                 {
-                    "properties": {
+                    "required": ["routing"],
+                    "properties": {"routing": {
+                        "type": "object", "required": ["sessionKey"],
+                        "properties": {"sessionKey": {"type": "string"}},
+                    }},
+                },
+                {
+                    "properties": {"webhook": {"properties": {
                         "gitlabEvents": {"items": {"enum": sorted(CONVERSATIONAL_GITLAB_EVENTS)}}
-                    }
-                }
-            )
+                    }}},
+                },
+            ]
         if type_ == "openai":
             then["properties"]["routing"] = {
                 "anyOf": [
@@ -208,23 +186,18 @@ def _patch_channel_config(defs: dict) -> None:
 
 def _patch_shared_handoff_requires_single_session(schema: dict) -> None:
     """Mirror `RuntimeConfig._shared_handoff_requires_single_session` (schema.py): a channel
-    handoff always replaces the shared Workspace directory, so any channel carrying one
-    forces `workspace.maxConcurrentSessions == 1`.
+    whose `hooks.runStart.control.files` is `handoff` replaces the shared Workspace directory,
+    so it forces `workspace.maxConcurrentSessions == 1`.
     """
+
+    def requires(key: str, inner: dict) -> dict:
+        return {"type": "object", "required": [key], "properties": {key: inner}}
+
+    handoff_channel = requires("hooks", requires("runStart", requires("control", requires(
+        "files", {"const": "handoff"}))))
     schema.setdefault("allOf", []).append(
         {
-            "if": {
-                "required": ["channels"],
-                "properties": {
-                    "channels": {
-                        "contains": {
-                            "type": "object",
-                            "required": ["handoff"],
-                            "properties": {"handoff": {"not": {"type": "null"}}},
-                        }
-                    }
-                },
-            },
+            "if": {"required": ["channels"], "properties": {"channels": {"contains": handoff_channel}}},
             "then": {
                 "properties": {
                     "workspace": {"type": "object", "properties": {"maxConcurrentSessions": {"const": 1}}}
@@ -232,6 +205,13 @@ def _patch_shared_handoff_requires_single_session(schema: dict) -> None:
             },
         }
     )
+
+
+def _patch_run_start_on(defs: dict) -> None:
+    """`on` keys are canonical exit codes. Pydantic exports the key pattern as
+    `patternProperties`, which still admits any other key: forbid them."""
+    for name in ("ControlRunStart", "SandboxRunStart"):
+        defs[name]["properties"]["on"]["additionalProperties"] = False
 
 
 def _patch_persistence_block(defs: dict) -> None:
@@ -248,9 +228,9 @@ def generate() -> str:
     defs = schema["$defs"]
     _patch_routing_block(defs)
     _patch_engine_block(defs)
-    _patch_handoff_block(defs)
     _patch_channel_config(defs)
     _patch_persistence_block(defs)
+    _patch_run_start_on(defs)
     _patch_shared_handoff_requires_single_session(schema)
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

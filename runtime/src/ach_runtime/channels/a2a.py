@@ -237,6 +237,7 @@ QUEUED_TEXT = "Queued behind an earlier request in this conversation."
 STARTING_TEXT = "Starting the agent, this can take a few seconds..."
 HEARTBEAT_TEXT = "Still working..."
 RUN_LOST = "The agent restarted and this request's run was lost. Send it again."
+NOT_RUN = "The agent did not run for this request."
 
 
 def _outcome_status(result: Any, failure: str | None = None) -> tuple[str, str]:
@@ -244,7 +245,7 @@ def _outcome_status(result: Any, failure: str | None = None) -> tuple[str, str]:
     if not isinstance(result, RunStatus):
         return "failed", "Invocation failed"
     if result.state == "skipped":
-        return "rejected", "skipped by sessionStart"
+        return "rejected", NOT_RUN
     if result.state != "completed":
         return "failed", result.error or "Invocation failed"
     raw_text = result.result.get("text") if isinstance(result.result, dict) else None

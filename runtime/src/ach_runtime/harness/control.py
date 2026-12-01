@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -25,9 +26,10 @@ from starlette.routing import Mount
 
 from ach_runtime import __version__
 from ach_runtime.channels.event import Event, RoutedEvent
+from ach_runtime.channels.routing import route
 from ach_runtime.config.public import ExecutionBootstrap, PublicConfig, public_config
-from ach_runtime.config.schema import AchServer, HeaderLiteral, HeaderValue, RuntimeConfig, SecretAlias
-from ach_runtime.execution.wire import CancelRequest, RunStatus, StartRequest
+from ach_runtime.config.schema import AchServer, ControlRunStart, HeaderLiteral, HeaderValue, RuntimeConfig, SecretAlias
+from ach_runtime.execution.wire import CancelRequest, RunStartContext, RunStatus, StartRequest
 from ach_runtime.facades._memory_client import (
     TOOLS_SPEC,
     excluded_mcp_server_ids,
@@ -50,6 +52,7 @@ from ach_runtime.harness.admission import (
     RecoveredRun,
     ScriptAdmissionTicket,
     WorkspaceOwnerLost,
+    _journal_call,
 )
 from ach_runtime.harness.refs import invocation_digest
 from ach_runtime.harness.result_delivery import ResultDelivery
@@ -67,7 +70,8 @@ from ach_runtime.harness.hydrate import (
 from ach_runtime.harness.hosted import HostedSource
 from ach_runtime.harness.keys import Exchange, KeySource
 from ach_runtime.harness.lifecycle import Lifecycle
-from ach_runtime.harness.handoff import run_handoff
+from ach_runtime.harness.handoff import _event_env
+from ach_runtime.harness.runstart import ControlOutcome, run_control_hook
 from ach_runtime.harness.skills import SkillsError, fetch_skills
 from ach_runtime.harness.scripts import run_webhook_script
 from ach_runtime.harness.transfer import put_archive
@@ -288,6 +292,8 @@ class Control:
     _recovery_outcomes: dict[str, asyncio.Future] = field(default_factory=dict, repr=False)
     # Accepted events kept until their run reached a sandbox; None without operator storage.
     journal: EventJournal | None = field(default=None, repr=False)
+    # This attempt's prompt base and runStart.control staged dir, by invocation id, for _prepare.
+    _hook_inputs: dict[str, tuple[str, Path | None]] = field(default_factory=dict, repr=False)
 
     async def _owned_live(self, claim: str) -> bool:
         # No I/O (spec 6.3). The only wait is for adoption of the units that already run: a
@@ -513,7 +519,7 @@ class Control:
             status, body = await self._mini_json(
                 endpoint, "POST", f"/workspace/hooks/{phase}",
                 {"restored": restored} if phase == "start" else None,
-                timeout=hook.timeout_seconds + 10,
+                timeout=hook.sandbox.timeout_seconds + 10,
             )
         finally:
             self._hook_endpoints.pop(key, None)
@@ -660,7 +666,18 @@ class Control:
         task = self._recovery_outcomes.get(invocation_id)
         if task is not None:
             return await asyncio.shield(task)
-        return self.finished_runs.get(invocation_id)
+        status = self.finished_runs.get(invocation_id)
+        # A run its runStart.control ended has no unit: its durable record is the outcome.
+        return status if status is not None else await self._recorded_result(invocation_id)
+
+    async def _recorded_result(self, invocation_id: str) -> RunStatus | None:
+        if self.journal is None:
+            return None
+        try:
+            return await self.journal.result(invocation_id)
+        except Exception:  # noqa: BLE001 - unreadable: treated as no record, the hook may run again
+            log.warning("run result record not read (invocation %s)", invocation_id, exc_info=True)
+            return None
 
     def recovering(self, invocation_id: str) -> bool:
         """Whether this control took `invocation_id` over at startup: adopted or replayed."""
@@ -692,6 +709,14 @@ class Control:
                 alarm("journal_unavailable", invocation_id=entry.invocation_id)
                 self.admission.forget(entry.invocation_id)
                 continue
+            recorded = await self._recorded_result(entry.invocation_id)
+            if recorded is not None:
+                # Its runStart.control ended it before the restart: that result, never the hook again.
+                self.finished_runs[entry.invocation_id] = recorded
+                if self.result_delivery is not None:
+                    self.result_delivery.send(recorded.channel, entry.invocation_id, recorded, None)
+                self.admission.forget(entry.invocation_id)
+                continue
             if not reached_a_sandbox(entry.invocation_id) and not adopted_all:
                 # A deferred adoption may still register this entry's run: wait before running it again.
                 await self.manager.wait_deferred_adoptions(timeout=limit)
@@ -700,10 +725,15 @@ class Control:
                 self.admission.forget(entry.invocation_id)
                 continue
             try:
+                routed = entry.routed_event
                 if entry.kind == "script":
-                    await self.admission.accept_script(entry.event, accepted_at=entry.accepted_at)
-                    continue
-                ticket = await self.admission.accept(entry.routed_event, rate_limited=False,
+                    # A webhook-script event of the previous release, stored without routed keys:
+                    # routed as its channel routes today, same invocation id and acceptance time.
+                    channel = next((c for c in self.config.channels if c.name == entry.event.channel), None)
+                    if channel is None:
+                        raise WorkspaceAssemblyUnavailable("journaled channel is no longer configured")
+                    routed = route(entry.event, channel)
+                ticket = await self.admission.accept(routed, rate_limited=False,
                                                      accepted_at=entry.accepted_at)
             except Exception as exc:  # noqa: BLE001 - the entry stays for the next control
                 log.warning("journal entry not replayed (invocation %s): %s", entry.invocation_id, exc)
@@ -731,6 +761,33 @@ class Control:
         async with self.lifecycle.operation(endpoint.ref.workspace_ref):
             return await self._prepare(ticket, endpoint)
 
+    def _render_prompt_base(self, ticket: AdmissionTicket) -> str:
+        """The invocation's prompt before any runtime block: the channel's template rendered, else
+        the payload's text, else the payload as JSON; a resume's own text. Rendered once per
+        attempt, before runStart.control (its `stdin: prompt`)."""
+        routed = ticket.routed_event
+        event = routed.event
+        if event.type == RESUME_EVENT_TYPE:
+            return str(event.payload["text"])
+        channel = next((c for c in self.config.channels if c.name == routed.channel), None)
+        if channel is None:
+            raise WorkspaceAssemblyUnavailable("admitted channel is no longer configured")
+        if channel.prompt:
+            return _render_prompt(channel.prompt, {
+                "payload": event.payload,
+                "event": {"id": event.event_id, "channel": event.channel, "type": event.type, **event.context},
+                "internal": {
+                    "channel": {"name": channel.name, "type": channel.type, "source": channel.source or ""},
+                    "agent": {"name": self.config.agent.name},
+                    "event": {"id": event.event_id},
+                    "session": {"key": routed.session_key},
+                    "memory": {"bank": ""},
+                },
+            })
+        if event.payload.get("text"):
+            return str(event.payload["text"])
+        return json.dumps(event.payload, ensure_ascii=False, sort_keys=True)
+
     async def _prepare(self, ticket: AdmissionTicket, endpoint: WorkspaceEndpoint):
         from ach_runtime.execution.wire import StartRequest
 
@@ -746,28 +803,19 @@ class Control:
             item.download_url for item in (*self.catalog.skills, *self.catalog.prompts, *self.catalog.artifacts)
         ):
             await self._transfer_context(ticket, endpoint)
-        # A resume runs in the session that already holds the handoff.
-        if channel.handoff is not None and event.type != RESUME_EVENT_TYPE:
-            await self._run_handoff(channel.handoff, event, ticket, endpoint)
-        context: dict[str, Any] = {
-            "payload": event.payload,
-            "event": {"id": event.event_id, "channel": event.channel, "type": event.type, **event.context},
-            "internal": {
-                "channel": {"name": channel.name, "type": channel.type, "source": channel.source or ""},
-                "agent": {"name": self.config.agent.name},
-                "event": {"id": event.event_id},
-                "session": {"key": routed.session_key},
-                "memory": {"bank": ""},
-            },
-        }
-        if event.type == RESUME_EVENT_TYPE:
-            prompt = str(event.payload["text"])
-        elif channel.prompt:
-            prompt = _render_prompt(channel.prompt, context)
-        elif event.payload.get("text"):
-            prompt = str(event.payload["text"])
-        else:
-            prompt = json.dumps(event.payload, ensure_ascii=False, sort_keys=True)
+        # What this attempt's runStart.control rendered and staged; a run without one renders here.
+        base, staged = self._hook_inputs.get(ticket.invocation_id, (None, None))
+        if staged is not None:
+            await self._ship_handoff(staged, endpoint)
+            # Shipped: the clone leaves the control pod's disk now, not when the run ends.
+            shutil.rmtree(staged, ignore_errors=True)
+            self._hook_inputs[ticket.invocation_id] = (base, None)
+        prompt = base if base is not None else self._render_prompt_base(ticket)
+        run_start = None
+        hooks = channel.hooks.run_start if channel.hooks is not None else None
+        if hooks is not None and hooks.sandbox is not None and event.type != RESUME_EVENT_TYPE:
+            # runStart.sandbox's trigger, with the prompt before any runtime block; a resume runs none.
+            run_start = RunStartContext(prompt=prompt, eventId=event.event_id, eventEnv=_event_env(event))
         if event.type == RESUME_EVENT_TYPE:
             recovery_of = str(event.payload["recoveryOf"])
         else:
@@ -812,7 +860,7 @@ class Control:
             workspaceKey=routed.workspace_key, sessionKey=routed.session_key,
             configVersion=self.public.config_version, prompt=prompt,
             deadlineAt=ticket.deadline_at, memoryAvailable=memory_available,
-            informUser=inform_user, recoveryOf=recovery_of,
+            informUser=inform_user, recoveryOf=recovery_of, runStart=run_start,
         )
         self._prepared[ticket.invocation_id] = (endpoint, request)
         return request
@@ -878,16 +926,11 @@ class Control:
             if result.get("status") != "imported" or result.get("sessionRef") != ticket.session_ref:
                 raise WorkspaceAssemblyUnavailable("mini-harness did not confirm context hydration")
 
-    async def _run_handoff(self, cfg: Any, event: Any, ticket: AdmissionTicket,
-                           endpoint: WorkspaceEndpoint) -> None:
+    async def _ship_handoff(self, staged: Path, endpoint: WorkspaceEndpoint) -> None:
+        """Replace the workspace's `handoff/` with what runStart.control staged (`files: handoff`)."""
         with tempfile.TemporaryDirectory(prefix="ach-handoff-") as temporary:
-            root = Path(temporary) / "workspace"
-            root.mkdir()
-            environ = dict(os.environ)
-            environ.update(getattr(self, "_private_env", {}))
-            await run_handoff(cfg, event, ticket, root, environ=environ)
             archive = Path(temporary) / "handoff.tar.gz"
-            _, cancelled, error = await _run_owned(pack, root, archive, max_bytes=512 * 1024**2)
+            _, cancelled, error = await _run_owned(pack, staged, archive, max_bytes=512 * 1024**2)
             if cancelled:
                 raise asyncio.CancelledError()
             if error:
@@ -899,7 +942,7 @@ class Control:
             result = await put_archive(
                 self.mini_client, endpoint, self._headers(endpoint),
                 "/execution/v1/workspace/handoff", chunks(),
-                params={"destination": cfg.destination}, on_mismatch=self.manager.report_lost,
+                params={"destination": "handoff"}, on_mismatch=self.manager.report_lost,
             )
             if result.get("status") != "imported":
                 raise WorkspaceAssemblyUnavailable("mini-harness did not confirm handoff import")
@@ -979,7 +1022,99 @@ class Control:
             and ticket.deadline_at > _clock()
         )
 
+    def _control_hook(self, channel_name: str) -> ControlRunStart | None:
+        channel = next((c for c in self.config.channels if c.name == channel_name), None)
+        hooks = channel.hooks.run_start if channel is not None and channel.hooks is not None else None
+        return hooks.control if hooks is not None else None
+
     async def _attempt(self, event: RoutedEvent, ticket: AdmissionTicket) -> RunStatus:
+        """One attempt: the channel's runStart.control, then the sandbox unless the hook ended the
+        run. A lost-run retry is a new attempt and runs the hook again; a resume runs none."""
+        hook = self._control_hook(event.channel)
+        if hook is None:
+            return await self._start_and_observe(event, ticket)
+        if event.event.type == RESUME_EVENT_TYPE:
+            # A resume runs no runStart, yet runs in the sandbox: it takes the sandbox permits.
+            await ticket.enter_sandbox()
+            return await self._start_and_observe(event, ticket)
+        if ticket.invocation_id not in self._retrying:
+            # The same event back within the idempotency window (a redelivery after a crash):
+            # its recorded result answers it, the hook does not run again.
+            recorded = await self._recorded_result(ticket.invocation_id)
+            if recorded is not None:
+                ticket.mark_started()
+                if not ticket.completed.done():
+                    ticket.completed.set_result(recorded)
+                return recorded
+        with tempfile.TemporaryDirectory(prefix="ach-runstart-") as staging:
+            base = self._render_prompt_base(ticket)
+            environ = dict(os.environ)
+            environ.update(self._private_env)
+            outcome = await self._unless_cancelled(ticket, run_control_hook(
+                hook, prompt=base, event=event.event, routed=event, ticket=ticket,
+                declared=self.config.control_env, environ=environ, staging=Path(staging),
+            ))
+            if outcome.action != "continue":
+                return await self._finish_in_control(ticket, event, outcome)
+            self._raise_if_cancelled(ticket)
+            await ticket.enter_sandbox()
+            self._hook_inputs[ticket.invocation_id] = (base, outcome.staged)
+            try:
+                return await self._start_and_observe(event, ticket)
+            finally:
+                self._hook_inputs.pop(ticket.invocation_id, None)
+
+    def _raise_if_cancelled(self, ticket: AdmissionTicket) -> None:
+        if ticket.invocation_id in self.cancel_requested:
+            self.cancel_requested.discard(ticket.invocation_id)
+            raise RuntimeError("cancelled by the caller")
+
+    async def _unless_cancelled(self, ticket: AdmissionTicket, work: Any) -> Any:
+        """Await `work`, cancelling it (its script's process group is killed) when the caller
+        cancels the run meanwhile."""
+        task = asyncio.ensure_future(work)
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=0.25)
+                if done:
+                    return task.result()
+                if ticket.invocation_id in self.cancel_requested:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+                    self._raise_if_cancelled(ticket)
+        finally:
+            if not task.done():
+                task.cancel()
+
+    async def _finish_in_control(self, ticket: AdmissionTicket, routed: RoutedEvent,
+                                 outcome: ControlOutcome) -> RunStatus:
+        """The one terminal path of a run its runStart.control answered, skipped or failed: no
+        sandbox; both admission futures settle (`started` successfully, a declared failure too)."""
+        state = {"answer": "completed", "skip": "skipped"}.get(outcome.action, "failed")
+        status = RunStatus(
+            invocationId=ticket.invocation_id, channel=routed.channel,
+            workspaceRef=ticket.workspace_ref, sessionRef=ticket.session_ref, runId=None,
+            configVersion=self.public.config_version, deadlineAt=ticket.deadline_at, state=state,
+            error=outcome.error if state == "failed" else None,
+            result={"text": outcome.text, "source": "hook"} if state == "completed" else None,
+            workspaceKey=routed.workspace_key, sessionKey=routed.session_key,
+            # No unit holds this outcome: this control delivers it, whatever its stop state.
+            observed=True,
+        )
+        if self.journal is not None:
+            # Before `completed` settles, which forgets the journal entry: a replay of the entry
+            # finds this result and does not run the hook again.
+            expires_at = _clock() + timedelta(seconds=self.config.limits.idempotency_window_seconds)
+            await _journal_call("record_result", ticket.invocation_id,
+                                self.journal.record_result(ticket.invocation_id, status, expires_at=expires_at))
+        self._record_run(status, status, None, routed.event)
+        ticket.mark_started()
+        if not ticket.completed.done():
+            ticket.completed.set_result(status)
+        return status
+
+    async def _start_and_observe(self, event: RoutedEvent, ticket: AdmissionTicket) -> RunStatus:
         from ach_runtime.execution.wire import StartRequest
 
         started = None
@@ -1486,6 +1621,7 @@ async def assemble(
     control.cancel_requested = set()
     control._retrying = set()
     control._recovery_outcomes = {}
+    control._hook_inputs = {}
     control.facade_transport = facade_transport
     control.facade_clients = []
     control._prepared, control._started_run, control._stopping = {}, {}, False
@@ -1513,6 +1649,11 @@ async def assemble(
             for channel in config.channels
             if channel.rate_limit is not None
         },
+        control_hook_channels=[
+            channel.name for channel in config.channels
+            if channel.hooks is not None and channel.hooks.run_start is not None
+            and channel.hooks.run_start.control is not None
+        ],
         clock=_clock, runner=control.run_and_deliver, alarm=_alarm,
     )
     control.admission.journal = control.journal
@@ -1603,6 +1744,9 @@ def _public_wire(public: Any) -> dict[str, Any]:
     # Sent only when set: an older execution pod's filter has no `include`.
     if not public.capability.filter.include.tools:
         wire["capability"]["filter"].pop("include", None)
+    # Sent only when a channel has hooks.runStart.sandbox: an older execution pod rejects the key.
+    if public.run_start is None:
+        wire.pop("runStart", None)
     return wire
 
 

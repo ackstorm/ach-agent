@@ -23,7 +23,7 @@ def _config():
     wire = json.loads(FIXTURE.read_text())
     wire["workspace"]["persistence"] = {"type": "none"}
     wire["artifacts"]["enabled"] = False
-    wire["channels"][0].pop("handoff", None)
+    wire["channels"][0].pop("hooks", None)
     wire["channels"][0]["prompt"] = "Hello {{ payload.title }}"
     wire["infrastructure"] = {}  # the agent role supplies the loopback default
     wire["configVersion"] = compute_config_version(wire)
@@ -71,7 +71,7 @@ async def test_a_configured_facade_endpoint_is_kept(tmp_path) -> None:
     wire = json.loads(FIXTURE.read_text())
     wire["workspace"]["persistence"] = {"type": "none"}
     wire["artifacts"]["enabled"] = False
-    wire["channels"][0].pop("handoff", None)
+    wire["channels"][0].pop("hooks", None)
     wire["channels"][0]["prompt"] = "Hello {{ payload.title }}"
     wire["infrastructure"] = {"facadeEndpoint": "http://host.docker.internal:8081/facades"}
     wire["configVersion"] = compute_config_version(wire)

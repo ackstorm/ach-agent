@@ -396,3 +396,40 @@ async def test_a_webhook_script_event_is_journaled_before_its_202(tmp_path: Path
     assert journal.records == [(response.json()["task_id"], "script")]
     await asyncio.wait_for(next(iter(admission._tickets.values())).completed, 2)
     await admission.close()
+
+
+async def test_a_push_reaches_the_registrar_webhook_channel_routed_per_project() -> None:
+    channel = ChannelConfig.model_validate({
+        "name": "gitlab-register-hook", "type": "webhook", "source": "gitlab",
+        "routing": {"sessionKey": "register"},
+        "webhook": {"auth": {"type": "none"}, "gitlabEvents": ["push", "merge_request"]},
+        "hooks": {"runStart": {"control": {"script": "echo registered", "on": {"0": "answer"}}}},
+    })
+    seen: list = []
+
+    async def runner(event, ticket):
+        seen.append(event)
+        ticket.mark_started()
+
+    config = SimpleNamespace(channels=[channel], agent=SimpleNamespace(name="test-agent"),
+                             identity_environment="test-env")
+    admission = Admission(
+        namespace="ns", agent_uid="3fa0b3b2-9c7a-4e1d-8a2f-6d1c0e9b4a77",
+        max_concurrent_invocations=1, max_queued_total=4, idempotency_window_seconds=1,
+        max_invocation_seconds=20, workspace_max_concurrent_sessions=1,
+        channel_concurrency={"gitlab-register-hook": 1}, clock=lambda: datetime.now(timezone.utc), runner=runner,
+    )
+    app = create_app(SimpleNamespace(config=config, admission=admission, _stopping=False))
+    app.state.ready = True
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://control") as client:
+        response = await client.post(
+            "/channels/gitlab-register-hook/events", headers={"X-Gitlab-Event-UUID": "push-1"},
+            json={"object_kind": "push", "project_id": 42,
+                  "project": {"id": 42, "path_with_namespace": "team/service"}, "user_username": "alice"},
+        )
+    assert response.status_code == 202
+    await asyncio.wait_for(next(iter(admission._tickets.values())).completed, 2)
+    [routed] = seen
+    assert (routed.event.type, routed.workspace_key, routed.session_key) == (
+        "push", "gitlab:gitlab-register-hook:42", "register")
+    await admission.close()

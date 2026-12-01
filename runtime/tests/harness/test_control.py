@@ -27,8 +27,7 @@ from ach_runtime.harness.workspaces import (
 from fake_host import FakeHost
 
 
-def _config(*, handoff: bool = False, hooks: dict | None = None, persistence: bool = False,
-            retry_lost_runs: bool = True):
+def _config(*, hooks: dict | None = None, persistence: bool = False, retry_lost_runs: bool = True):
     wire = json.loads((Path(__file__).parents[1] / "config/fixtures/pr-review-runtime.json").read_text())
     wire["workspace"]["persistence"] = {"type": "s3", "retentionDays": 90} if persistence else {"type": "none"}
     wire["artifacts"]["enabled"] = False
@@ -36,10 +35,26 @@ def _config(*, handoff: bool = False, hooks: dict | None = None, persistence: bo
     channel["prompt"] = "Review {{ payload.title | default(\"untitled\") }} for {{ internal.agent.name }}"
     if not retry_lost_runs:
         channel["retryLostRuns"] = False
-    if not handoff:
-        channel.pop("handoff", None)
+    channel.pop("hooks", None)
     if hooks:
         wire["hooks"].update(hooks)
+    wire["configVersion"] = compute_config_version(wire)
+    return parse_config(wire)
+
+
+def _hook_config(run_start: dict, **channel):
+    """The fixture Agent whose channel has `hooks.runStart = run_start`; `channel` overrides its fields."""
+    wire = json.loads((Path(__file__).parents[1] / "config/fixtures/pr-review-runtime.json").read_text())
+    wire["workspace"]["persistence"] = {"type": "none"}
+    wire["artifacts"]["enabled"] = False
+    configured = wire["channels"][0]
+    configured.pop("handoff", None)
+    configured["prompt"] = "Review {{ payload.title | default(\"untitled\") }}"
+    configured["hooks"] = {"runStart": run_start}
+    configured.update(channel)
+    if "control" in run_start:
+        wire["controlEnv"] = {"env": {"GREETING": "hello"},
+                              "secretEnv": {"HOOK_TOKEN": {"env": "ACH_SECRET_HOOK_TOKEN"}}}
     wire["configVersion"] = compute_config_version(wire)
     return parse_config(wire)
 
@@ -914,9 +929,9 @@ async def test_prepare_workspace_exclusion_is_scoped(monkeypatch) -> None:
     release_a = asyncio.Event()
     calls_a = 0
 
-    async def hold_a(self, cfg, event, ticket, endpoint):
+    async def hold_a(self, endpoint):
         nonlocal calls_a
-        if ticket.workspace_ref == "a" * 64:
+        if endpoint.ref.workspace_ref == "a" * 64:
             calls_a += 1
             if calls_a == 1:
                 entered_a.set()
@@ -935,10 +950,10 @@ async def test_prepare_workspace_exclusion_is_scoped(monkeypatch) -> None:
         raise AssertionError(request.url)
 
     control = await assemble(
-        _config(handoff=True), environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
+        _config(), environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
         ach_transport=httpx.MockTransport(_catalog_handler), mini_transport=httpx.MockTransport(mini),
     )
-    monkeypatch.setattr("ach_runtime.harness.control.Control._run_handoff", hold_a)
+    monkeypatch.setattr("ach_runtime.harness.control.Control.configure_workspace", hold_a)
     deadline = datetime.now(timezone.utc) + timedelta(seconds=30)
 
     def inputs(key: str, pod: str):
@@ -973,14 +988,16 @@ async def test_prepare_workspace_exclusion_is_scoped(monkeypatch) -> None:
         await control.close()
 
 
-async def test_handoff_static_destination_and_failure(monkeypatch) -> None:
+async def test_a_control_hook_continue_ships_its_staged_files_as_the_handoff(monkeypatch) -> None:
+    import gzip
+    import io
+    import tarfile
+
     seen: list[httpx.Request] = []
-    async def fake_handoff(cfg, event, ticket, workspace, *, environ):
-        (workspace / "payload.txt").write_text("checkout")
-    monkeypatch.setattr("ach_runtime.harness.control.run_handoff", fake_handoff)
+
     async def mini(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/sessions":  # the inventory read before a session starts
-            return httpx.Response(200, headers={"X-ACH-Instance-Id": request.headers.get("x-ach-instance-id", "")}, json=[])
+            return httpx.Response(200, headers={"X-ACH-Instance-Id": "pod-1"}, json=[])
         seen.append(request)
         if request.url.path == "/configure":
             data = json.loads(request.content)
@@ -988,65 +1005,169 @@ async def test_handoff_static_destination_and_failure(monkeypatch) -> None:
                                   json={"configVersion": data["public"]["configVersion"]})
         return httpx.Response(200, headers={"X-ACH-Instance-Id": "pod-1"}, json={"status": "imported"})
 
-    control = await assemble(
-        _config(handoff=True), environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
-        ach_transport=httpx.MockTransport(_catalog_handler), mini_transport=httpx.MockTransport(mini),
-    )
-    routed = RoutedEvent(Event("delivery", "gitlab-mr-review", "merge_request", "gitlab", payload={}), "w", "s")
-    ticket = AdmissionTicket("i", control.config.agent.namespace, control.config.agent.uid,
-                             "a" * 64, "b" * 64, routed, datetime.now(timezone.utc),
-                             asyncio.get_running_loop().create_future(), asyncio.get_running_loop().create_future())
-    endpoint = WorkspaceEndpoint(WorkspaceRef(control.config.agent.namespace,
-                                              control.config.agent.uid, "a" * 64),
-                                "workspace", "pod-1", "http://mini")
+    config = _hook_config({"control": {"script": 'printf checkout > "$ACH_HANDOFF_DIR/payload.txt"',
+                                       "files": "handoff"}})
+    control = await assemble(config, environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
+                             ach_transport=httpx.MockTransport(_catalog_handler),
+                             mini_transport=httpx.MockTransport(mini))
+    ticket = _memory_ticket(control.config, "inv-handoff")
+    endpoint = _memory_endpoint(control.config)
+    completed = _observed_run(control, state="completed", invocation_id=ticket.invocation_id)
+    staged: list[Path] = []
+
+    async def start(ticket):
+        staged.append(control._hook_inputs[ticket.invocation_id][1])
+        await control.prepare(ticket, endpoint)
+        return Started(invocationId=ticket.invocation_id, sessionRef=ticket.session_ref, runId="run-1",
+                       configVersion=control.public.config_version)
+
+    async def observe(self, endpoint, expected, **_kwargs):
+        return completed
+
+    monkeypatch.setattr(control.delivery, "start", start)
+    monkeypatch.setattr(Control, "_observe_run", observe)
     try:
-        request = await control.prepare(ticket, endpoint)
-        assert request.invocation_id == ticket.invocation_id
-        assert (request.workspace_key, request.session_key) == ("w", "s")
+        assert await control.run(ticket.routed_event, ticket) is completed
         handoff = next(req for req in seen if req.url.path == "/execution/v1/workspace/handoff")
         assert dict(handoff.url.params) == {"destination": "handoff"}
-        import gzip
-        import io
-        import tarfile
         with tarfile.open(fileobj=io.BytesIO(gzip.decompress(handoff.content)), mode="r:") as archive:
-            assert "./payload.txt" in archive.getnames()
             assert archive.extractfile("./payload.txt").read() == b"checkout"
+        assert not staged[0].exists() and ticket.invocation_id not in control._hook_inputs
     finally:
         await control.close()
 
 
-async def test_handoff_failure_prevents_started(monkeypatch) -> None:
-    seen = []
-    async def fail(*args, **kwargs):
-        raise TimeoutError("hook timed out")
-    monkeypatch.setattr("ach_runtime.harness.control.run_handoff", fail)
-    async def mini(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/sessions":  # the inventory read before a session starts
-            return httpx.Response(200, headers={"X-ACH-Instance-Id": request.headers.get("x-ach-instance-id", "")}, json=[])
-        seen.append(request.url.path)
-        if request.url.path == "/configure":
-            data = json.loads(request.content)
-            return httpx.Response(200, headers={"X-ACH-Instance-Id": "pod-1"},
-                                  json={"configVersion": data["public"]["configVersion"]})
-        return httpx.Response(200, headers={"X-ACH-Instance-Id": "pod-1"}, json={})
-    config = _config(handoff=True)
-    control = await assemble(config, environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
-                             ach_transport=httpx.MockTransport(_catalog_handler), mini_transport=httpx.MockTransport(mini))
-    routed = RoutedEvent(Event("event", "gitlab-mr-review", "merge_request", "gitlab"), "w", "s")
-    ticket = AdmissionTicket("i", config.agent.namespace, config.agent.uid, "a"*64, "b"*64, routed,
-                             datetime.now(timezone.utc)+timedelta(seconds=30),
-                             asyncio.get_running_loop().create_future(), asyncio.get_running_loop().create_future())
-    endpoint = WorkspaceEndpoint(WorkspaceRef(config.agent.namespace, config.agent.uid, "a"*64),
-                                 "workspace", "pod-1", "http://mini")
-    async def endpoint_for_ticket(_ticket):
-        return endpoint
-    control.delivery._endpoint = endpoint_for_ticket
+async def test_a_control_hook_answer_ends_the_run_in_control(monkeypatch) -> None:
+    control = await _control(_hook_config({"control": {"script": 'printf "done %s" "$ACH_EVENT_ID"',
+                                                       "on": {"0": "answer"}}}))
+    control.result_delivery = _RecordingDelivery()
+    ticket = _memory_ticket(control.config, "inv-answer")
+
+    async def no_sandbox(_ticket):
+        raise AssertionError("an answered run never starts a sandbox")
+
+    monkeypatch.setattr(control.delivery, "start", no_sandbox)
     try:
-        with pytest.raises(TimeoutError):
-            await control.delivery.start(ticket)
-        assert "/start" not in seen
+        status = await control.run_and_deliver(ticket.routed_event, ticket)
+        assert (status.state, status.result, status.run_id, status.observed) == (
+            "completed", {"text": "done inv-answer", "source": "hook"}, None, True)
+        assert ticket.started.result() is None and ticket.completed.result() is status
+        assert control.result_delivery.sends == [("gitlab-mr-review", "inv-answer", status, None)]
     finally:
         await control.close()
+
+
+@pytest.mark.parametrize("script, on, state", [
+    ("exit 78", {"0": "continue", "78": "skip"}, "skipped"),
+    ('echo "no access with $HOOK_TOKEN" >&2; exit 3', {"0": "continue"}, "failed"),
+])
+async def test_a_control_hook_skip_or_fail_settles_both_futures_without_a_sandbox(
+    script, on, state, monkeypatch
+) -> None:
+    control = await _control(_hook_config({"control": {"script": script, "on": on}}))
+    control._private_env["ACH_SECRET_HOOK_TOKEN"] = "fake-control-secret-value"
+    ticket = _memory_ticket(control.config, f"inv-{state}")
+
+    async def no_sandbox(_ticket):
+        raise AssertionError("a hook-ended run never starts a sandbox")
+
+    monkeypatch.setattr(control.delivery, "start", no_sandbox)
+    try:
+        status = await control.run(ticket.routed_event, ticket)
+        assert status.state == state and status.result is None
+        # A rejected `started` would leave a queue message pending for redelivery.
+        assert ticket.started.result() is None and ticket.completed.result() is status
+        if state == "failed":
+            assert "exited 3" in status.error and "no access with [redacted]" in status.error
+            assert "fake-control-secret-value" not in status.error
+        else:
+            assert status.error is None
+    finally:
+        await control.close()
+
+
+async def test_a_recorded_result_answers_the_same_event_without_running_the_hook(monkeypatch) -> None:
+    control = await _control(_hook_config({"control": {"script": "exit 9", "on": {"0": "answer"}}}))
+    ticket = _memory_ticket(control.config, "inv-recorded")
+    recorded = _observed_run(control, state="completed", invocation_id=ticket.invocation_id)
+
+    class Journal:
+        async def result(self, invocation_id):
+            return recorded if invocation_id == ticket.invocation_id else None
+
+    async def no_hook(*_args, **_kwargs):
+        raise AssertionError("a recorded event never runs its hook again")
+
+    monkeypatch.setattr(control, "journal", Journal())
+    monkeypatch.setattr("ach_runtime.harness.control.run_control_hook", no_hook)
+    try:
+        assert await control.run(ticket.routed_event, ticket) is recorded
+        assert ticket.started.result() is None and ticket.completed.result() is recorded
+    finally:
+        await control.close()
+
+
+async def test_a_caller_cancel_stops_a_running_control_hook(monkeypatch) -> None:
+    control = await _control(_hook_config({"control": {"script": "sleep 30"}}))
+    ticket = _memory_ticket(control.config, "inv-cancel-hook")
+
+    async def no_sandbox(_ticket):
+        raise AssertionError("a cancelled run never starts a sandbox")
+
+    monkeypatch.setattr(control.delivery, "start", no_sandbox)
+    try:
+        run = asyncio.create_task(control.run(ticket.routed_event, ticket))
+        await asyncio.sleep(0.3)
+        control.cancel_requested.add(ticket.invocation_id)
+        with pytest.raises(RuntimeError, match="cancelled by the caller"):
+            await asyncio.wait_for(run, timeout=5)
+        assert ticket.invocation_id not in control.cancel_requested
+    finally:
+        await control.close()
+
+
+async def test_a_lost_run_retry_runs_the_control_hook_again(monkeypatch) -> None:
+    from ach_runtime.harness.admission import WorkspaceOwnerLost
+    from ach_runtime.harness.runstart import ControlOutcome
+
+    control = await _control(_hook_config({"control": {"script": "true"}}))
+    hooks: list[str] = []
+
+    async def hook(cfg, *, prompt, **_kwargs):
+        hooks.append(prompt)
+        return ControlOutcome("continue", None, None, None)
+
+    monkeypatch.setattr("ach_runtime.harness.control.run_control_hook", hook)
+    ticket = _memory_ticket(control.config, "inv-hook-retry")
+    completed = _observed_run(control, state="completed", invocation_id=ticket.invocation_id)
+    prompts = _retry_harness(control, monkeypatch, [WorkspaceOwnerLost("lost"), completed])
+    try:
+        assert await control.run(ticket.routed_event, ticket) is completed
+        assert hooks == ["Review fix", "Review fix"]
+        assert [recovery_of for _, recovery_of in prompts] == [None, ticket.invocation_id]
+    finally:
+        await control.close()
+
+
+async def test_start_request_carries_run_start_only_for_a_sandbox_hook_and_never_on_a_resume() -> None:
+    from dataclasses import replace
+
+    control = await _control(_hook_config({"sandbox": {"script": "true"}}))
+    plain = await _control(_config())
+    endpoint = _memory_endpoint(control.config)
+    ticket = _memory_ticket(control.config, "inv-run-start")
+    event = replace(ticket.routed_event.event, context={"gitlab": {"projectId": "42"}})
+    ticket = replace(ticket, routed_event=replace(ticket.routed_event, event=event))
+    try:
+        request = await control._prepare(ticket, endpoint)
+        assert request.run_start.prompt == "Review fix" and request.prompt.startswith("Review fix")
+        assert request.run_start.event_id == "inv-run-start"
+        assert request.run_start.event_env == {"ACH_EVENT_PROJECT_ID": "42", "ACH_EVENT_KIND": "merge_request"}
+        assert (await control._prepare(_resume_ticket(control.config), endpoint)).run_start is None
+        assert (await plain._prepare(_memory_ticket(plain.config, "inv-plain"), endpoint)).run_start is None
+    finally:
+        await control.close()
+        await plain.close()
 
 
 @pytest.mark.parametrize("state", ["queued", "preparing", "sending", "running", "unknown"])
@@ -1288,6 +1409,7 @@ async def test_start_timeout_is_limit_only_after_original_deadline(expired, monk
             raise TimeoutError("transport timed out")
 
     control = Control.__new__(Control)
+    control.config = SimpleNamespace(channels=[])
     control._retrying = set()
     control._recovery_outcomes = {}
     control.runs_outlive_control = False
@@ -1319,6 +1441,7 @@ async def test_gateway_unavailable_start_failure_raises_the_gateway_alarm(monkey
             raise GatewayUnavailable("gateway_unavailable")
 
     control = Control.__new__(Control)
+    control.config = SimpleNamespace(channels=[])
     control._retrying = set()
     control._recovery_outcomes = {}
     control.runs_outlive_control = False
@@ -2750,6 +2873,7 @@ async def test_start_failure_logs_redacted_reason(monkeypatch, caplog):
             )
 
     control = Control.__new__(Control)
+    control.config = SimpleNamespace(channels=[])
     control._retrying = set()
     control._recovery_outcomes = {}
     control.runs_outlive_control = False
@@ -2802,6 +2926,7 @@ async def test_start_failure_reason_reaches_real_control_log_output(monkeypatch,
             raise ConnectionError(f"pod unreachable Authorization: Bearer {secret}")
 
     control = Control.__new__(Control)
+    control.config = SimpleNamespace(channels=[])
     control._retrying = set()
     control._recovery_outcomes = {}
     control.runs_outlive_control = False
@@ -3002,7 +3127,7 @@ def _hook_endpoint(config) -> WorkspaceEndpoint:
 
 
 async def test_workspace_start_hook_configures_then_runs() -> None:
-    config = _config(hooks={"workspaceStart": {"script": "true", "timeoutSeconds": 30}})
+    config = _config(hooks={"workspaceStart": {"sandbox": {"script": "true", "timeoutSeconds": 30}}})
     calls: list[tuple[str, object]] = []
     control = await assemble(
         config, environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
@@ -3019,7 +3144,7 @@ async def test_workspace_start_hook_configures_then_runs() -> None:
 
 
 async def test_workspace_stop_hook_runs_without_configure() -> None:
-    config = _config(hooks={"workspaceStop": {"script": "true"}})
+    config = _config(hooks={"workspaceStop": {"sandbox": {"script": "true"}}})
     calls: list[tuple[str, object]] = []
     control = await assemble(
         config, environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
@@ -3050,7 +3175,7 @@ async def test_workspace_hook_not_configured_makes_no_call() -> None:
 
 
 async def test_workspace_hook_failure_raises() -> None:
-    config = _config(hooks={"workspaceStop": {"script": "exit 4"}})
+    config = _config(hooks={"workspaceStop": {"sandbox": {"script": "exit 4"}}})
     control = await assemble(
         config, environ={"ACH_SANDBOX_KEY": "secret", "ACH_SECRET_IDENTITY": "ek"},
         ach_transport=httpx.MockTransport(_catalog_handler),
@@ -3066,7 +3191,7 @@ async def test_workspace_hook_failure_raises() -> None:
 async def test_workspace_hook_gets_the_hook_timeout_and_facade_ownership(monkeypatch) -> None:
     """The hook may call the facades (ach-mcp) while its workspace is not published in
     the manager's active endpoints, and the mini call must not inherit the client's 10 s read timeout."""
-    config = _config(hooks={"workspaceStart": {"script": "true", "timeoutSeconds": 300}})
+    config = _config(hooks={"workspaceStart": {"sandbox": {"script": "true", "timeoutSeconds": 300}}})
     endpoint = _hook_endpoint(config)
     seen: dict[str, object] = {}
     control_ref: list = []
@@ -3101,7 +3226,7 @@ async def test_workspace_hook_gets_the_hook_timeout_and_facade_ownership(monkeyp
 
 @pytest.mark.parametrize("hooks,expected", [
     (None, {"sessionStart", "sessionRestore", "sessionSuspend"}),
-    ({"workspaceStop": {"script": "true"}},
+    ({"workspaceStop": {"sandbox": {"script": "true"}}},
      {"sessionStart", "sessionRestore", "sessionSuspend", "workspaceStop"}),
 ])
 async def test_configure_payload_stays_readable_by_older_execution_pods(hooks, expected) -> None:
@@ -3118,6 +3243,7 @@ async def test_configure_payload_stays_readable_by_older_execution_pods(hooks, e
         await control.configure_workspace(_hook_endpoint(config))
         public = calls[0][1]["public"]
         assert set(public["hooks"]) == expected
+        assert "runStart" not in public
         assert "maxStallSeconds" not in public["limits"]
         assert "denyTools" not in public["engine"]
         assert "include" not in public["capability"]["filter"]
@@ -3824,21 +3950,33 @@ def _resume_ticket(config) -> AdmissionTicket:
     )
 
 
-async def test_the_resume_prompt_skips_the_channel_template_and_handoff(monkeypatch) -> None:
+async def test_the_resume_prompt_skips_the_channel_template() -> None:
     from ach_runtime.harness.control import RESUME_PROMPT
 
-    control = await _control(_config(handoff=True))
-    handoffs: list = []
-
-    async def run_handoff(self, *args):
-        handoffs.append(args)
-
-    monkeypatch.setattr(Control, "_run_handoff", run_handoff)
+    control = await _control(_config())
     try:
         request = await control._prepare(_resume_ticket(control.config), _memory_endpoint(control.config))
         assert request.prompt.startswith(RESUME_PROMPT)
         assert request.recovery_of == "x"
-        assert handoffs == []
+    finally:
+        await control.close()
+
+
+async def test_a_resume_runs_no_control_hook(monkeypatch) -> None:
+    from ach_runtime.harness.control import RESUME_PROMPT
+
+    control = await _control(_hook_config({"control": {"script": "exit 1"}}))
+
+    async def hook(*_args, **_kwargs):
+        raise AssertionError("a resume runs no runStart")
+
+    monkeypatch.setattr("ach_runtime.harness.control.run_control_hook", hook)
+    ticket = _resume_ticket(control.config)
+    completed = _observed_run(control, state="completed", invocation_id=ticket.invocation_id)
+    prompts = _retry_harness(control, monkeypatch, [completed])
+    try:
+        assert await control.run(ticket.routed_event, ticket) is completed
+        assert prompts[0][0].startswith(RESUME_PROMPT) and prompts[0][1] == "x"
     finally:
         await control.close()
 
@@ -3974,10 +4112,14 @@ async def test_reconnect_read_that_races_the_stop_settles_the_outcome_as_marked(
 
 
 class _Journal:
-    def __init__(self, entries=(), *, fail: bool = False, calls: list | None = None) -> None:
+    def __init__(self, entries=(), *, fail: bool = False, calls: list | None = None,
+                 results: dict | None = None) -> None:
         self.entries, self.fail, self.calls = list(entries), fail, calls if calls is not None else []
         self.records: list[tuple[str, str]] = []
+        self.accepted: dict[str, datetime | None] = {}
         self.forgotten: list[str] = []
+        self.results: dict[str, RunStatus] = dict(results or {})
+        self.order: list[str] = []
 
     async def pending(self):
         self.calls.append("pending")
@@ -3987,9 +4129,19 @@ class _Journal:
 
     async def record(self, invocation_id, *, kind, event, routed, accepted_at=None) -> None:
         self.records.append((invocation_id, kind))
+        self.accepted[invocation_id] = accepted_at
+        self.order.append("record")
 
     async def forget(self, invocation_id) -> None:
         self.forgotten.append(invocation_id)
+        self.order.append("forget")
+
+    async def record_result(self, invocation_id, status, *, expires_at) -> None:
+        self.results[invocation_id] = status
+        self.order.append("result")
+
+    async def result(self, invocation_id):
+        return self.results.get(invocation_id)
 
 
 def _journaled(control, journal: _Journal, *, hold: bool = True) -> None:
@@ -4001,16 +4153,36 @@ def _journaled(control, journal: _Journal, *, hold: bool = True) -> None:
         control.admission._runner = held
 
 
-def _entry(control, event_id: str, *, age: float = 0.0, kind: str = "agent"):
+def _entry(control, event_id: str, *, age: float = 0.0, kind: str = "agent", channel: str = "gitlab-mr-review",
+           event_type: str = "merge_request", context: dict | None = None,
+           workspace_key: str = "w", session_key: str = "s"):
     from ach_runtime.harness.journal import JournalEntry
     from ach_runtime.harness.refs import invocation_digest
 
-    event = Event(event_id, "gitlab-mr-review", "merge_request", "gitlab", payload={"title": "fix"})
+    event = Event(event_id, channel, event_type, "gitlab", payload={"title": "fix"}, context=context or {})
     return JournalEntry(
         invocation_id=invocation_digest(control.config.agent.uid, event.channel, event_id),
         accepted_at=datetime.now(timezone.utc) - timedelta(seconds=age), kind=kind, event=event,
-        workspace_key="w", session_key="s", rate_keys=(),
+        workspace_key=workspace_key, session_key=session_key, rate_keys=(),
     )
+
+
+def _registrar_config():
+    """gitlab-reviewer's gitlab-register-hook after its migration: a webhook channel routed per
+    project whose control hook answers."""
+    return _hook_config(
+        {"control": {"script": "echo registered", "on": {"0": "answer"}}},
+        name="gitlab-register-hook", prompt=None, routing={"sessionKey": "register"},
+        webhook={"auth": {"type": "gitlab_token", "env": "ACH_SECRET_GITLAB_WEBHOOK"},
+                 "gitlabEvents": ["merge_request"]},
+    )
+
+
+_PROJECT_42 = {"gitlab": {"projectId": "42", "projectPath": "team/service"}}
+
+
+async def _at_once(timeout):
+    return None
 
 
 async def _forgotten(journal: _Journal, invocation_id: str) -> None:
@@ -4103,13 +4275,39 @@ async def test_replay_of_an_empty_journal_does_not_wait_for_deferred_adoptions(m
         await control.close()
 
 
-async def test_replay_admits_pending_script_entries() -> None:
-    control = await _control(_config())
-    entry = _entry(control, "evt-script", kind="script")
-    _journaled(control, _Journal([entry]))
+async def test_replay_routes_old_script_entries_with_the_channel_s_routing_keeping_identity_and_order(
+    monkeypatch,
+) -> None:
+    control = await _control(_registrar_config())
+    older, newer = (
+        _entry(control, event_id, age=age, kind="script", channel="gitlab-register-hook", event_type="push",
+               context=_PROJECT_42, workspace_key="", session_key="")
+        for event_id, age in (("evt-a", 20), ("evt-b", 10))
+    )
+    journal = _Journal([older, newer])
+    _journaled(control, journal, hold=False)
+    calls: list[str] = []
+
+    async def held(routed, _ticket):
+        calls.append(routed.event_id)
+        await asyncio.Event().wait()
+
+    control.admission._runner = held
+    monkeypatch.setattr(control.manager, "wait_deferred_adoptions", _at_once)
     try:
         await control.replay_journal()
-        assert isinstance(control.admission._tickets[entry.invocation_id], ScriptAdmissionTicket)
+        ticket = control.admission._tickets[older.invocation_id]
+        assert isinstance(ticket, AdmissionTicket)
+        assert (ticket.routed_event.workspace_key, ticket.routed_event.session_key) == (
+            "gitlab:gitlab-register-hook:42", "register")
+        assert journal.records == [(older.invocation_id, "agent"), (newer.invocation_id, "agent")]
+        assert journal.accepted == {older.invocation_id: older.accepted_at, newer.invocation_id: newer.accepted_at}
+        for _ in range(100):
+            if calls:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert calls == ["evt-a"]  # evt-b waits behind it in the project's lane
     finally:
         await control.close()
 
@@ -4159,5 +4357,128 @@ async def test_replay_survives_an_unreadable_journal(caplog) -> None:
         with caplog.at_level(logging.WARNING):
             await control.replay_journal()
         assert "journal_unavailable" in [getattr(r, "kind", None) for r in caplog.records]
+    finally:
+        await control.close()
+
+
+def test_public_wire_is_unchanged_without_run_start_and_carries_it_when_set() -> None:
+    from ach_runtime.config.public import public_config
+    from ach_runtime.config.schema import ChannelHooks
+    from ach_runtime.harness.control import _public_wire
+
+    plain = _config()
+    assert set(_public_wire(public_config(plain, plain.engine.env))) == {
+        "schemaVersion", "agent", "configVersion", "model", "capability", "prompt",
+        "limits", "engine", "hooks", "infrastructure",
+    }
+    hooks = ChannelHooks.model_validate({"runStart": {"sandbox": {"script": "true"}}})
+    hooked = plain.model_copy(update={"channels": [plain.channels[0].model_copy(update={"hooks": hooks})]})
+    wire = _public_wire(public_config(hooked, hooked.engine.env))
+    assert wire["runStart"] == {plain.channels[0].name: {
+        "script": "true", "timeoutSeconds": 120, "stdin": "none", "stdout": "log", "on": {"0": "continue"},
+    }}
+
+
+@pytest.mark.parametrize("case, expected", [
+    ("continue", ["enter", "start"]), ("answer", []), ("resume", ["enter", "start"]),
+])
+async def test_a_control_hook_run_takes_its_sandbox_permits_only_on_its_way_to_the_sandbox(
+    case, expected, monkeypatch
+) -> None:
+    from dataclasses import replace
+
+    on = {"0": "answer"} if case == "answer" else {"0": "continue"}
+    control = await _control(_hook_config({"control": {"script": "echo hi", "on": on}}))
+    assert control.admission._control_hook_channels == frozenset({"gitlab-mr-review"})
+    order: list[str] = []
+
+    async def enter(_ticket):
+        order.append("enter")
+
+    base = _resume_ticket(control.config) if case == "resume" else _memory_ticket(control.config, f"inv-{case}")
+    ticket = replace(base, _enter=enter)
+    endpoint = _memory_endpoint(control.config)
+    completed = _observed_run(control, state="completed", invocation_id=ticket.invocation_id)
+
+    async def start(ticket):
+        order.append("start")
+        await control._prepare(ticket, endpoint)
+        return Started(invocationId=ticket.invocation_id, sessionRef=ticket.session_ref, runId="run-1",
+                       configVersion=control.public.config_version)
+
+    async def observe(self, endpoint, expected, **_kwargs):
+        return completed
+
+    monkeypatch.setattr(control.delivery, "start", start)
+    monkeypatch.setattr(Control, "_observe_run", observe)
+    try:
+        await control.run(ticket.routed_event, ticket)
+        assert order == expected
+    finally:
+        await control.close()
+
+
+async def test_a_hook_ended_run_is_recorded_before_its_journal_entry_is_forgotten() -> None:
+    control = await _control(_registrar_config())
+    journal = _Journal()
+    _journaled(control, journal, hold=False)
+    routed = RoutedEvent(Event("evt-live", "gitlab-register-hook", "push", "gitlab", context=_PROJECT_42),
+                         "gitlab:gitlab-register-hook:42", "register")
+    try:
+        ticket = await control.admission.accept(routed)
+        status = await asyncio.wait_for(ticket.completed, 5)
+        assert status.result == {"text": "registered", "source": "hook"}
+        await _forgotten(journal, ticket.invocation_id)
+        assert journal.order == ["record", "result", "forget"]
+        assert journal.results[ticket.invocation_id] is status
+    finally:
+        await control.close()
+
+
+async def test_a_crash_before_the_record_replays_the_event_and_runs_the_hook_again(monkeypatch) -> None:
+    control = await _control(_registrar_config())
+    entry = _entry(control, "evt-before", channel="gitlab-register-hook", event_type="push",
+                   context=_PROJECT_42, workspace_key="gitlab:gitlab-register-hook:42", session_key="register")
+    journal = _Journal([entry])
+    _journaled(control, journal, hold=False)
+    monkeypatch.setattr(control.manager, "wait_deferred_adoptions", _at_once)
+    try:
+        await control.replay_journal()
+        status = await asyncio.wait_for(control.admission._tickets[entry.invocation_id].completed, 5)
+        assert status.result == {"text": "registered", "source": "hook"}
+        assert journal.results[entry.invocation_id] is status
+    finally:
+        await control.close()
+
+
+async def test_a_crash_after_the_record_returns_the_result_without_running_the_hook(monkeypatch) -> None:
+    control = await _control(_registrar_config())
+    entry = _entry(control, "evt-after", channel="gitlab-register-hook", event_type="push",
+                   context=_PROJECT_42, workspace_key="gitlab:gitlab-register-hook:42", session_key="register")
+    recorded = RunStatus(
+        invocationId=entry.invocation_id, channel="gitlab-register-hook", workspaceRef="a" * 64,
+        sessionRef="b" * 64, runId=None, configVersion=control.public.config_version,
+        deadlineAt=datetime.now(timezone.utc) + timedelta(minutes=1), state="completed",
+        result={"text": "registered", "source": "hook"}, observed=True,
+    )
+    gone = recorded.model_copy(update={"invocation_id": "entry-already-forgotten"})
+    journal = _Journal([entry], results={entry.invocation_id: recorded, "entry-already-forgotten": gone})
+    _journaled(control, journal, hold=False)
+    control.result_delivery = _RecordingDelivery()
+
+    async def hook(*_args, **_kwargs):
+        raise AssertionError("a recorded run never runs its hook again")
+
+    monkeypatch.setattr("ach_runtime.harness.control.run_control_hook", hook)
+    monkeypatch.setattr(control.manager, "wait_adopted", _at_once)
+    monkeypatch.setattr(control.manager, "wait_deferred_adoptions", _at_once)
+    try:
+        await control.replay_journal()
+        assert not control.admission.has_ticket(entry.invocation_id)
+        await _forgotten(journal, entry.invocation_id)
+        assert control.result_delivery.sends == [("gitlab-register-hook", entry.invocation_id, recorded, None)]
+        assert await control.recovered_outcome(entry.invocation_id, "gitlab-register-hook") is recorded
+        # An A2A task recovered after the entry was forgotten still finds the outcome.
+        assert await control.recovered_outcome("entry-already-forgotten", "gitlab-register-hook") == gone
     finally:
         await control.close()

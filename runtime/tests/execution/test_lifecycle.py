@@ -634,28 +634,28 @@ async def test_retire_is_idempotent_and_preserves_old_duplicate_status(
     assert service._invocations["inv-1"].result == old_result
 
 
-async def test_session_skipped_by_session_start_can_be_retired(
+async def test_session_whose_session_start_failed_can_be_retired(
     tmp_path: Path, public_config_fixture
 ) -> None:
     from datetime import datetime, timedelta, timezone
 
-    from ach_runtime.config.schema import HookBlock
+    from ach_runtime.config.schema import HookBlock, LifecycleHook
 
     engine = _SettlingEngine()
     public = public_config_fixture.model_copy(
         update={"hooks": public_config_fixture.hooks.model_copy(
-            update={"session_start": HookBlock(script="exit 78")}
+            update={"session_start": LifecycleHook(sandbox=HookBlock(script="exit 78"))}
         )}
     )
     service = _service(tmp_path, engine=engine, public=public)
-    session_ref = "skipped-session"
-    request = StartRequest(workspaceKey="wk", sessionKey="sk", 
+    session_ref = "failed-setup-session"
+    request = StartRequest(workspaceKey="wk", sessionKey="sk",
         invocationId="inv-1", channel="tick", workspaceRef="ws-ref",
         sessionRef=session_ref, configVersion=public.config_version,
         prompt="do it", deadlineAt=(datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat(),
     )
     await service.start(request)
-    assert (await service.status("inv-1")).state == "skipped"
+    assert (await service.status("inv-1")).state == "failed"
     assert engine.start_calls == []
 
     await service.retire_session(session_ref)

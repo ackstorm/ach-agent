@@ -58,6 +58,20 @@ func hookSecretEnvName(ch *v1.ChannelSpec, phase, varName string) string {
 	return "ACH_SECRET_" + sanitizeEnvSegment(ch.Name) + "_" + phase + "_" + varName
 }
 
+// controlEnvSecretName is the Pod env alias of one declared secret a control hook gets
+// (controlEnv.secretEnv). Case is kept, as in hookSecretEnvName.
+func controlEnvSecretName(varName string) string {
+	return "ACH_SECRET_CONTROL_ENV_" + varName
+}
+
+// hasControlHook reports whether some channel runs a control hook: only then do the declared
+// env and its secret aliases reach the control config and Pod (spec §4.4).
+func hasControlHook(a v1.Agent) bool {
+	return slices.ContainsFunc(a.Spec.Channels, func(ch v1.ChannelSpec) bool {
+		return ch.Hooks != nil && ch.Hooks.RunStart != nil && ch.Hooks.RunStart.Control != nil
+	})
+}
+
 func sanitizeEnvSegment(s string) string {
 	var b strings.Builder
 	for _, r := range strings.ToUpper(s) {
@@ -77,11 +91,12 @@ type ChannelSecretEnvRef struct {
 	Key        string
 }
 
-// ChannelSecretEnv returns generated aliases for channel auth and hook secrets.
+// ChannelSecretEnv returns generated aliases for channel auth, script and control-env secrets.
 // The operator wires each via secretKeyRef; rendered config references only EnvName.
 func ChannelSecretEnv(p v1.AgentProfile, a v1.Agent) []ChannelSecretEnvRef {
 	var out []ChannelSecretEnvRef
-	env := indexEnv(ResolveEnv(a.Spec.Env, p.Spec.Control.Env))
+	resolved := ResolveEnv(a.Spec.Env, p.Spec.Control.Env)
+	env := indexEnv(resolved)
 	for i := range a.Spec.Channels {
 		ch := &a.Spec.Channels[i]
 		switch ch.Type {
@@ -98,27 +113,26 @@ func ChannelSecretEnv(p v1.AgentProfile, a v1.Agent) []ChannelSecretEnvRef {
 				out = append(out, ChannelSecretEnvRef{EnvName: channelSecretEnvName(ch), SecretName: ch.OpenAI.Auth.SecretRef.Name, Key: ch.OpenAI.Auth.SecretRef.Key})
 			}
 		}
-		// Hook credentials need a generated alias so harness secret redaction cannot
-		// strip an independently engine-forwarded original name.
-		type namedHook struct {
-			phase string
-			spec  *v1.PrepareSpec
+		// Script credentials need a generated alias so harness secret redaction cannot strip an
+		// independently engine-forwarded original name.
+		if ch.Script == nil {
+			continue
 		}
-		hooks := []namedHook{{phase: "SCRIPT", spec: ch.Script}}
-		if ch.Handoff != nil {
-			hooks = append(hooks, namedHook{phase: "HANDOFF", spec: &ch.Handoff.PrepareSpec})
-		}
-		for _, hook := range hooks {
-			if hook.spec == nil {
+		for _, name := range slices.Sorted(slices.Values(ch.Script.ForwardEnv)) {
+			e, ok := env[name]
+			if !ok || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
 				continue
 			}
-			for _, name := range slices.Sorted(slices.Values(hook.spec.ForwardEnv)) {
-				e, ok := env[name]
-				if !ok || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
-					continue
-				}
+			ref := e.ValueFrom.SecretKeyRef
+			out = append(out, ChannelSecretEnvRef{EnvName: hookSecretEnvName(ch, "SCRIPT", name), SecretName: ref.Name, Key: ref.Key})
+		}
+	}
+	// A control hook gets every declared secret, each under its own alias (spec §4.4).
+	if hasControlHook(a) {
+		for _, e := range resolved {
+			if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
 				ref := e.ValueFrom.SecretKeyRef
-				out = append(out, ChannelSecretEnvRef{EnvName: hookSecretEnvName(ch, hook.phase, name), SecretName: ref.Name, Key: ref.Key})
+				out = append(out, ChannelSecretEnvRef{EnvName: controlEnvSecretName(e.Name), SecretName: ref.Name, Key: ref.Key})
 			}
 		}
 	}
@@ -202,30 +216,34 @@ var reservedForwardEnvNames = map[string]struct{}{
 
 var reservedForwardEnvPrefixes = []string{"ACH_", "XDG_", "OPENCODE_CONFIG", "PI_", "PIG_"}
 
-// validateEngineForwardEnv enforces contract §5: engine.forwardEnv selects ONLY literal
-// values already present in the merged env — never a secretKeyRef source, never a reserved
-// name/prefix, never a name absent from the merge. A violation is a configuration error, not
-// a silent drop.
+// validateEngineForwardEnv enforces contract §5 on engine.forwardEnv.
 func validateEngineForwardEnv(e *v1.EngineSpec, resolvedEnv []corev1.EnvVar) error {
-	if e == nil || len(e.ForwardEnv) == 0 {
+	if e == nil {
 		return nil
 	}
+	return validateForwardEnv("engine.forwardEnv", e.ForwardEnv, resolvedEnv)
+}
+
+// validateForwardEnv enforces contract §5 on names sent to the sandbox: ONLY literal values
+// already present in the merged env — never a secretKeyRef source, never a reserved name/prefix,
+// never a name absent from the merge. A violation is a configuration error, not a silent drop.
+func validateForwardEnv(field string, names []string, resolvedEnv []corev1.EnvVar) error {
 	env := indexEnv(resolvedEnv)
-	for _, name := range e.ForwardEnv {
+	for _, name := range names {
 		for _, prefix := range reservedForwardEnvPrefixes {
 			if strings.HasPrefix(name, prefix) {
-				return fmt.Errorf("engine.forwardEnv: %q is reserved (%s* namespace)", name, prefix)
+				return fmt.Errorf("%s: %q is reserved (%s* namespace)", field, name, prefix)
 			}
 		}
 		if _, reserved := reservedForwardEnvNames[name]; reserved {
-			return fmt.Errorf("engine.forwardEnv: %q is reserved", name)
+			return fmt.Errorf("%s: %q is reserved", field, name)
 		}
 		e, ok := env[name]
 		if !ok {
-			return fmt.Errorf("engine.forwardEnv: %q is not set in spec.env", name)
+			return fmt.Errorf("%s: %q is not set in spec.env", field, name)
 		}
 		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
-			return fmt.Errorf("engine.forwardEnv: %q is a secretKeyRef — only literal values may be forwarded to the engine (contract §5)", name)
+			return fmt.Errorf("%s: %q is a secretKeyRef — only literal values may be forwarded to the engine (contract §5)", field, name)
 		}
 	}
 	return nil
@@ -510,6 +528,49 @@ func ReferencedSecrets(p v1.AgentProfile, a v1.Agent) map[string][]string {
 	out := make(map[string][]string, len(set))
 	for name, keys := range set {
 		out[name] = slices.Sorted(maps.Keys(keys))
+	}
+	return out
+}
+
+// RemovedFields names each field release A still declares but no longer runs, with its
+// replacement. a is the resolved Agent (ResolveProfile), so a profile's engine.forwardEnv
+// counts. The controller refuses such an Agent before Render, and operator validate fails on it.
+// ponytail: release B deletes these fields and this check.
+func RemovedFields(a v1.Agent) []string {
+	var out []string
+	for _, ch := range a.Spec.Channels {
+		at := "spec.channels[" + ch.Name + "]"
+		if ch.Type == channelTypeWebhookScript {
+			out = append(out, at+".type webhook-script: use type webhook with hooks.runStart.control")
+		}
+		if ch.Script != nil {
+			out = append(out, at+".script: use hooks.runStart.control")
+		}
+		if ch.Handoff != nil {
+			out = append(out, at+".handoff: use hooks.runStart.control")
+		}
+	}
+	if h := a.Spec.Hooks; h != nil {
+		for _, m := range []struct {
+			name string
+			hook *v1.HookSpec
+		}{
+			{"workspaceStart", h.WorkspaceStart}, {"workspaceStop", h.WorkspaceStop},
+			{"sessionStart", h.SessionStart}, {"sessionRestore", h.SessionRestore}, {"sessionSuspend", h.SessionSuspend},
+		} {
+			if m.hook == nil {
+				continue
+			}
+			if m.hook.Script != "" {
+				out = append(out, "spec.hooks."+m.name+".script: use hooks."+m.name+".sandbox.script")
+			}
+			if m.hook.TimeoutSeconds != nil {
+				out = append(out, "spec.hooks."+m.name+".timeoutSeconds: use hooks."+m.name+".sandbox.timeoutSeconds")
+			}
+		}
+	}
+	if e := a.Spec.Engine; e != nil && e.ForwardEnv != nil {
+		out = append(out, "spec.engine.forwardEnv of the Agent or its AgentProfile: use spec.sandbox.forwardEnv")
 	}
 	return out
 }

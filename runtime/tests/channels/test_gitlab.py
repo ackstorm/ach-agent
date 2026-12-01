@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from ach_runtime.channels.gitlab import MalformedGitlabEventError, normalize_gitlab
+from ach_runtime.channels.routing import route
 from ach_runtime.config.schema import ChannelConfig
 
 EVENT_UUID = "550e8400-e29b-41d4-a716-446655440000"
@@ -241,3 +243,38 @@ def test_webhook_script_preserves_conversational_mr_and_actor_gates() -> None:
             "script": {"script": ":"},
         })
     ) is None
+
+
+PUSH_PAYLOAD = {
+    "object_kind": "push",
+    "project_id": 42,
+    "project": {"id": 42, "path_with_namespace": "team/service"},
+    "user_username": "alice",
+}
+
+
+def _registrar(**overrides: object) -> ChannelConfig:
+    """gitlab-reviewer's gitlab-register-hook after its migration."""
+    return ChannelConfig.model_validate({
+        "name": "gitlab-register-hook", "type": "webhook", "source": "gitlab",
+        "routing": {"sessionKey": "register"},
+        "webhook": {"auth": {"type": "none"}, "gitlabEvents": ["push", "merge_request"]},
+        "hooks": {"runStart": {"control": {"script": "echo registered", "on": {"0": "answer"}}}},
+        **overrides,
+    })
+
+
+def test_a_webhook_channel_with_a_session_key_routes_project_events_per_project() -> None:
+    channel = _registrar()
+    push = normalize_gitlab(PUSH_PAYLOAD, _headers(), channel)
+    assert push is not None and push.type == "push"
+    assert push.context["gitlab"] == {"projectId": "42", "projectPath": "team/service"}
+    routed = route(push, channel)
+    assert (routed.workspace_key, routed.session_key) == ("gitlab:gitlab-register-hook:42", "register")
+    merge_request = normalize_gitlab(MR_PAYLOAD, _headers(), channel)
+    assert route(merge_request, channel).session_key == "register"
+
+
+def test_a_webhook_channel_without_a_session_key_refuses_project_events() -> None:
+    with pytest.raises(ValidationError, match="routing.sessionKey"):
+        _registrar(routing=None)

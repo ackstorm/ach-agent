@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import copy
 import json
+import logging
 import os
 import time
 import uuid
@@ -37,7 +38,7 @@ from urllib.parse import quote
 from pydantic import JsonValue
 
 from ach_runtime.config.public import PublicConfig
-from ach_runtime.config.schema import PromptBlock
+from ach_runtime.config.schema import PromptBlock, RunAction, SandboxRunStart
 from ach_runtime.engine.base import (
     CANCEL_KILL_BOUND_SECONDS,
     EngineOutcome,
@@ -47,19 +48,18 @@ from ach_runtime.engine.base import (
     _HaltBudget,
 )
 from ach_runtime.execution.sessions import (
-    HookResult,
     SessionHookFailed,
     SessionRegistry,
     redact_facade_tokens,
-    run_gate_hook,
+    redacted,
     run_hook,
 )
 from ach_runtime.execution.wire import RunState, RunStatus, StartRequest, Started
+from ach_runtime.hookrun import ScriptError, decide, run_script, tail
+
+log = logging.getLogger(__name__)
 
 MAX_RETAINED_RUNS = 1024
-# sessionStart exit code meaning "decided not to run": the invocation ends `skipped`.
-SKIP_EXIT_CODE = 78
-_HOOK_ERROR_TAIL = 500
 DEFAULT_WORKSPACE_DIR = Path("/sandbox/ach/workspace")  # root path ruling: fixed image/CLI default
 # OpenCode lists a remote MCP server's tools once, when it connects, and never re-lists unless
 # the server pushes `tools/list_changed`: a server still starting (0 tools) leaves the whole
@@ -395,28 +395,30 @@ class ExecutionService:
             # concurrent successor cannot observe the lock as free before cleanup is done.
             return
 
+        # runStart.sandbox runs only when control sent its context: never on a resume (spec §5.3).
+        run_start = (inv.public.run_start or {}).get(request.channel) if request.run_start else None
+        action: RunAction = "continue"
+        reason: str | None = None
+        stdout = ""
         try:
             if _remaining_seconds(deadline) <= 0:
                 raise TimeoutError("deadline expired after acquiring session reservation")
             session = self._sessions.get_or_create(request.session_ref)
             inv.state = "preparing"
-            hook = inv.public.hooks.session_start
-            gate: HookResult | None = None
-            if not session.started and hook is not None:
-                env = self.hook_env(inv.public, inv.catalog, {
-                    "ACH_CHANNEL": request.channel,
-                    "ACH_INVOCATION_ID": request.invocation_id,
-                    "ACH_SESSION_REF": request.session_ref,
-                    "ACH_WORKSPACE_KEY": request.workspace_key,
-                    "ACH_SESSION_KEY": request.session_key,
-                })
-                gate = await run_gate_hook(
-                    hook, cwd=session.home, env=env,
-                    timeout_seconds=min(float(hook.timeout_seconds), _remaining_seconds(deadline)),
-                    stdin=request.prompt.encode(),
+            if not session.set_up:
+                await run_hook(
+                    inv.public.hooks.session_start, cwd=session.home,
+                    env=self.hook_env(inv.public, inv.catalog, {}), bound=_remaining_seconds(deadline),
                 )
+                self._sessions.mark_set_up(session)
+            if run_start is not None:
+                action, reason, stdout = await self._run_start_sandbox(inv, run_start, session.home)
         except SessionHookFailed as exc:
+            # A failing sessionStart is a recorded run that never reaches the engine.
             self._finish_without_engine(inv, "failed", f"sessionStart {exc}")
+            return
+        except ScriptError as exc:
+            self._finish_without_engine(inv, "failed", f"runStart.sandbox {exc}")
             return
         except TimeoutError as exc:
             self._fail_before_started(inv, exc, "failed", release=session_lock)
@@ -437,29 +439,25 @@ class ExecutionService:
             # Same cancel-owns-cleanup rule as above: leave the release to `_do_cancel`.
             return
 
-        # sessionStart is the run gate: 78 is a deliberate skip, any other non-zero a failure;
-        # both are recorded runs that never reach the engine.
+        # A run a hook ended never reaches the engine; it is still a recorded run.
+        if action == "answer":
+            inv.result = {"text": stdout.strip(), "source": "hook"}
+            self._finish_without_engine(inv, "completed", None)
+            return
+        if action == "skip":
+            self._finish_without_engine(inv, "skipped", None)
+            return
+        if action == "fail":
+            self._finish_without_engine(inv, "failed", f"runStart.sandbox {reason}")
+            return
         send_request = request
-        if gate is not None:
-            if gate.returncode == SKIP_EXIT_CODE:
-                # What the gate printed is the run's answer: it completes without the engine.
-                answer = gate.stdout.strip()
-                if answer:
-                    inv.result = {"text": answer}
-                self._finish_without_engine(inv, "completed" if answer else "skipped", None)
-                return
-            if gate.returncode != 0:
-                self._finish_without_engine(
-                    inv, "failed",
-                    f"sessionStart exited {gate.returncode}: "
-                    f"{redact_facade_tokens(gate.stderr)[-_HOOK_ERROR_TAIL:]}",
-                )
-                return
-            if gate.stdout.strip():
-                # Never mutate `request`: it is the admitted payload compared for idempotency.
-                send_request = request.model_copy(
-                    update={"prompt": f"{request.prompt}\n\n{gate.stdout}"}
-                )
+        if run_start is not None and run_start.stdout == "prompt" and stdout.strip():
+            # Rendered prompt, then the hook's stdout, then the runtime's blocks (spec §4.5).
+            # Never mutate `request`: it is the admitted payload compared for idempotency.
+            n = len(request.run_start.prompt)
+            send_request = request.model_copy(
+                update={"prompt": f"{request.prompt[:n]}\n\n{stdout}{request.prompt[n:]}"}
+            )
 
         inv.state = "sending"
         try:
@@ -547,7 +545,7 @@ class ExecutionService:
         inv.settle_task = asyncio.create_task(self._hold_until_settled(inv, session_lock))
 
     def _finish_without_engine(self, inv: _Invocation, state: RunState, error: str | None) -> None:
-        """End an invocation that sessionStart kept from the engine. `Started` is published
+        """End an invocation that a hook kept from the engine. `Started` is published
         first so control records the run (outcome, metrics) like any other; nothing was
         sent, so the reservation is released immediately."""
         if inv.terminal:
@@ -569,11 +567,38 @@ class ExecutionService:
             ))
         self._release_session_lock(inv)
 
+    async def _run_start_sandbox(
+        self, inv: _Invocation, hook: SandboxRunStart, cwd: Path
+    ) -> tuple[RunAction, str | None, str]:
+        """Run `runStart.sandbox` in the session's HOME: its action, failure reason and redacted
+        stdout. A technical error (timeout, launch, overflow of used stdout) raises `ScriptError`."""
+        request = inv.request
+        context = request.run_start
+        assert context is not None
+        env = self.hook_env(inv.public, inv.catalog, {
+            **context.event_env,
+            "ACH_CHANNEL": request.channel,
+            "ACH_EVENT_ID": context.event_id,
+            "ACH_INVOCATION_ID": request.invocation_id,
+            "ACH_WORKSPACE_KEY": request.workspace_key,
+            "ACH_SESSION_KEY": request.session_key,
+            "HOME": str(cwd),
+        })
+        result = redacted(await run_script(
+            hook.script, cwd=cwd, env=env,
+            bound=min(float(hook.timeout_seconds), _remaining_seconds(request.deadline_at)),
+            stdin=context.prompt.encode() if hook.stdin == "prompt" else b"",
+        ))
+        action, reason = decide(hook.on, result, stdout_used=hook.stdout == "prompt")
+        if hook.stdout == "log" and action != "answer" and result.stdout.strip():
+            log.info("runStart.sandbox stdout of %s: %s", request.invocation_id, tail(result.stdout))
+        return action, reason, result.stdout
+
     def hook_env(
         self, public: PublicConfig, catalog: dict[str, Any] | None, extra: dict[str, str]
     ) -> dict[str, str]:
-        """Environment for lifecycle hook scripts: the approved engine env plus what a
-        deterministic step needs — the workspace path, this pod's MCP facade URLs and
+        """Environment for every sandbox hook script: the approved engine env, `PATH`, plus
+        what a deterministic step needs — the workspace path, this pod's MCP facade URLs and
         headers (`ach-mcp`), and the model facade (`ACH_MODEL_URL`, `ACH_MODEL_HEADERS`,
         `ACH_MODEL_NAME`). The headers carry the workspace facade token, the same
         credential the engine already holds; hook errors are redacted with
@@ -586,6 +611,7 @@ class ExecutionService:
             if isinstance(entry, dict) and isinstance(entry.get("url"), str)
         }
         env = dict(public.engine.env)
+        env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")  # the process's, as in 0.8.17
         if "PYTHONPATH" in os.environ:
             env["PYTHONPATH"] = os.environ["PYTHONPATH"]
         env["ACH_WORKSPACE"] = str(self._workspace_dir)
@@ -1088,7 +1114,7 @@ class ExecutionService:
         suspend_hook_failed = False
         if hook is not None:
             try:
-                await run_hook(hook, cwd=session.home, env=dict(self._public.engine.env))
+                await run_hook(hook, cwd=session.home, env=self.hook_env(self._public, self._catalog, {}))
             except SessionHookFailed as exc:
                 # Contract §6: a failed Suspend is recorded/alarmed, but must not block the
                 # snapshot or hang the close indefinitely.
@@ -1114,10 +1140,12 @@ class ExecutionService:
                     "workspaceRef": inv.request.workspace_ref,
                     "sessionRef": inv.request.session_ref,
                     "runId": inv.run_id,
-                    # A unit of an earlier release restores this registry and rejects `recoveryOf`.
+                    # A unit of an earlier release restores this registry and rejects a key it
+                    # does not know: optional fields added since are left out while unset.
                     "request": inv.request.model_dump(
                         by_alias=True, mode="json",
-                        exclude={"recovery_of"} if inv.request.recovery_of is None else None),
+                        exclude={name for name in ("recovery_of", "run_start")
+                                 if getattr(inv.request, name) is None}),
                     "started": self._started_record(inv),
                     "configVersion": inv.request.config_version,
                     "deadlineAt": inv.request.deadline_at.isoformat(),
@@ -1201,15 +1229,14 @@ class ExecutionService:
             session.started = (session.home / ".ach-session-started").is_file()
             if "suspend_hook_error" in manifest.registry:
                 session.suspend_hook_failed = manifest.registry["suspend_hook_error"] is not None
-            hook = self._public.hooks.session_restore
-            if hook is not None:
-                hook_timeout = hook.timeout_seconds
-                if deadline_at is not None:
-                    hook_timeout = max(0.0, min(hook_timeout, _remaining_seconds(deadline_at)))
-                await run_hook(
-                    hook, cwd=session.home, env=dict(self._public.engine.env),
-                    timeout_seconds=hook_timeout,
-                )
+            # On an in-place resume a failure here depends on the engine: opencode defers its
+            # launch, so the next resume runs this hook again; pi started its process during
+            # restore, so the next event finds the session live and runs none (spec §4.6).
+            await run_hook(
+                self._public.hooks.session_restore, cwd=session.home,
+                env=self.hook_env(self._public, self._catalog, {}),
+                bound=None if deadline_at is None else _remaining_seconds(deadline_at),
+            )
             for run in manifest.registry.get("runs", []):
                 self._adopt_restored_run(run)
 

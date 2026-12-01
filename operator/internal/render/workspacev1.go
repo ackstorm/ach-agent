@@ -294,15 +294,6 @@ func RenderRoutingV1(r *v1.RoutingSpec) *WSRoutingBlock {
 	return &WSRoutingBlock{WorkspaceKey: r.WorkspaceKey, SessionKey: r.SessionKey}
 }
 
-// WSHandoffBlock is channels[].handoff (schema HandoffBlock — script+destination required).
-type WSHandoffBlock struct {
-	Script         string                   `json:"script"`
-	Env            map[string]string        `json:"env,omitempty"`
-	SecretEnv      map[string]WSSecretAlias `json:"secretEnv,omitempty"`
-	TimeoutSeconds *int64                   `json:"timeoutSeconds,omitempty"`
-	Destination    string                   `json:"destination"`
-}
-
 // renderPrepareV1 is the workspace-v1 strict counterpart to the retired legacy renderHook
 // (render.go, removed with the old Render() path): a forwardEnv name absent from the merged
 // environment is a configuration error (contract §11: check missing names before producing
@@ -332,29 +323,6 @@ func renderPrepareV1(ch *v1.ChannelSpec, hook *v1.PrepareSpec, resolvedEnv []cor
 		}
 	}
 	return out, nil
-}
-
-// RenderHandoffV1 reuses the strict env-forwarding resolution (renderHookV1) and adds the
-// now-required destination.
-func RenderHandoffV1(ch *v1.ChannelSpec, resolvedEnv []corev1.EnvVar) (*WSHandoffBlock, error) {
-	if ch.Handoff == nil {
-		return nil, nil
-	}
-	if ch.Handoff.Destination == "" {
-		return nil, fmt.Errorf("channels[%s].handoff.destination is required", ch.Name)
-	}
-	legacy, err := renderPrepareV1(ch, &ch.Handoff.PrepareSpec, resolvedEnv, "HANDOFF")
-	if err != nil {
-		return nil, err
-	}
-	b := &WSHandoffBlock{Script: legacy.Script, Env: legacy.Env, TimeoutSeconds: legacy.TimeoutSeconds, Destination: ch.Handoff.Destination}
-	if len(legacy.SecretEnv) > 0 {
-		b.SecretEnv = make(map[string]WSSecretAlias, len(legacy.SecretEnv))
-		for k, v := range legacy.SecretEnv {
-			b.SecretEnv[k] = WSSecretAlias{Env: v.Env}
-		}
-	}
-	return b, nil
 }
 
 // WSWebhookAuthBlock is channels[].webhook.auth (schema WebhookAuthBlock) — FLAT: env
@@ -398,10 +366,9 @@ func RenderWebhookV1(ch *v1.ChannelSpec) *WSWebhookBlock {
 	return b
 }
 
-// WSHookBlock is one hooks.* entry (schema HookBlock — script required).
-type WSHookBlock struct {
-	Script         string `json:"script"`
-	TimeoutSeconds *int64 `json:"timeoutSeconds,omitempty"`
+// WSLifecycleHook is one hooks.<moment>: its place and script (spec §3).
+type WSLifecycleHook struct {
+	Sandbox *v1.LifecycleScript `json:"sandbox"`
 }
 
 // WSHooksBlock is hooks{...} (schema HooksBlock). The three session keys are always present
@@ -410,18 +377,20 @@ type WSHookBlock struct {
 // runtimes <= 0.1.12 validate with extra="forbid", so even a null key would make them
 // reject the config and crash-loop.
 type WSHooksBlock struct {
-	WorkspaceStart *WSHookBlock `json:"workspaceStart,omitempty"`
-	WorkspaceStop  *WSHookBlock `json:"workspaceStop,omitempty"`
-	SessionStart   *WSHookBlock `json:"sessionStart"`
-	SessionRestore *WSHookBlock `json:"sessionRestore"`
-	SessionSuspend *WSHookBlock `json:"sessionSuspend"`
+	WorkspaceStart *WSLifecycleHook `json:"workspaceStart,omitempty"`
+	WorkspaceStop  *WSLifecycleHook `json:"workspaceStop,omitempty"`
+	SessionStart   *WSLifecycleHook `json:"sessionStart"`
+	SessionRestore *WSLifecycleHook `json:"sessionRestore"`
+	SessionSuspend *WSLifecycleHook `json:"sessionSuspend"`
 }
 
-func renderHookV1(h *v1.HookSpec) *WSHookBlock {
-	if h == nil {
+// renderHookV1 renders the sandbox place; the old script form is refused before Render
+// (RemovedFields), so it never reaches here.
+func renderHookV1(h *v1.HookSpec) *WSLifecycleHook {
+	if h == nil || h.Sandbox == nil {
 		return nil
 	}
-	return &WSHookBlock{Script: h.Script, TimeoutSeconds: h.TimeoutSeconds}
+	return &WSLifecycleHook{Sandbox: h.Sandbox}
 }
 
 // RenderHooksV1 maps HooksSpec verbatim.

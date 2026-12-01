@@ -5,6 +5,54 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Hooks are addressed `hooks.<moment>.<place>`. `channels[].hooks.runStart.control` runs in the control pod
+  with the Agent's declared env, before any sandbox. `channels[].hooks.runStart.sandbox` runs in the
+  sandbox before the prompt is sent. Each says what it reads (`stdin: none|prompt`), what its exit codes do
+  (`"on"`: `continue`, `answer`, `skip`, `fail`), what `continue` does with stdout (`stdout: log|prompt`) and
+  whether its files replace the workspace's `handoff/` (`files: handoff`). See docs/install.md#hooks.
+- `spec.sandbox.forwardEnv` on Agent and AgentProfile, with the semantics of `engine.forwardEnv`.
+- A `webhook` channel with `source: gitlab` takes project events (`push`, `project_*`) when it sets
+  `routing.sessionKey`.
+- `ach-agent run` manifests take `hooks`, with `runStart` applied to the run's own channel. `promote` copies
+  the lifecycle moments.
+
+### Changed
+
+- Lifecycle hooks are nested by place: `spec.hooks.<moment>.sandbox: {script, timeoutSeconds}`. They pass
+  or fail.
+- `sessionStart` reads an empty stdin, its stdout is only logged, and exit 78 no longer skips the run.
+- `sessionRestore` and `sessionSuspend` get the facades and `PATH`, like the other sandbox hooks.
+- Every lifecycle hook runs as `/bin/sh -eu -c` with an empty stdin (was `/bin/sh -c`, and every hook
+  but `sessionStart` inherited the process's stdin). Sandbox hooks run with the session's HOME as working directory; `HOME` is not set.
+- Lifecycle hooks, and `runStart.sandbox` with `stdout: log`, log the tail of their stdout at INFO.
+- `ACH_SESSION_REF` is no longer set, and control hooks no longer get `ACH_WORKSPACE`.
+- A skipped run: A2A says "The agent did not run for this request." (was "skipped by sessionStart"). OpenAI
+  answers HTTP 200 with empty content (was an error). `ach-agent run --event` exits 0 and prints nothing
+  (was exit 1).
+- A run that a `runStart.control` hook ends never takes a sandbox. Its result is recorded for
+  `limits.idempotencyWindowSeconds`, and a replayed event returns it without running the hook again.
+
+### Deprecated
+
+- `channels[].handoff`, `channels[].script`, channel type `webhook-script`, `spec.hooks.<moment>.script`, and
+  `engine.forwardEnv` on Agent and AgentProfile.
+  - They stay in the CRD, so the API server keeps them on stored Agents.
+  - An Agent that sets one is refused: `WorkloadApplied=False`, reason `RemovedFields`. It keeps its running
+    workload. `operator validate` refuses it too.
+  - The next release removes them, with `limits.maxConcurrentScripts` and the `webhook_script_*` metrics.
+  - Migration: docs/install.md, "From 0.8.17".
+
+### Upgrade
+
+- Roll the operator first, then migrate the Agents that set an old field and move their profiles to 0.8.18
+  images. Until then those Agents show `RemovedFields` and keep running as they were.
+- Roll back in the other order: the Agents first, then the operator. Sessions saved under 0.8.18 by Agents
+  with hooks do not restore on 0.8.17. Agents without hooks lose none.
+
 ## [0.8.17] - 2026-12-01
 
 ### Added

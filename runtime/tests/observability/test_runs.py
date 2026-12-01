@@ -128,7 +128,7 @@ async def test_both_role_boots_emit_safe_info_and_anomaly_stream(
     wire = json.loads((Path(__file__).parents[1] / "config/fixtures/pr-review-runtime.json").read_text())
     wire["workspace"]["persistence"] = {"type": "none"}
     wire["artifacts"]["enabled"] = False
-    wire["channels"][0].pop("handoff", None)
+    wire["channels"][0].pop("hooks", None)
     wire["configVersion"] = compute_config_version(wire)
     config = parse_config(wire)
 

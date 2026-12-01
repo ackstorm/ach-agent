@@ -16,7 +16,7 @@ import math
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 
 def _finite_json(value: JsonValue) -> JsonValue:
@@ -65,10 +65,29 @@ RunState = Literal[
     "completed",
     "failed",
     "cancelled",
-    # sessionStart exited 78: the run was deliberately not started (no engine call).
+    # A runStart hook ended the run on purpose: no engine call, nothing for the caller.
     "skipped",
     "unknown",
 ]
+
+
+class RunStartContext(_WireModel):
+    """What `runStart.sandbox` needs from control. Sent only when the channel has that hook and
+    the run is not a resume: its presence is the hook's trigger (spec §5.3)."""
+
+    # The rendered prompt before any runtime block; `StartRequest.prompt` starts with it.
+    prompt: str
+    event_id: str = Field(min_length=1, alias="eventId")
+    # Validated event metadata for the hook's environment.
+    event_env: dict[str, str] = Field(default_factory=dict, alias="eventEnv")
+
+    @field_validator("event_env")
+    @classmethod
+    def _event_names_only(cls, value: dict[str, str]) -> dict[str, str]:
+        for name in value:
+            if not name.startswith("ACH_EVENT_"):
+                raise ValueError(f"eventEnv name {name!r} is not ACH_EVENT_*")
+        return value
 
 
 class StartRequest(_WireModel):
@@ -97,9 +116,17 @@ class StartRequest(_WireModel):
     inform_user: bool = Field(default=False, alias="informUser")
     # The invocation id of the event this run recovers; a recovery is never recovered again.
     recovery_of: str | None = Field(default=None, alias="recoveryOf")
+    # Only when the channel has `hooks.runStart.sandbox` and this is not a resume.
+    run_start: RunStartContext | None = Field(default=None, alias="runStart")
 
     _deadline_parse = field_validator("deadline_at", mode="before")(_parse_iso_datetime)
     _deadline_aware = field_validator("deadline_at")(_tz_aware_utc)
+
+    @model_validator(mode="after")
+    def _prompt_starts_with_the_rendered_prompt(self) -> StartRequest:
+        if self.run_start is not None and not self.prompt.startswith(self.run_start.prompt):
+            raise ValueError("prompt must start with runStart.prompt")
+        return self
 
 
 class Started(_WireModel):
@@ -133,6 +160,12 @@ class RunStatus(_WireModel):
 
     _deadline_parse = field_validator("deadline_at", mode="before")(_parse_iso_datetime)
     _deadline_aware = field_validator("deadline_at")(_tz_aware_utc)
+
+
+def ended_by_hook(status: RunStatus) -> bool:
+    """A runStart hook ended the run (`answer` or `skip`): no engine turn holds its reply."""
+    return status.state == "skipped" or (
+        isinstance(status.result, dict) and status.result.get("source") == "hook")
 
 
 class CancelRequest(_WireModel):

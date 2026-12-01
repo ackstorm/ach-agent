@@ -83,7 +83,7 @@ import logging
 import time
 import weakref
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -113,11 +113,19 @@ class AdmissionTicket:
     started: asyncio.Future[None]
     completed: asyncio.Future[Any]
     admitted_at: float = field(default_factory=time.monotonic)
+    # Set for a runStart.control channel: takes the global and workspace permits (`enter_sandbox`).
+    _enter: Callable[[AdmissionTicket], Awaitable[None]] | None = field(default=None, repr=False, compare=False)
 
     def mark_started(self) -> None:
         """The runner's one required signal — nothing else resolves `started` (contract §3)."""
         if not self.started.done():
             self.started.set_result(None)
+
+    async def enter_sandbox(self) -> None:
+        """Take the permits a sandbox run needs, for a ticket its runStart.control channel admitted
+        under the channel permit only. A no-op for every other ticket and on a retry."""
+        if self._enter is not None:
+            await self._enter(self)
 
 
 @dataclass(frozen=True)
@@ -206,6 +214,7 @@ class Admission:
         channel_concurrency: dict[str, int] | None,
         max_concurrent_scripts: int | None = None,
         rate_limits: dict[str, ChannelRateLimit] | None = None,
+        control_hook_channels: Iterable[str] | None = None,
         clock: Clock,
         runner: Runner,
         alarm: Alarm | None = None,
@@ -220,6 +229,9 @@ class Admission:
         self._workspace_max_concurrent_sessions = workspace_max_concurrent_sessions
         self._channel_concurrency = dict(channel_concurrency or {})
         self._rate_limits = dict(rate_limits or {})
+        # Channels with hooks.runStart.control: their hook runs before the run needs a sandbox.
+        self._control_hook_channels = frozenset(control_hook_channels or ())
+        self._sandbox_held: set[str] = set()  # their tickets that took global + workspace permits
         # Admit times per limit: (channel,) for the channel cap, (channel, index, key) per key.
         # ponytail: in-memory per control pod, resets on restart; a shared store if the
         # control role ever runs more than one replica.
@@ -340,6 +352,38 @@ class Admission:
                 continue
             await workspace_sem.acquire()
             return True
+
+    async def _acquire_channel(self, channel_sem: asyncio.Semaphore, ticket: AdmissionTicket) -> bool:
+        """The channel permit alone, for a runStart.control channel; bounded by the deadline."""
+        while True:
+            if self._clock() >= ticket.deadline_at:
+                return False
+            if self._recovered_count(channel=ticket.routed_event.channel) < channel_sem._value:
+                await channel_sem.acquire()  # value was > 0: does not suspend
+                return True
+            await asyncio.sleep(self._permit_poll_seconds)
+
+    async def _enter_sandbox(self, ticket: AdmissionTicket) -> None:
+        """The global and workspace permits of a runStart.control run, taken on its way to the
+        sandbox and released with its ticket; a lost-run retry already holds them."""
+        if ticket.invocation_id in self._sandbox_held:
+            return
+        global_sem = self._global_sem
+        workspace_sem = self._workspace_sem(ticket.workspace_ref)
+        while self._clock() < ticket.deadline_at:
+            if self._recovered_count() < global_sem._value:
+                await global_sem.acquire()  # value was > 0: does not suspend
+                if (self._recovered_count(workspace_ref=ticket.workspace_ref) < workspace_sem._value
+                        and not self._recovered_owns_session(ticket.workspace_ref, ticket.session_ref)):
+                    await workspace_sem.acquire()
+                    self._sandbox_held.add(ticket.invocation_id)
+                    return
+                global_sem.release()
+            await asyncio.sleep(self._permit_poll_seconds)
+        reason = "deadline exceeded while waiting for permits"
+        if self._alarm is not None:
+            self._alarm(reason, ticket)
+        raise TimeoutError(f"admission deadline_at exceeded: {reason}")
 
     async def _acquire_script(
         self,
@@ -485,6 +529,7 @@ class Admission:
             deadline_at=self._clock() + timedelta(seconds=self._max_invocation_seconds),
             started=loop.create_future(),
             completed=loop.create_future(),
+            _enter=self._enter_sandbox if routed_event.channel in self._control_hook_channels else None,
         )
 
         # Mark-before-enqueue (preserved invariant): a duplicate arriving before the lane
@@ -885,8 +930,13 @@ class Admission:
             global_sem = self._global_sem
             channel_sem = self._channel_sem(ticket.routed_event.channel)
             workspace_sem = self._workspace_sem(ticket.workspace_ref)
-
-            acquired = await self._acquire_all(global_sem, channel_sem, workspace_sem, ticket)
+            # A runStart.control channel: its hook runs under the channel permit and the lane's
+            # order only; the global and workspace permits wait for `enter_sandbox`.
+            split = ticket.routed_event.channel in self._control_hook_channels
+            if split:
+                acquired = await self._acquire_channel(channel_sem, ticket)
+            else:
+                acquired = await self._acquire_all(global_sem, channel_sem, workspace_sem, ticket)
             if not acquired:
                 self._expire(ticket, "deadline exceeded while waiting for permits")
                 return
@@ -906,9 +956,11 @@ class Admission:
                 if not ticket.completed.done():
                     ticket.completed.set_result(result)
             finally:
-                workspace_sem.release()
+                if not split or ticket.invocation_id in self._sandbox_held:
+                    workspace_sem.release()
+                    global_sem.release()
+                self._sandbox_held.discard(ticket.invocation_id)
                 channel_sem.release()
-                global_sem.release()
         except asyncio.CancelledError:
             self._fail(ticket, asyncio.CancelledError("admission closed"))
             raise

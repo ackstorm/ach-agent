@@ -5,7 +5,7 @@
     "namespace": "ach",
     "uid": "3fa0b3b2-9c7a-4e1d-8a2f-6d1c0e9b4a77"
   },
-  "configVersion": "bb14c51fd0620bc848c302574e0bc80dfc5cbd38e55bfa0ad38180afe3ea16f4",
+  "configVersion": "61cbadc6f56a12e9c402dd0158eaf0055bd091c02699932bf6cf6b947f16469d",
   "engine": {
     "env": {
       "OPENCODE_ENABLE_EXA": "true"
@@ -70,19 +70,14 @@
         ],
         "mergeRequestsOnly": true
       },
-      "handoff": {
-        "scope": "event",
-        "destination": "handoff",
-        "timeoutSeconds": 300,
-        "env": {
-          "GITLAB_REPO_BASEURL": "https://git.ackstorm.com"
-        },
-        "secretEnv": {
-          "GITLAB_TOKEN": {
-            "env": "ACH_SECRET_GITLAB_RO"
+      "hooks": {
+        "runStart": {
+          "control": {
+            "script": "set -eu\ncase \"$ACH_EVENT_PROJECT_PATH\" in\n  \"\"|*[!a-zA-Z0-9_./-]*) exit 1 ;;\nesac\ncase \"/$ACH_EVENT_PROJECT_PATH/\" in\n  *\"/../\"*|*\"/./\"*|*\"//\"*) exit 1 ;;\nesac\ncase \"$ACH_EVENT_MR_IID\" in\n  \"\"|*[!0-9]*) exit 1 ;;\nesac\nAUTH=$(printf 'oauth2:%s' \"$GITLAB_TOKEN\" | base64 -w0)\nexport GIT_CONFIG_COUNT=1\nexport GIT_CONFIG_KEY_0=http.extraHeader\nexport GIT_CONFIG_VALUE_0=\"Authorization: Basic $AUTH\"\nexport GIT_TERMINAL_PROMPT=0\nexport GIT_LFS_SKIP_SMUDGE=1\ngit clone --no-checkout --no-recurse-submodules \\\n  \"$GITLAB_REPO_BASEURL/$ACH_EVENT_PROJECT_PATH.git\" \\\n  \"$ACH_HANDOFF_DIR/repo\"\ngit -C \"$ACH_HANDOFF_DIR/repo\" fetch origin \\\n  \"refs/merge-requests/$ACH_EVENT_MR_IID/head\"\ngit -C \"$ACH_HANDOFF_DIR/repo\" checkout --detach FETCH_HEAD\n",
+            "timeoutSeconds": 300,
+            "files": "handoff"
           }
-        },
-        "script": "set -eu\ncase \"$ACH_EVENT_PROJECT_PATH\" in\n  \"\"|*[!a-zA-Z0-9_./-]*) exit 1 ;;\nesac\ncase \"/$ACH_EVENT_PROJECT_PATH/\" in\n  *\"/../\"*|*\"/./\"*|*\"//\"*) exit 1 ;;\nesac\ncase \"$ACH_EVENT_MR_IID\" in\n  \"\"|*[!0-9]*) exit 1 ;;\nesac\nAUTH=$(printf 'oauth2:%s' \"$GITLAB_TOKEN\" | base64 -w0)\nexport GIT_CONFIG_COUNT=1\nexport GIT_CONFIG_KEY_0=http.extraHeader\nexport GIT_CONFIG_VALUE_0=\"Authorization: Basic $AUTH\"\nexport GIT_TERMINAL_PROMPT=0\nexport GIT_LFS_SKIP_SMUDGE=1\ngit clone --no-checkout --no-recurse-submodules \\\n  \"$GITLAB_REPO_BASEURL/$ACH_EVENT_PROJECT_PATH.git\" \\\n  \"$ACH_HANDOFF_DIR/repo\"\ngit -C \"$ACH_HANDOFF_DIR/repo\" fetch origin \\\n  \"refs/merge-requests/$ACH_EVENT_MR_IID/head\"\ngit -C \"$ACH_HANDOFF_DIR/repo\" checkout --detach FETCH_HEAD\n"
+        }
       }
     }
   ],
@@ -142,6 +137,16 @@
         "skills": [
           "frontend-design@anthropics-skills"
         ]
+      }
+    }
+  },
+  "controlEnv": {
+    "env": {
+      "GITLAB_REPO_BASEURL": "https://git.ackstorm.com"
+    },
+    "secretEnv": {
+      "GITLAB_TOKEN": {
+        "env": "ACH_SECRET_GITLAB_RO"
       }
     }
   }

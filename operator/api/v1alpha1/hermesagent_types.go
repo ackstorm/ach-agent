@@ -68,6 +68,12 @@ type HermesExposeSpec struct {
 	Route *RouteSpec `json:"route,omitempty"`
 }
 
+// HermesAgentSandboxSpec overrides the HermesProfile's sandbox, per field.
+type HermesAgentSandboxSpec struct {
+	// +optional
+	OpenShell *AgentOpenShellSpec `json:"openshell,omitempty"`
+}
+
 // HermesChannelSpec is one platform Hermes listens on.
 // +kubebuilder:validation:XValidation:rule="(self.type == 'telegram') == has(self.telegram) && (self.type == 'a2a') == has(self.a2a)",message="channel sets exactly the block its type names"
 type HermesChannelSpec struct {
@@ -135,7 +141,7 @@ type HermesAgentSpec struct {
 	SecretRef *LocalObjectRef `json:"secretRef,omitempty"`
 	// Sandbox overrides the profile's sandbox, per field.
 	// +optional
-	Sandbox *AgentSandboxSpec `json:"sandbox,omitempty"`
+	Sandbox *HermesAgentSandboxSpec `json:"sandbox,omitempty"`
 	// Persistence replaces the profile's whole. One of them must set it.
 	// +optional
 	Persistence *HermesPersistenceSpec `json:"persistence,omitempty"`

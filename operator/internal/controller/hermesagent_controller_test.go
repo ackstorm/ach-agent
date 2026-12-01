@@ -23,7 +23,7 @@ import (
 func hermesFixture() (v1.HermesProfile, v1.HermesAgent) {
 	p := v1.HermesProfile{Spec: v1.HermesProfileSpec{
 		Proxy:       v1.HermesProxySpec{Image: "ctl:0.8.13", ServiceAccountName: "sa"},
-		Sandbox:     v1.ProfileSandboxSpec{OpenShell: v1.OpenShellSpec{Image: "hermes:1", Resources: &v1.SandboxResources{Memory: "2Gi"}}},
+		Sandbox:     v1.HermesProfileSandboxSpec{OpenShell: v1.OpenShellSpec{Image: "hermes:1", Resources: &v1.SandboxResources{Memory: "2Gi"}}},
 		Persistence: &v1.HermesPersistenceSpec{Volume: v1.WorkspaceVolumeSpec{}},
 	}}
 	h := v1.HermesAgent{ObjectMeta: metav1.ObjectMeta{Name: "h", Namespace: "ns", UID: "u1"}, Spec: v1.HermesAgentSpec{
@@ -31,7 +31,7 @@ func hermesFixture() (v1.HermesProfile, v1.HermesAgent) {
 		Standalone: &v1.StandaloneSpec{Model: v1.StandaloneModelSpec{Name: "gpt", API: "openai", BaseURL: "https://llm.example/v1",
 			Headers: map[string]v1.HeaderValue{"Authorization": {SecretKeyRef: &v1.SecretKeyRef{Name: "llm", Key: "token"}}}}},
 		TTS:     &v1.HermesTTSSpec{Model: "tts", Voice: "Kore", Instructions: "calm", InstructionsMode: "inline"},
-		Sandbox: &v1.AgentSandboxSpec{OpenShell: &v1.AgentOpenShellSpec{Resources: &v1.SandboxResources{CPU: "1"}}},
+		Sandbox: &v1.HermesAgentSandboxSpec{OpenShell: &v1.AgentOpenShellSpec{Resources: &v1.SandboxResources{CPU: "1"}}},
 	}}
 	return p, h
 }

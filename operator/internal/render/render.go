@@ -17,15 +17,14 @@ import (
 
 // Inbound channel types that carry an auth secret.
 const (
-	channelTypeWebhook       = "webhook"
-	channelTypeWebhookScript = "webhook-script"
-	channelTypeA2A           = "a2a"
-	channelTypeOpenAI        = "openai"
+	channelTypeWebhook = "webhook"
+	channelTypeA2A     = "a2a"
+	channelTypeOpenAI  = "openai"
 )
 
 // memoryAuthSecretEnvName is the fixed env var carrying the memory-backend auth
-// secret. In the ACH_SECRET_ namespace, so validateEngineForwardEnv rejects it as a
-// runtime-owned reserved name if an agent tries to forward it via engine.forwardEnv
+// secret. In the ACH_SECRET_ namespace, so validateForwardEnv rejects it as a
+// runtime-owned reserved name if an agent tries to forward it via sandbox.forwardEnv
 // (sanitizeForwardEnv, which used to strip it automatically, is removed); collision-free
 // vs ACH_SECRET_<CH>_<TYPE> (TYPE is never HINDSIGHT).
 // memory.achMemory.auth arms. Textually identical to the prompt system type
@@ -51,15 +50,8 @@ func channelSecretEnvName(ch *v1.ChannelSpec) string {
 	return "ACH_SECRET_" + sanitizeEnvSegment(ch.Name) + "_" + sanitizeEnvSegment(ch.Type)
 }
 
-// hookSecretEnvName is the deterministic env var name carrying one rendered
-// channel hook secretEnv entry. varName already passed the shell-env-name CRD
-// pattern, so preserve its case: `token` and `TOKEN` are distinct variables.
-func hookSecretEnvName(ch *v1.ChannelSpec, phase, varName string) string {
-	return "ACH_SECRET_" + sanitizeEnvSegment(ch.Name) + "_" + phase + "_" + varName
-}
-
 // controlEnvSecretName is the Pod env alias of one declared secret a control hook gets
-// (controlEnv.secretEnv). Case is kept, as in hookSecretEnvName.
+// (controlEnv.secretEnv). Case is kept: `token` and `TOKEN` are distinct variables.
 func controlEnvSecretName(varName string) string {
 	return "ACH_SECRET_CONTROL_ENV_" + varName
 }
@@ -91,16 +83,15 @@ type ChannelSecretEnvRef struct {
 	Key        string
 }
 
-// ChannelSecretEnv returns generated aliases for channel auth, script and control-env secrets.
+// ChannelSecretEnv returns generated aliases for channel auth and control-env secrets.
 // The operator wires each via secretKeyRef; rendered config references only EnvName.
 func ChannelSecretEnv(p v1.AgentProfile, a v1.Agent) []ChannelSecretEnvRef {
 	var out []ChannelSecretEnvRef
 	resolved := ResolveEnv(a.Spec.Env, p.Spec.Control.Env)
-	env := indexEnv(resolved)
 	for i := range a.Spec.Channels {
 		ch := &a.Spec.Channels[i]
 		switch ch.Type {
-		case channelTypeWebhook, channelTypeWebhookScript:
+		case channelTypeWebhook:
 			if ch.Webhook != nil && ch.Webhook.Auth.SecretRef != nil {
 				out = append(out, ChannelSecretEnvRef{EnvName: channelSecretEnvName(ch), SecretName: ch.Webhook.Auth.SecretRef.Name, Key: ch.Webhook.Auth.SecretRef.Key})
 			}
@@ -112,19 +103,6 @@ func ChannelSecretEnv(p v1.AgentProfile, a v1.Agent) []ChannelSecretEnvRef {
 			if ch.OpenAI != nil {
 				out = append(out, ChannelSecretEnvRef{EnvName: channelSecretEnvName(ch), SecretName: ch.OpenAI.Auth.SecretRef.Name, Key: ch.OpenAI.Auth.SecretRef.Key})
 			}
-		}
-		// Script credentials need a generated alias so harness secret redaction cannot strip an
-		// independently engine-forwarded original name.
-		if ch.Script == nil {
-			continue
-		}
-		for _, name := range slices.Sorted(slices.Values(ch.Script.ForwardEnv)) {
-			e, ok := env[name]
-			if !ok || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil {
-				continue
-			}
-			ref := e.ValueFrom.SecretKeyRef
-			out = append(out, ChannelSecretEnvRef{EnvName: hookSecretEnvName(ch, "SCRIPT", name), SecretName: ref.Name, Key: ref.Key})
 		}
 	}
 	// A control hook gets every declared secret, each under its own alias (spec §4.4).
@@ -216,14 +194,6 @@ var reservedForwardEnvNames = map[string]struct{}{
 
 var reservedForwardEnvPrefixes = []string{"ACH_", "XDG_", "OPENCODE_CONFIG", "PI_", "PIG_"}
 
-// validateEngineForwardEnv enforces contract §5 on engine.forwardEnv.
-func validateEngineForwardEnv(e *v1.EngineSpec, resolvedEnv []corev1.EnvVar) error {
-	if e == nil {
-		return nil
-	}
-	return validateForwardEnv("engine.forwardEnv", e.ForwardEnv, resolvedEnv)
-}
-
 // validateForwardEnv enforces contract §5 on names sent to the sandbox: ONLY literal values
 // already present in the merged env — never a secretKeyRef source, never a reserved name/prefix,
 // never a name absent from the merge. A violation is a configuration error, not a silent drop.
@@ -293,8 +263,8 @@ func renderMemory(m *v1.MemorySpec) *MemoryBlock {
 	return out
 }
 
-// ResolveEngine deep-merges the agent engine over the profile engine per field. ForwardEnv
-// is atomic (replace as a whole when present on the agent); Compaction merges per-field via
+// ResolveEngine deep-merges the agent engine over the profile engine per field. Compaction
+// merges per-field via
 // ResolveCompaction, so an agent can flip e.g. just compaction.buffer. Result may alias
 // profile memory — read-only.
 func ResolveEngine(agent, profile *v1.EngineSpec) *v1.EngineSpec {
@@ -307,9 +277,6 @@ func ResolveEngine(agent, profile *v1.EngineSpec) *v1.EngineSpec {
 	out := *profile
 	if agent.Type != nil {
 		out.Type = agent.Type
-	}
-	if agent.ForwardEnv != nil {
-		out.ForwardEnv = agent.ForwardEnv
 	}
 	if agent.DenyTools != nil {
 		out.DenyTools = agent.DenyTools
@@ -363,9 +330,6 @@ func ResolveLimits(agent, profile *v1.LimitsSpec) *v1.LimitsSpec {
 	}
 	if agent.MaxConcurrentInvocations != nil {
 		out.MaxConcurrentInvocations = agent.MaxConcurrentInvocations
-	}
-	if agent.MaxConcurrentScripts != nil {
-		out.MaxConcurrentScripts = agent.MaxConcurrentScripts
 	}
 	if agent.MaxInvocationSeconds != nil {
 		out.MaxInvocationSeconds = agent.MaxInvocationSeconds
@@ -468,7 +432,7 @@ func ReferencedSecrets(p v1.AgentProfile, a v1.Agent) map[string][]string {
 	for i := range a.Spec.Channels {
 		ch := &a.Spec.Channels[i]
 		switch ch.Type {
-		case channelTypeWebhook, channelTypeWebhookScript:
+		case channelTypeWebhook:
 			if ch.Webhook != nil && ch.Webhook.Auth.SecretRef != nil {
 				add(ch.Webhook.Auth.SecretRef.Name, ch.Webhook.Auth.SecretRef.Key)
 			}
@@ -528,49 +492,6 @@ func ReferencedSecrets(p v1.AgentProfile, a v1.Agent) map[string][]string {
 	out := make(map[string][]string, len(set))
 	for name, keys := range set {
 		out[name] = slices.Sorted(maps.Keys(keys))
-	}
-	return out
-}
-
-// RemovedFields names each field release A still declares but no longer runs, with its
-// replacement. a is the resolved Agent (ResolveProfile), so a profile's engine.forwardEnv
-// counts. The controller refuses such an Agent before Render, and operator validate fails on it.
-// ponytail: release B deletes these fields and this check.
-func RemovedFields(a v1.Agent) []string {
-	var out []string
-	for _, ch := range a.Spec.Channels {
-		at := "spec.channels[" + ch.Name + "]"
-		if ch.Type == channelTypeWebhookScript {
-			out = append(out, at+".type webhook-script: use type webhook with hooks.runStart.control")
-		}
-		if ch.Script != nil {
-			out = append(out, at+".script: use hooks.runStart.control")
-		}
-		if ch.Handoff != nil {
-			out = append(out, at+".handoff: use hooks.runStart.control")
-		}
-	}
-	if h := a.Spec.Hooks; h != nil {
-		for _, m := range []struct {
-			name string
-			hook *v1.HookSpec
-		}{
-			{"workspaceStart", h.WorkspaceStart}, {"workspaceStop", h.WorkspaceStop},
-			{"sessionStart", h.SessionStart}, {"sessionRestore", h.SessionRestore}, {"sessionSuspend", h.SessionSuspend},
-		} {
-			if m.hook == nil {
-				continue
-			}
-			if m.hook.Script != "" {
-				out = append(out, "spec.hooks."+m.name+".script: use hooks."+m.name+".sandbox.script")
-			}
-			if m.hook.TimeoutSeconds != nil {
-				out = append(out, "spec.hooks."+m.name+".timeoutSeconds: use hooks."+m.name+".sandbox.timeoutSeconds")
-			}
-		}
-	}
-	if e := a.Spec.Engine; e != nil && e.ForwardEnv != nil {
-		out = append(out, "spec.engine.forwardEnv of the Agent or its AgentProfile: use spec.sandbox.forwardEnv")
 	}
 	return out
 }

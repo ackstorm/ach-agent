@@ -26,7 +26,6 @@ from starlette.routing import Mount
 
 from ach_runtime import __version__
 from ach_runtime.channels.event import Event, RoutedEvent
-from ach_runtime.channels.routing import route
 from ach_runtime.config.public import ExecutionBootstrap, PublicConfig, public_config
 from ach_runtime.config.schema import AchServer, ControlRunStart, HeaderLiteral, HeaderValue, RuntimeConfig, SecretAlias
 from ach_runtime.execution.wire import CancelRequest, RunStartContext, RunStatus, StartRequest
@@ -50,7 +49,6 @@ from ach_runtime.harness.admission import (
     AdmissionTicket,
     ChannelRateLimit,
     RecoveredRun,
-    ScriptAdmissionTicket,
     WorkspaceOwnerLost,
     _journal_call,
 )
@@ -73,7 +71,6 @@ from ach_runtime.harness.lifecycle import Lifecycle
 from ach_runtime.harness.handoff import _event_env
 from ach_runtime.harness.runstart import ControlOutcome, run_control_hook
 from ach_runtime.harness.skills import SkillsError, fetch_skills
-from ach_runtime.harness.scripts import run_webhook_script
 from ach_runtime.harness.transfer import put_archive
 from ach_runtime.storage.archive import _run_owned, pack
 from ach_runtime.harness.tokens import engine_bearer, engine_verify_key, facade_token, load_harness_key
@@ -140,7 +137,7 @@ def _json_or_empty(response: httpx.Response) -> dict[str, Any]:
 
 
 def _alarm(
-    reason: str, ticket: AdmissionTicket | ScriptAdmissionTicket | RecoveredRun | None = None
+    reason: str, ticket: AdmissionTicket | RecoveredRun | None = None
 ) -> None:
     from ach_runtime.observability import alarm
 
@@ -149,15 +146,12 @@ def _alarm(
         "rate limit rejected": "limit_reached",
         "deadline exceeded while queued": "limit_reached",
         "deadline exceeded before permit wait": "limit_reached",
-        "deadline exceeded while waiting for script permits": "limit_reached",
-        "deadline exceeded immediately before script spawn": "limit_reached",
         "deadline exceeded while waiting for permits": "limit_reached",
         "deadline exceeded immediately before delivery": "limit_reached",
         "invocation deadline exceeded": "limit_reached",
         "deadline cancellation was not confirmed": "limit_reached",
         "recovered Started outcome is unknown": "start_outcome_unknown",
         "run start failed": "start_failed",
-        "webhook script runner failed": "start_failed",
         "Workspace owner is not published; run ownership remains held": "run_outcome_unknown",
         "Workspace owner was lost; run outcome is unknown": "run_outcome_unknown",
         "run observation is unavailable; ownership remains held": "run_outcome_unknown",
@@ -725,15 +719,7 @@ class Control:
                 self.admission.forget(entry.invocation_id)
                 continue
             try:
-                routed = entry.routed_event
-                if entry.kind == "script":
-                    # A webhook-script event of the previous release, stored without routed keys:
-                    # routed as its channel routes today, same invocation id and acceptance time.
-                    channel = next((c for c in self.config.channels if c.name == entry.event.channel), None)
-                    if channel is None:
-                        raise WorkspaceAssemblyUnavailable("journaled channel is no longer configured")
-                    routed = route(entry.event, channel)
-                ticket = await self.admission.accept(routed, rate_limited=False,
+                ticket = await self.admission.accept(entry.routed_event, rate_limited=False,
                                                      accepted_at=entry.accepted_at)
             except Exception as exc:  # noqa: BLE001 - the entry stays for the next control
                 log.warning("journal entry not replayed (invocation %s): %s", entry.invocation_id, exc)
@@ -830,7 +816,7 @@ class Control:
             prompt = f"{prompt}\n\n{event.payload['attachmentsBlock']}"
         memory_available: bool | None = None
         if self._memory_configured:
-            # I7: the one `prepare_ach_memory` call per non-script invocation, appended
+            # I7: the one `prepare_ach_memory` call per invocation, appended
             # after the rendered user prompt and before the A2A output directive.
             # `load_context` IS the reachability test -- no separate health probe.
             memory_available, memory_section = await prepare_ach_memory(
@@ -949,19 +935,19 @@ class Control:
 
     async def run_and_deliver(
         self,
-        event: RoutedEvent | Event,
-        ticket: AdmissionTicket | ScriptAdmissionTicket,
+        event: RoutedEvent,
+        ticket: AdmissionTicket,
     ) -> RunStatus | None:
         """`run`, then POST its outcome to the channel's delivery target, if it has one.
         A stopping control whose runs outlive it leaves an unobserved outcome to the next control.
         A failure leaves no record on any unit, so it is always delivered.
         A resume delivers nothing: `_settle` posts it under the original invocation."""
         assert self.result_delivery is not None
-        resume = isinstance(event, RoutedEvent) and event.event.type == RESUME_EVENT_TYPE
+        resume = event.event.type == RESUME_EVENT_TYPE
         try:
             status = await self.run(event, ticket)
         except Exception as exc:
-            if isinstance(event, RoutedEvent) and not resume:
+            if not resume:
                 self.result_delivery.send(event.event.channel, ticket.invocation_id, None, _failure_reason(exc))
             raise
         if status is not None and not resume and self._delivers(status):
@@ -970,29 +956,9 @@ class Control:
 
     async def run(
         self,
-        event: RoutedEvent | Event,
-        ticket: AdmissionTicket | ScriptAdmissionTicket,
+        event: RoutedEvent,
+        ticket: AdmissionTicket,
     ) -> RunStatus | None:
-        if isinstance(ticket, ScriptAdmissionTicket):
-            if not isinstance(event, Event):
-                raise WorkspaceAssemblyUnavailable("script admission did not retain a normalized Event")
-            configured = next(
-                (item for item in self.config.channels if item.name == event.channel), None
-            )
-            if configured is None or configured.type != "webhook-script" or configured.script is None:
-                raise WorkspaceAssemblyUnavailable("script channel configuration is unavailable")
-            environ = dict(os.environ)
-            environ.update(self._private_env)
-            await run_webhook_script(
-                configured.script,
-                event,
-                ticket.deadline_at,
-                environ=environ,
-                on_started=ticket.mark_started,
-            )
-            return None
-        if not isinstance(event, RoutedEvent):
-            raise WorkspaceAssemblyUnavailable("agent admission did not retain a routed Event")
         if ticket.invocation_id in self.cancel_requested:
             self.cancel_requested.discard(ticket.invocation_id)
             raise RuntimeError("cancelled by the caller before it started")
@@ -1640,7 +1606,6 @@ async def assemble(
         max_invocation_seconds=config.limits.max_invocation_seconds,
         workspace_max_concurrent_sessions=config.workspace.max_concurrent_sessions,
         channel_concurrency={channel.name: channel.concurrency for channel in config.channels},
-        max_concurrent_scripts=config.limits.max_concurrent_scripts,
         rate_limits={
             channel.name: ChannelRateLimit(
                 max_per_hour=channel.rate_limit.max_per_hour,

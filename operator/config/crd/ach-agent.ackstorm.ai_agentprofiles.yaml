@@ -451,13 +451,6 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
-                  forwardEnv:
-                    description: |-
-                      ForwardEnv is the old form: refused by the operator (reason RemovedFields), deleted in
-                      the next release. Use sandbox.forwardEnv.
-                    items:
-                      type: string
-                    type: array
                   startupTimeoutSeconds:
                     format: int64
                     minimum: 1
@@ -474,8 +467,8 @@ spec:
                 description: |-
                   LimitsSpec bounds invocations (config: limits.*, contract §3). Fields stay POINTERS
                   (except MaxSteps, below) so an agent can override one limit without restating the rest —
-                  per-field merge via ResolveLimits. The wire schema requires every field but
-                  maxConcurrentScripts unconditionally, but that completeness is checked on the RESOLVED
+                  per-field merge via ResolveLimits. The wire schema requires every field
+                  unconditionally, but that completeness is checked on the RESOLVED
                   result (RenderLimitsV1), not by forcing the type non-pointer.
                 properties:
                   idempotencyWindowSeconds:
@@ -487,10 +480,6 @@ spec:
                     minimum: 1
                     type: integer
                   maxConcurrentInvocations:
-                    format: int64
-                    minimum: 1
-                    type: integer
-                  maxConcurrentScripts:
                     format: int64
                     minimum: 1
                     type: integer

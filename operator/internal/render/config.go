@@ -61,16 +61,6 @@ type AchMemoryAuthBlock struct {
 	Header string `json:"header,omitempty"`
 }
 
-// PrepareBlock is the rendered per-invocation workspace hook (channels[].handoff,
-// channels[].script). SecretEnv carries env NAMES only; the values reach the harness
-// process through secretKeyRef env injection (see ChannelSecretEnv).
-type PrepareBlock struct {
-	Script         string                       `json:"script"`
-	Env            map[string]string            `json:"env,omitempty"`
-	SecretEnv      map[string]SecretSourceBlock `json:"secretEnv,omitempty"`
-	TimeoutSeconds *int64                       `json:"timeoutSeconds,omitempty"`
-}
-
 // SecretSourceBlock is an inbound-auth secret source (schema SecretSource). The
 // operator only ever emits env: the value lives in the harness process env
 // (unreadable by the same-uid agent under PR_SET_DUMPABLE=0), never on a

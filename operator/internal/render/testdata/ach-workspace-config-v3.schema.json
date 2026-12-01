@@ -401,7 +401,6 @@
         "type": {
           "enum": [
             "webhook",
-            "webhook-script",
             "cron",
             "queue",
             "a2a",
@@ -494,17 +493,6 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ChannelHooks"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "script": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ScriptBlock"
             },
             {
               "type": "null"
@@ -613,9 +601,6 @@
               },
               "openai": {
                 "type": "null"
-              },
-              "script": {
-                "type": "null"
               }
             },
             "anyOf": [
@@ -664,80 +649,6 @@
             ],
             "properties": {
               "type": {
-                "const": "webhook-script"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "source",
-              "webhook",
-              "script"
-            ],
-            "properties": {
-              "source": {
-                "const": "gitlab"
-              },
-              "webhook": {
-                "allOf": [
-                  {
-                    "not": {
-                      "type": "null"
-                    }
-                  },
-                  {
-                    "required": [
-                      "gitlabEvents"
-                    ],
-                    "properties": {
-                      "gitlabEvents": {
-                        "not": {
-                          "type": "null"
-                        }
-                      }
-                    }
-                  }
-                ]
-              },
-              "script": {
-                "not": {
-                  "type": "null"
-                }
-              },
-              "cron": {
-                "type": "null"
-              },
-              "queue": {
-                "type": "null"
-              },
-              "a2a": {
-                "type": "null"
-              },
-              "openai": {
-                "type": "null"
-              },
-              "prompt": {
-                "type": "null"
-              },
-              "hooks": {
-                "type": "null"
-              },
-              "rateLimit": {
-                "type": "null"
-              },
-              "retryLostRuns": {
-                "type": "null"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "required": [
-              "type"
-            ],
-            "properties": {
-              "type": {
                 "const": "cron"
               }
             }
@@ -762,9 +673,6 @@
                 "type": "null"
               },
               "openai": {
-                "type": "null"
-              },
-              "script": {
                 "type": "null"
               }
             }
@@ -802,9 +710,6 @@
               },
               "openai": {
                 "type": "null"
-              },
-              "script": {
-                "type": "null"
               }
             }
           }
@@ -841,9 +746,6 @@
               },
               "openai": {
                 "type": "null"
-              },
-              "script": {
-                "type": "null"
               }
             }
           }
@@ -879,9 +781,6 @@
                 "type": "null"
               },
               "a2a": {
-                "type": "null"
-              },
-              "script": {
                 "type": "null"
               },
               "routing": {
@@ -1094,7 +993,7 @@
     },
     "EngineBlock": {
       "additionalProperties": false,
-      "description": "Resolved `engine` \u2014 CR `forwardEnv` names have already become literal values.\n\n`env` carries only approved literal (non-secret) values selected by the operator from\n`spec.env`; SecretRefs never reach this map (contract \u00a75: \"en v1 solo valores literales\npueden llegar por engine.forwardEnv\").",
+      "description": "Resolved `engine` \u2014 CR `forwardEnv` names have already become literal values.\n\n`env` carries only approved literal (non-secret) values selected by the operator from\n`spec.env`; SecretRefs never reach this map (contract \u00a75: \"en v1 solo valores literales\npueden llegar por sandbox.forwardEnv\").",
       "properties": {
         "type": {
           "default": "opencode",
@@ -1345,19 +1244,6 @@
           "exclusiveMinimum": 0,
           "title": "Maxconcurrentinvocations",
           "type": "integer"
-        },
-        "maxConcurrentScripts": {
-          "anyOf": [
-            {
-              "exclusiveMinimum": 0,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Maxconcurrentscripts"
         },
         "maxInvocationSeconds": {
           "exclusiveMinimum": 0,
@@ -1716,42 +1602,6 @@
         "script"
       ],
       "title": "SandboxRunStart",
-      "type": "object"
-    },
-    "ScriptBlock": {
-      "additionalProperties": false,
-      "description": "`channels[].script` (webhook-script handler).\n\n`env` carries literal selected values; `secretEnv` carries private alias NAMES only\n(contract \u00a711: \"Handoff/script env contiene literales seleccionados\" /\n\"secretEnv.<nombre>: {env: ...} contienen solo aliases privados\").",
-      "properties": {
-        "script": {
-          "title": "Script",
-          "type": "string"
-        },
-        "env": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "title": "Env",
-          "type": "object"
-        },
-        "secretEnv": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SecretAlias"
-          },
-          "title": "Secretenv",
-          "type": "object"
-        },
-        "timeoutSeconds": {
-          "default": 120,
-          "exclusiveMinimum": 0,
-          "maximum": 3600,
-          "title": "Timeoutseconds",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "script"
-      ],
-      "title": "ScriptBlock",
       "type": "object"
     },
     "SecretAlias": {

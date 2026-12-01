@@ -10,11 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ach_runtime.channels.event import Event, RoutedEvent
-from ach_runtime.config.schema import ScriptBlock
 from ach_runtime.harness import lifecycle
 from ach_runtime.harness.admission import AdmissionTicket
 from ach_runtime.harness.runstart import run_control_hook
-from ach_runtime.harness.scripts import run_webhook_script
 from ach_runtime.storage import s3
 
 _PROBE = 'printf "%s|%s|%s" "$(mktemp)" "$HOME" "$PWD" > "$OUT"'
@@ -43,14 +41,7 @@ def test_control_writers_stay_under_tmpdir(monkeypatch, tmp_path: Path) -> None:
             declared = SimpleNamespace(env={"OUT": str(handoff_out)}, secret_env={})
             await run_control_hook(cfg, prompt="", event=routed.event, routed=routed, ticket=ticket,
                                    declared=declared, environ=environ, staging=Path(temporary))
-            handoff = handoff_out.read_text()
-        script_out = tmp / "script-out"
-        script = ScriptBlock.model_validate({"script": _PROBE, "env": {"OUT": str(script_out)}, "timeoutSeconds": 5})
-        gitlab = Event("evt", "ch", "merge_request", "gitlab", {}, {"gitlab": {
-            "projectId": "42", "projectPath": "team/service", "mergeRequestIid": "7", "headSha": "abc"}})
-        await run_webhook_script(script, gitlab, datetime.now(UTC) + timedelta(seconds=10),
-                                 environ=environ, on_started=lambda: None)
-        return handoff.split("|") + script_out.read_text().split("|")
+            return handoff_out.read_text().split("|")
 
     written = asyncio.run(scenario())
     written += [str(lifecycle._new_close_archive()), str(s3._new_staging_path())]

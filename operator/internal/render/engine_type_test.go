@@ -10,7 +10,7 @@ import (
 func TestEngineType(t *testing.T) {
 	compaction := &v1.CompactionSpec{Auto: ptr(true), Keep: &v1.CompactionKeepSpec{Tokens: ptr(int64(8000))}, Buffer: ptr(int64(20000))}
 	render := func(engine *v1.EngineSpec) map[string]any {
-		b, err := RenderEngineV1(engine, nil)
+		b, err := RenderEngineV1(engine)
 		if err != nil {
 			t.Fatal(err)
 		}

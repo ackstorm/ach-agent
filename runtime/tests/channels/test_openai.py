@@ -281,10 +281,10 @@ async def test_a_completion_is_not_journaled(monkeypatch) -> None:
 
     class Journal:
         def __init__(self) -> None:
-            self.kinds: list[str] = []
+            self.records: list[str] = []
 
-        async def record(self, invocation_id, *, kind, event, routed) -> None:
-            self.kinds.append(kind)
+        async def record(self, invocation_id, *, event, routed, accepted_at=None) -> None:
+            self.records.append(invocation_id)
 
         async def forget(self, invocation_id) -> None:
             pass
@@ -295,7 +295,7 @@ async def test_a_completion_is_not_journaled(monkeypatch) -> None:
         response = await client.post("/openai/chat/v1/chat/completions", headers=AUTH,
                                      json={"model": "x", "messages": [_user("one")]})
     assert response.status_code == 200
-    assert journal.kinds == []
+    assert journal.records == []
     await control.admission.close()
 
 

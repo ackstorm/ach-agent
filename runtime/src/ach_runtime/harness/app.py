@@ -84,7 +84,7 @@ def create_app(control: Control) -> FastAPI:
             return JSONResponse({"detail": "unknown channel"}, status_code=404)
         if not serving():
             return JSONResponse({"detail": "control is not ready"}, status_code=503)
-        if configured.type not in {"webhook", "webhook-script"} or configured.source not in {"generic", "gitlab", "github"} or configured.webhook is None:
+        if configured.type != "webhook" or configured.source not in {"generic", "gitlab", "github"} or configured.webhook is None:
             return JSONResponse({"detail": "adapter is unsupported by this control integration"}, status_code=501)
         oversized = False
         try:
@@ -110,17 +110,13 @@ def create_app(control: Control) -> FastAPI:
             event = normalize_webhook(payload, dict(request.headers), configured)
             if event is None:
                 return Response(status_code=200)
-            routed = None if configured.type == "webhook-script" else route(event, configured)
+            routed = route(event, configured)
         except (ValueError, TypeError, AttributeError, UnicodeDecodeError, json.JSONDecodeError,
                 MalformedGitlabEventError, RoutingError):
             return JSONResponse({"detail": "invalid webhook event"}, status_code=422)
         try:
             CHANNEL_INBOUND.labels(channel=configured.name, type=configured.type).inc()
-            if configured.type == "webhook-script":
-                ticket = await control.admission.accept_script(event)
-            else:
-                assert routed is not None
-                ticket = await control.admission.accept(routed)
+            ticket = await control.admission.accept(routed)
         except AdmissionRateLimitedError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=429)
         except (AdmissionQueueFullError, AdmissionClosedError):

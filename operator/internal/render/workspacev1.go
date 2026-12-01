@@ -5,8 +5,6 @@ package render
 import (
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
-
 	v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
 )
 
@@ -20,8 +18,7 @@ import (
 // configVersion (RFC 8785 JCS + SHA-256) is solved — see configversion.go, pinned exactly
 // per config-canonicalization-proposal.md and verified against the full corpus.
 //
-// The vendored schema marks EVERY field of EngineBlock.compaction, LimitsBlock (all but
-// maxConcurrentScripts), WorkspaceBlock, WorkspaceBlock.session, and ArtifactsBlock as
+// The vendored schema marks EVERY field of EngineBlock.compaction, LimitsBlock, WorkspaceBlock, WorkspaceBlock.session, and ArtifactsBlock as
 // REQUIRED with no CRD-level default. The functions below accept only fully-resolved Go
 // values and error by field name when one is missing, rather than inventing a default —
 // each one needs an explicit, documented default (CRD +kubebuilder:default or a required
@@ -118,17 +115,11 @@ type WSEngineBlock struct {
 	DenyTools             []string          `json:"denyTools,omitempty"`
 }
 
-// RenderEngineV1 maps the resolved EngineSpec to the wire engine block. This is the field
-// contract §11 calls out explicitly: "CR engine.forwardEnv se resuelve a JSON engine.env:
-// {nombre: valorLiteral}" — a NAME LIST becomes a NAME->VALUE MAP, every value a literal
-// already validated by validateEngineForwardEnv (never a secretKeyRef, never reserved,
-// never absent from the merged env).
-func RenderEngineV1(e *v1.EngineSpec, resolvedEnv []corev1.EnvVar) (WSEngineBlock, error) {
+// RenderEngineV1 maps the resolved EngineSpec to the wire engine block. engine.env is filled
+// by Render from sandbox.forwardEnv.
+func RenderEngineV1(e *v1.EngineSpec) (WSEngineBlock, error) {
 	if e == nil {
 		return WSEngineBlock{}, fmt.Errorf("engine is required (workspace-v1: compaction has no default)")
-	}
-	if err := validateEngineForwardEnv(e, resolvedEnv); err != nil {
-		return WSEngineBlock{}, err
 	}
 	if e.Compaction == nil || e.Compaction.Auto == nil || e.Compaction.Keep == nil || e.Compaction.Keep.Tokens == nil || e.Compaction.Buffer == nil {
 		return WSEngineBlock{}, fmt.Errorf("engine.compaction.{auto,keep.tokens,buffer} are all required on the resolved wire value — no published harness default, so the profile (or agent) must set the whole block")
@@ -141,30 +132,21 @@ func RenderEngineV1(e *v1.EngineSpec, resolvedEnv []corev1.EnvVar) (WSEngineBloc
 	if e.Type != nil {
 		b.Type = *e.Type
 	}
-	if len(e.ForwardEnv) > 0 {
-		env := indexEnv(resolvedEnv)
-		b.Env = make(map[string]string, len(e.ForwardEnv))
-		for _, name := range e.ForwardEnv {
-			b.Env[name] = env[name].Value
-		}
-	}
 	return b, nil
 }
 
-// WSLimitsBlock is limits{...} (schema LimitsBlock — every field but maxConcurrentScripts
-// is required).
+// WSLimitsBlock is limits{...} (schema LimitsBlock — every field is required).
 type WSLimitsBlock struct {
-	MaxActiveWorkspaces      int64  `json:"maxActiveWorkspaces"`
-	MaxConcurrentInvocations int64  `json:"maxConcurrentInvocations"`
-	MaxConcurrentScripts     *int64 `json:"maxConcurrentScripts,omitempty"`
-	MaxInvocationSeconds     int64  `json:"maxInvocationSeconds"`
-	MaxQueuedTotal           int64  `json:"maxQueuedTotal"`
-	IdempotencyWindowSeconds int64  `json:"idempotencyWindowSeconds"`
-	MaxSteps                 int64  `json:"maxSteps"`
+	MaxActiveWorkspaces      int64 `json:"maxActiveWorkspaces"`
+	MaxConcurrentInvocations int64 `json:"maxConcurrentInvocations"`
+	MaxInvocationSeconds     int64 `json:"maxInvocationSeconds"`
+	MaxQueuedTotal           int64 `json:"maxQueuedTotal"`
+	IdempotencyWindowSeconds int64 `json:"idempotencyWindowSeconds"`
+	MaxSteps                 int64 `json:"maxSteps"`
 }
 
-// RenderLimitsV1 maps the resolved LimitsSpec to the wire limits block. Every field but
-// maxConcurrentScripts is required on the wire, but the CRD keeps them as pointers (an
+// RenderLimitsV1 maps the resolved LimitsSpec to the wire limits block. Every field is
+// required on the wire, but the CRD keeps them as pointers (an
 // agent may override one limit without restating the rest — ResolveLimits per-field
 // merge), so completeness is checked HERE, on the resolved result, by exact field name.
 func RenderLimitsV1(l *v1.LimitsSpec) (WSLimitsBlock, error) {
@@ -186,8 +168,8 @@ func RenderLimitsV1(l *v1.LimitsSpec) (WSLimitsBlock, error) {
 	}
 	return WSLimitsBlock{
 		MaxActiveWorkspaces: *l.MaxActiveWorkspaces, MaxConcurrentInvocations: *l.MaxConcurrentInvocations,
-		MaxConcurrentScripts: l.MaxConcurrentScripts, MaxInvocationSeconds: *l.MaxInvocationSeconds,
-		MaxQueuedTotal: *l.MaxQueuedTotal, IdempotencyWindowSeconds: *l.IdempotencyWindowSeconds, MaxSteps: *l.MaxSteps,
+		MaxInvocationSeconds: *l.MaxInvocationSeconds,
+		MaxQueuedTotal:       *l.MaxQueuedTotal, IdempotencyWindowSeconds: *l.IdempotencyWindowSeconds, MaxSteps: *l.MaxSteps,
 	}, nil
 }
 
@@ -294,37 +276,6 @@ func RenderRoutingV1(r *v1.RoutingSpec) *WSRoutingBlock {
 	return &WSRoutingBlock{WorkspaceKey: r.WorkspaceKey, SessionKey: r.SessionKey}
 }
 
-// renderPrepareV1 is the workspace-v1 strict counterpart to the retired legacy renderHook
-// (render.go, removed with the old Render() path): a forwardEnv name absent from the merged
-// environment is a configuration error (contract §11: check missing names before producing
-// JSON), never a silent drop. (Not named renderHookV1: that name already denotes the
-// unrelated hooks.sessionStart/.../sessionSuspend mapper.)
-func renderPrepareV1(ch *v1.ChannelSpec, hook *v1.PrepareSpec, resolvedEnv []corev1.EnvVar, phase string) (*PrepareBlock, error) {
-	if hook == nil {
-		return nil, nil
-	}
-	out := &PrepareBlock{Script: hook.Script, TimeoutSeconds: hook.TimeoutSeconds}
-	env := indexEnv(resolvedEnv)
-	for _, name := range hook.ForwardEnv {
-		e, ok := env[name]
-		if !ok {
-			return nil, fmt.Errorf("channels[%s].forwardEnv: %q is not set in the merged environment", ch.Name, name)
-		}
-		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
-			if out.SecretEnv == nil {
-				out.SecretEnv = map[string]SecretSourceBlock{}
-			}
-			out.SecretEnv[name] = SecretSourceBlock{Env: hookSecretEnvName(ch, phase, name)}
-		} else {
-			if out.Env == nil {
-				out.Env = map[string]string{}
-			}
-			out.Env[name] = e.Value
-		}
-	}
-	return out, nil
-}
-
 // WSWebhookAuthBlock is channels[].webhook.auth (schema WebhookAuthBlock) — FLAT: env
 // rides directly on the auth object, not nested under a "secret" key like the retired
 // agent-config-v1 shape.
@@ -384,8 +335,7 @@ type WSHooksBlock struct {
 	SessionSuspend *WSLifecycleHook `json:"sessionSuspend"`
 }
 
-// renderHookV1 renders the sandbox place; the old script form is refused before Render
-// (RemovedFields), so it never reaches here.
+// renderHookV1 renders the sandbox place.
 func renderHookV1(h *v1.HookSpec) *WSLifecycleHook {
 	if h == nil || h.Sandbox == nil {
 		return nil

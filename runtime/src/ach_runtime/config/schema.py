@@ -409,7 +409,7 @@ class EngineBlock(BaseModel):
 
     `env` carries only approved literal (non-secret) values selected by the operator from
     `spec.env`; SecretRefs never reach this map (contract §5: "en v1 solo valores literales
-    pueden llegar por engine.forwardEnv").
+    pueden llegar por sandbox.forwardEnv").
     """
 
     model_config = ConfigDict(extra="forbid", validate_by_alias=True, validate_by_name=False)
@@ -459,7 +459,6 @@ class LimitsBlock(BaseModel):
 
     max_active_workspaces: int = Field(gt=0, alias="maxActiveWorkspaces")
     max_concurrent_invocations: int = Field(gt=0, alias="maxConcurrentInvocations")
-    max_concurrent_scripts: int | None = Field(default=None, gt=0, alias="maxConcurrentScripts")
     max_invocation_seconds: int = Field(gt=0, alias="maxInvocationSeconds")
     max_queued_total: int = Field(gt=0, alias="maxQueuedTotal")
     idempotency_window_seconds: int = Field(ge=0, alias="idempotencyWindowSeconds")
@@ -503,9 +502,9 @@ class SessionPolicyBlock(BaseModel):
     retention_days: int | None = Field(default=None, gt=0, alias="retentionDays")
 
 
-# A cron tick or a webhook script never gets a follow-up in its session, so keeping the
-# session alive only holds the sandbox; conversational channels keep it for the next message.
-_SESSION_IDLE_BY_CHANNEL_TYPE = {"cron": 0, "webhook-script": 0}
+# A cron tick never gets a follow-up in its session, so keeping the session alive only
+# holds the sandbox; conversational channels keep it for the next message.
+_SESSION_IDLE_BY_CHANNEL_TYPE = {"cron": 0}
 DEFAULT_SESSION_IDLE_SECONDS = 60
 
 
@@ -743,7 +742,7 @@ class AchMemoryMemory(BaseModel):
 # ---------------------------------------------------------------------------
 
 CONVERSATIONAL_GITLAB_EVENTS = frozenset({"merge_request", "issue", "note"})
-ChannelType = Literal["webhook", "webhook-script", "cron", "queue", "a2a", "openai"]
+ChannelType = Literal["webhook", "cron", "queue", "a2a", "openai"]
 
 # Env names the Harness pins for every control script (contract §6). A config entry with one
 # of these names would be silently discarded — reject it instead.
@@ -945,29 +944,6 @@ def _check_declared_env(env: dict[str, str], secret_env: dict[str, SecretAlias],
         raise ValueError(f"{where}: env name(s) in both env and secretEnv: {sorted(clash)}")
 
 
-class ScriptBlock(BaseModel):
-    """`channels[].script` (webhook-script handler).
-
-    `env` carries literal selected values; `secretEnv` carries private alias NAMES only
-    (contract §11: "Handoff/script env contiene literales seleccionados" /
-    "secretEnv.<nombre>: {env: ...} contienen solo aliases privados").
-    """
-
-    model_config = ConfigDict(extra="forbid", validate_by_alias=True, validate_by_name=False)
-
-    script: str
-    env: dict[str, str] = Field(default_factory=dict)
-    secret_env: dict[str, SecretAlias] = Field(default_factory=dict, alias="secretEnv")
-    timeout_seconds: int = Field(default=120, gt=0, le=3600, alias="timeoutSeconds")
-
-    @model_validator(mode="after")
-    def _check(self) -> ScriptBlock:
-        if not self.script.strip():
-            raise ValueError("script: 'script' must not be empty")
-        _check_declared_env(self.env, self.secret_env, "script")
-        return self
-
-
 class ControlEnvBlock(BaseModel):
     """`controlEnv`: the Agent's declared env for control hooks (spec §4.4) — literals in `env`,
     secret aliases in `secretEnv`. The resolved secrets are also what their output is redacted with."""
@@ -1010,7 +986,6 @@ class ChannelConfig(BaseModel):
     prompt: str | None = None
     webhook: WebhookBlock | None = None
     hooks: ChannelHooks | None = None
-    script: ScriptBlock | None = None
     cron: CronBlock | None = None
     queue: QueueBlock | None = None
     a2a: A2ABlock | None = None
@@ -1020,31 +995,16 @@ class ChannelConfig(BaseModel):
     @property
     def retries_lost_runs(self) -> bool:
         """A run lost with its sandbox or its control is retried or resumed once, unless set false."""
-        return self.type != "webhook-script" and self.retry_lost_runs is not False
+        return self.retry_lost_runs is not False
 
     @model_validator(mode="after")
     def _check_type_block_coherence(self) -> ChannelConfig:
         t = self.type
-        if t == "webhook-script":
-            if self.webhook is None:
-                raise ValueError(f"channel '{self.name}': webhook-script requires a webhook block")
-            if self.script is None:
-                raise ValueError(f"channel '{self.name}': webhook-script requires a script block")
-            for field, wire_name in (("prompt", "prompt"), ("hooks", "hooks"), ("rate_limit", "rateLimit"),
-                                     ("retry_lost_runs", "retryLostRuns")):
-                if getattr(self, field) is not None:
-                    raise ValueError(f"channel '{self.name}': webhook-script forbids '{wire_name}'")
-            if self.source != "gitlab":
-                raise ValueError(f"channel '{self.name}': webhook-script requires source=gitlab")
-            if self.webhook.gitlab_events is None:
-                raise ValueError(
-                    f"channel '{self.name}': webhook-script requires webhook.gitlabEvents"
-                )
-        elif getattr(self, t) is None:
+        if getattr(self, t) is None:
             article = "an" if t in ("a2a", "openai") else "a"
             raise ValueError(f"channel '{self.name}': type='{t}' requires {article} '{t}' block")
 
-        if t in ("webhook", "webhook-script") and self.source is None:
+        if t == "webhook" and self.source is None:
             raise ValueError(f"channel '{self.name}': type='{t}' requires 'source'")
         if (t == "webhook" and self.webhook is not None and self.webhook.gitlab_events
                 and (self.routing is None or self.routing.session_key is None)):
@@ -1061,16 +1021,13 @@ class ChannelConfig(BaseModel):
                 "(this source has no standard conversation identity)"
             )
         for foreign in ("webhook", "cron", "queue", "a2a", "openai"):
-            allowed = foreign == t or (t == "webhook-script" and foreign == "webhook")
-            if not allowed and getattr(self, foreign) is not None:
+            if foreign != t and getattr(self, foreign) is not None:
                 raise ValueError(f"channel '{self.name}': type='{t}' forbids '{foreign}' block")
         if t == "openai" and self.routing is not None and self.routing.session_key is not None:
             raise ValueError(
                 f"channel '{self.name}': type='openai' forbids routing.sessionKey "
                 "(the session comes from the conversation)"
             )
-        if t != "webhook-script" and self.script is not None:
-            raise ValueError(f"channel '{self.name}': type='{t}' forbids 'script' block")
         if self.delivery is not None and t not in ("webhook", "cron", "queue"):
             raise ValueError(f"channel '{self.name}': type='{t}' forbids 'delivery'")
         return self
@@ -1224,7 +1181,6 @@ class RuntimeConfig(BaseModel):
         for channel in self.channels:
             run_start = channel.hooks.run_start if channel.hooks is not None else None
             blocks = {
-                "script": channel.script,
                 "hooks.runStart.control": run_start.control if run_start is not None else None,
                 "hooks.runStart.sandbox": run_start.sandbox if run_start is not None else None,
             }

@@ -190,7 +190,7 @@ func TestRenderMemory_AchMemoryBlock(t *testing.T) {
 	}
 }
 
-func TestValidateEngineForwardEnv(t *testing.T) {
+func TestValidateForwardEnv(t *testing.T) {
 	env := []corev1.EnvVar{
 		{Name: "LITERAL", Value: "x"},
 		{Name: "SECRET_REF", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s"}, Key: "k"}}},
@@ -232,7 +232,7 @@ func TestValidateEngineForwardEnv(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := validateEngineForwardEnv(&v1.EngineSpec{ForwardEnv: c.forward}, env)
+			err := validateForwardEnv("sandbox.forwardEnv", c.forward, env)
 			if c.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -247,7 +247,7 @@ func TestValidateEngineForwardEnv(t *testing.T) {
 }
 
 func TestResolveEngine(t *testing.T) {
-	profile := &v1.EngineSpec{ForwardEnv: []string{"HTTPS_PROXY"}, StartupTimeoutSeconds: ptr(int64(600))}
+	profile := &v1.EngineSpec{StartupTimeoutSeconds: ptr(int64(600))}
 	t.Run("nil agent inherits profile", func(t *testing.T) {
 		if got := ResolveEngine(nil, profile); got != profile {
 			t.Errorf("ResolveEngine(nil, p) = %+v, want profile", got)
@@ -277,21 +277,11 @@ func TestResolveEngine(t *testing.T) {
 			t.Errorf("ResolveEngine(nil, nil) = %+v, want nil", got)
 		}
 	})
-	t.Run("agent startupTimeoutSeconds wins, forwardEnv inherits", func(t *testing.T) {
+	t.Run("agent startupTimeoutSeconds wins", func(t *testing.T) {
 		agent := &v1.EngineSpec{StartupTimeoutSeconds: ptr(int64(10))}
 		got := ResolveEngine(agent, profile)
 		if got.StartupTimeoutSeconds == nil || *got.StartupTimeoutSeconds != 10 {
 			t.Errorf("agent startupTimeoutSeconds must win: %+v", got)
-		}
-		if len(got.ForwardEnv) != 1 || got.ForwardEnv[0] != "HTTPS_PROXY" {
-			t.Errorf("unset agent forwardEnv must inherit profile: %+v", got)
-		}
-	})
-	t.Run("agent forwardEnv replaces atomically", func(t *testing.T) {
-		agent := &v1.EngineSpec{ForwardEnv: []string{"NO_PROXY"}}
-		got := ResolveEngine(agent, profile)
-		if len(got.ForwardEnv) != 1 || got.ForwardEnv[0] != "NO_PROXY" {
-			t.Errorf("forwardEnv must replace as a whole: %v", got.ForwardEnv)
 		}
 	})
 	t.Run("agent compaction replaces atomically", func(t *testing.T) {
@@ -303,15 +293,15 @@ func TestResolveEngine(t *testing.T) {
 	})
 }
 
-// TestResolveLimits_FieldMerge: an agent may override one limit (e.g. maxConcurrentScripts,
+// TestResolveLimits_FieldMerge: an agent may override one limit (e.g. maxActiveWorkspaces,
 // or just maxSteps, or everything EXCEPT maxSteps) without restating the rest — per-field
 // merge, not an atomic whole-block replace. maxSteps is a pointer like every other field
 // here (no longer the non-pointer exception), so it merges the same way.
 func TestResolveLimits_FieldMerge(t *testing.T) {
 	profile := &v1.LimitsSpec{MaxConcurrentInvocations: ptr(int64(8)), MaxSteps: ptr(int64(50))}
-	agent := &v1.LimitsSpec{MaxConcurrentScripts: ptr(int64(2))}
+	agent := &v1.LimitsSpec{MaxActiveWorkspaces: ptr(int64(2))}
 	got := ResolveLimits(agent, profile)
-	if got.MaxConcurrentScripts == nil || *got.MaxConcurrentScripts != 2 {
+	if got.MaxActiveWorkspaces == nil || *got.MaxActiveWorkspaces != 2 {
 		t.Errorf("agent field must win: %+v", got)
 	}
 	if got.MaxConcurrentInvocations == nil || *got.MaxConcurrentInvocations != 8 {
@@ -470,52 +460,6 @@ func TestRender_PromptVariants(t *testing.T) {
 	}
 }
 
-// TestRender_WebhookScriptAuthScriptAndForwardEnv restores task-5-review.md Important #3:
-// the deleted TestWebhookScript_RendersAuthScriptAndForwardEnv's successful-case assertions
-// (webhook auth alias, rendered script literal/secret env, generated secret alias count),
-// adapted from Render()/AgentConfig onto Render/minimalFixture. Unlike the retired
-// fixture, forwardEnv only selects names actually present in the merged env — the old
-// "MISSING" name that silently vanished from the rendered script is deliberately not
-// reproduced here; TestRenderScriptV1_MissingForwardEnvNameErrors (workspacev1_test.go)
-// already covers that rejection path.
-func TestRender_WebhookScriptAuthScriptAndForwardEnv(t *testing.T) {
-	profile, agent := minimalFixture()
-	profile.Spec.Control.Env = []corev1.EnvVar{{Name: "GITLAB_BASE_URL", Value: "https://git.example.com"}}
-	agent.Spec.Env = []corev1.EnvVar{{Name: "GITLAB_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-		LocalObjectReference: corev1.LocalObjectReference{Name: "gitlab-api"}, Key: "token",
-	}}}}
-	agent.Spec.Channels = []v1.ChannelSpec{{
-		Name: "gitlab-register", Type: "webhook-script", Source: "gitlab",
-		Webhook: &v1.WebhookSpec{
-			Auth:         v1.WebhookAuthSpec{Type: "gitlab_token", SecretRef: &v1.SecretKeyRef{Name: "system-hook", Key: "secret"}},
-			GitlabEvents: []string{"project_create", "push", "merge_request"},
-		},
-		Script: &v1.PrepareSpec{Script: "payload=$(cat)", ForwardEnv: []string{"GITLAB_BASE_URL", "GITLAB_TOKEN"}},
-	}}
-
-	cfg, _, err := Render(ResolveProfile(profile, agent))
-	if err != nil {
-		t.Fatalf("Render: %v", err)
-	}
-	if len(cfg.Channels) != 1 {
-		t.Fatalf("channels = %+v, want exactly 1", cfg.Channels)
-	}
-	got := cfg.Channels[0]
-	if got.Webhook == nil || got.Webhook.Auth.Env != "ACH_SECRET_GITLAB_REGISTER_WEBHOOK_SCRIPT" {
-		t.Fatalf("webhook auth alias = %+v, want env ACH_SECRET_GITLAB_REGISTER_WEBHOOK_SCRIPT", got.Webhook)
-	}
-	if got.Script == nil || got.Script.Script != "payload=$(cat)" || got.Script.Env["GITLAB_BASE_URL"] != "https://git.example.com" {
-		t.Fatalf("script did not render: %+v", got.Script)
-	}
-	if got.Script.SecretEnv["GITLAB_TOKEN"].Env != "ACH_SECRET_GITLAB_REGISTER_SCRIPT_GITLAB_TOKEN" {
-		t.Fatalf("script secret alias = %#v, want ACH_SECRET_GITLAB_REGISTER_SCRIPT_GITLAB_TOKEN", got.Script.SecretEnv)
-	}
-	refs := ChannelSecretEnv(profile, agent)
-	if len(refs) != 2 {
-		t.Fatalf("webhook-script auth + script refs = %+v, want 2", refs)
-	}
-}
-
 func TestControlEnv_SecretAliasesDoNotCollapseEnvNameCase(t *testing.T) {
 	secret := func(name, secret string) corev1.EnvVar {
 		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: "key"}}}
@@ -646,53 +590,6 @@ func TestReferencedSecrets_DeliveryAndSkillHeaders(t *testing.T) {
 	}
 }
 
-// TestRemovedFields: one message per old field, naming its replacement, on the resolved Agent —
-// a profile's engine.forwardEnv counts, an Agent's explicit empty list too.
-func TestRemovedFields(t *testing.T) {
-	for name, tc := range map[string]struct {
-		mutate func(*v1.AgentProfile, *v1.Agent)
-		want   []string
-	}{
-		"none": {func(p *v1.AgentProfile, a *v1.Agent) {}, nil},
-		"new shape only": {func(p *v1.AgentProfile, a *v1.Agent) {
-			a.Spec.Channels[0].Hooks = &v1.ChannelHooks{RunStart: &v1.RunStartHooks{Control: &v1.ControlRunStartHook{Script: "true"}}}
-			a.Spec.Hooks = &v1.HooksSpec{SessionStart: &v1.HookSpec{Sandbox: &v1.LifecycleScript{Script: "true"}}}
-			p.Spec.Sandbox.ForwardEnv = []string{"X"}
-		}, nil},
-		"handoff": {func(p *v1.AgentProfile, a *v1.Agent) {
-			a.Spec.Channels[0].Handoff = &v1.HandoffSpec{PrepareSpec: v1.PrepareSpec{Script: "true"}, Destination: "handoff"}
-		}, []string{"spec.channels[c].handoff: use hooks.runStart.control"}},
-		"webhook-script": {func(p *v1.AgentProfile, a *v1.Agent) {
-			a.Spec.Channels = []v1.ChannelSpec{{Name: "reg", Type: "webhook-script",
-				Webhook: &v1.WebhookSpec{Auth: v1.WebhookAuthSpec{Type: "none"}}, Script: &v1.PrepareSpec{Script: "true"}}}
-		}, []string{
-			"spec.channels[reg].type webhook-script: use type webhook with hooks.runStart.control",
-			"spec.channels[reg].script: use hooks.runStart.control",
-		}},
-		"lifecycle script and timeout": {func(p *v1.AgentProfile, a *v1.Agent) {
-			a.Spec.Hooks = &v1.HooksSpec{WorkspaceStop: &v1.HookSpec{Script: "x", TimeoutSeconds: ptr(int64(5))}}
-		}, []string{
-			"spec.hooks.workspaceStop.script: use hooks.workspaceStop.sandbox.script",
-			"spec.hooks.workspaceStop.timeoutSeconds: use hooks.workspaceStop.sandbox.timeoutSeconds",
-		}},
-		"agent engine.forwardEnv, even empty": {func(p *v1.AgentProfile, a *v1.Agent) {
-			a.Spec.Engine = &v1.EngineSpec{ForwardEnv: []string{}}
-		}, []string{"spec.engine.forwardEnv of the Agent or its AgentProfile: use spec.sandbox.forwardEnv"}},
-		"profile engine.forwardEnv": {func(p *v1.AgentProfile, a *v1.Agent) {
-			p.Spec.Engine.ForwardEnv = []string{"X"}
-		}, []string{"spec.engine.forwardEnv of the Agent or its AgentProfile: use spec.sandbox.forwardEnv"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			p, a := minimalFixture()
-			tc.mutate(&p, &a)
-			_, ra := ResolveProfile(p, a)
-			if got := RemovedFields(ra); !slices.Equal(got, tc.want) {
-				t.Errorf("RemovedFields = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 // TestRender_RunStartHooksAndControlEnv: channels[].hooks renders verbatim; controlEnv carries
 // every declared name (literals by value, secrets by alias) and the Pod gets the aliases, only
 // while some channel has a control hook. Without one the config has no controlEnv key.
@@ -768,7 +665,7 @@ func TestRender_RunStartHooksAndControlEnv(t *testing.T) {
 }
 
 // TestRender_SandboxForwardEnvFillsEngineEnv: spec.sandbox.forwardEnv (the profile's, or the
-// Agent's list whole) becomes engine.env under the rules of engine.forwardEnv.
+// Agent's list whole) becomes engine.env: literal values only, no reserved name.
 func TestRender_SandboxForwardEnvFillsEngineEnv(t *testing.T) {
 	profile, agent := minimalFixture()
 	profile.Spec.Control.Env = []corev1.EnvVar{

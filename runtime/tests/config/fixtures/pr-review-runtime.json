@@ -5,7 +5,7 @@
     "namespace": "ach",
     "uid": "3fa0b3b2-9c7a-4e1d-8a2f-6d1c0e9b4a77"
   },
-  "configVersion": "61cbadc6f56a12e9c402dd0158eaf0055bd091c02699932bf6cf6b947f16469d",
+  "configVersion": "dc332191967b8a3dfe0a9703ca6c104447a27b4affd758bfed4eebe89bb115da",
   "engine": {
     "env": {
       "OPENCODE_ENABLE_EXA": "true"
@@ -22,7 +22,6 @@
   "limits": {
     "maxActiveWorkspaces": 4,
     "maxConcurrentInvocations": 4,
-    "maxConcurrentScripts": 2,
     "maxInvocationSeconds": 900,
     "maxQueuedTotal": 100,
     "idempotencyWindowSeconds": 3600,

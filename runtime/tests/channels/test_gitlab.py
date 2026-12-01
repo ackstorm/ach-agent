@@ -24,16 +24,6 @@ def _channel(**webhook_overrides: object) -> ChannelConfig:
     )
 
 
-def _script_channel(events: list[str]) -> ChannelConfig:
-    return ChannelConfig.model_validate({
-        "name": "gitlab-register-hook",
-        "type": "webhook-script",
-        "source": "gitlab",
-        "webhook": {"auth": {"type": "none"}, "gitlabEvents": events},
-        "script": {"script": ":"},
-    })
-
-
 def _headers(event_uuid: str | None = EVENT_UUID) -> dict[str, str]:
     h = {"X-Gitlab-Token": "x"}
     if event_uuid is not None:
@@ -217,32 +207,6 @@ def test_missing_event_uuid_header_rejected_no_timestamp_fallback() -> None:
     """New contract: no ms-timestamp fallback — a missing delivery header is malformed."""
     with pytest.raises(MalformedGitlabEventError):
         normalize_gitlab(MR_PAYLOAD, _headers(event_uuid=None), _channel())
-
-
-def test_webhook_script_normalizes_legacy_project_system_event() -> None:
-    payload = {
-        "object_kind": "push",
-        "project_id": 42,
-        "project": {"id": 42, "path_with_namespace": "team/service"},
-        "user_username": "alice",
-    }
-    event = normalize_gitlab(payload, _headers(), _script_channel(["push"]))
-    assert event is not None
-    assert event.type == "push"
-    assert event.context["gitlab"] == {"projectId": "42", "projectPath": "team/service"}
-
-
-def test_webhook_script_preserves_conversational_mr_and_actor_gates() -> None:
-    event = normalize_gitlab(MR_PAYLOAD, _headers(), _script_channel(["merge_request"]))
-    assert event is not None
-    assert event.context["gitlab"]["mergeRequestIid"] == "7"
-    assert normalize_gitlab(
-        MR_PAYLOAD, _headers(), ChannelConfig.model_validate({
-            "name": "gitlab-register-hook", "type": "webhook-script", "source": "gitlab",
-            "webhook": {"auth": {"type": "none"}, "gitlabEvents": ["merge_request"], "botUsername": "alice"},
-            "script": {"script": ":"},
-        })
-    ) is None
 
 
 PUSH_PAYLOAD = {

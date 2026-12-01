@@ -30,7 +30,7 @@ func TestValidate(t *testing.T) {
 		"unknown field":            {strings.Replace(good, "capabilityServer: standalone", "capabilityServer: standalone\n  capabilty: x", 1), "unknown field"},
 		"profile not in the files": {strings.Replace(good, "profileRef: {name: e2e}", "profileRef: {name: other}", 1), `AgentProfile "other" of namespace "ach-agent-e2e" is not in the files`},
 		"removed field": {strings.Replace(good, "  expose: {service: true}", "      handoff: {destination: handoff, script: \"true\"}\n  expose: {service: true}", 1),
-			"spec.channels[hook].handoff: use hooks.runStart.control"},
+			`unknown field "handoff"`},
 	} {
 		var out bytes.Buffer
 		err := runValidate([]string{"-f", "-"}, strings.NewReader(tc.input), &out)

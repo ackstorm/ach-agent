@@ -5,7 +5,7 @@
     "namespace": "local",
     "uid": "6b0c1c3e-5d1e-4f7a-9a52-2f0f7d3b8c11"
   },
-  "configVersion": "98b810a3b3be0934628672c99856e61143dc412aacc5c5e8bd0878fc99b477c8",
+  "configVersion": "7a23b8739b3f84eee43707113de036615b8a10b6bf6c8cdd824da3934cf5a4de",
   "engine": {
     "env": {},
     "startupTimeoutSeconds": 60,
@@ -20,7 +20,6 @@
   "limits": {
     "maxActiveWorkspaces": 2,
     "maxConcurrentInvocations": 2,
-    "maxConcurrentScripts": 1,
     "maxInvocationSeconds": 600,
     "maxQueuedTotal": 20,
     "idempotencyWindowSeconds": 3600,

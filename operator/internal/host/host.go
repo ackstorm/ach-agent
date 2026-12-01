@@ -14,7 +14,6 @@ import (
 	"github.com/go-logr/logr"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -45,7 +44,6 @@ type Host struct {
 	// before a DELETE confirms it, and what the inventory reports: a stale cache must never
 	// double-create or confirm a stop that did not happen.
 	Reader client.Reader
-	Scheme *runtime.Scheme
 	// Backend runs the units.
 	Backend Backend
 	// Status reports what the host loop alone sees. Nil: nothing is reported.
@@ -237,9 +235,6 @@ func (h *Host) retire(ctx context.Context, w Workspace) (pending bool, err error
 	return false, h.API.Delete(ctx, w.Name, id)
 }
 
-// GatewayDown reports whether the last backend call found the gateway unavailable.
-func (h *Host) GatewayDown() bool { return h.gatewayDown }
-
 // noteGateway records the outcome of the backend calls of one step and makes the Agent's
 // GatewayAvailable condition match it. The condition is written on the first pass of every
 // Host and whenever the state differs from what was last written; a failed write is retried
@@ -347,9 +342,6 @@ func (h *Host) Inventory(ctx context.Context) ([]InventoryUnit, error) {
 	}
 	units, err := h.Backend.Live(ctx)
 	h.noteGateway(ctx, err)
-	if units == nil {
-		units = []InventoryUnit{}
-	}
 	return units, err
 }
 

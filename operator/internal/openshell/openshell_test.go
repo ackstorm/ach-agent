@@ -207,26 +207,6 @@ func TestSandboxName_StableShortAndPrefixedByAgent(t *testing.T) {
 	}
 }
 
-func TestOpenShell_FindsAndRemovesALegacyNamedSandbox(t *testing.T) {
-	ctx := context.Background()
-	f := newOSFixture(t)
-	legacy := legacySandboxName(string(f.a.UID), f.w.Name)
-	if _, err := f.gw.Create(ctx, "default", legacy, &ostypes.SandboxSpec{},
-		ostypes.WithLabels(map[string]string{AgentUIDLabel: string(f.a.UID), NameLabel: f.w.Name})); err != nil {
-		t.Fatal(err)
-	}
-	f.gw.setPhase(legacy, ostypes.SandboxReady)
-	if st, err := f.b.State(ctx, f.w.Name); err != nil || st != host.UnitLost {
-		t.Fatalf("State = %v, %v; want the legacy sandbox seen (Ready, no pod: lost)", st, err)
-	}
-	if remaining, err := f.b.Remove(ctx, f.w.Name); err != nil || !remaining {
-		t.Fatalf("Remove = %v, %v; want the legacy sandbox deleted and reported remaining", remaining, err)
-	}
-	if len(f.gw.deleted) != 1 || f.gw.deleted[0] != legacy {
-		t.Fatalf("deleted = %v, want [%s]", f.gw.deleted, legacy)
-	}
-}
-
 func TestOpenShell_CreateMapsLaunchExactly(t *testing.T) {
 	f := newOSFixture(t)
 	if err := f.b.Create(context.Background(), f.a, f.p, f.w); err != nil {

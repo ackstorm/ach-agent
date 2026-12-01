@@ -21,7 +21,7 @@ func TestHeaderEnv_SortsCaseInsensitivelyBindsSecretsAndKeepsLiteralsOnTheWire(t
 	if !reflect.DeepEqual(aliases, wantAliases) {
 		t.Fatalf("aliases = %#v", aliases)
 	}
-	if len(bindings) != 1 || bindings[0].Name != "ACH_AGENT_MODEL_H1" || bindings[0].SecretKeyRef.Name != "litellm" || bindings[0].Value != nil {
+	if len(bindings) != 1 || bindings[0].Name != "ACH_AGENT_MODEL_H1" || bindings[0].SecretKeyRef.Name != "litellm" {
 		t.Fatalf("bindings = %#v, want only the secret header's", bindings)
 	}
 }

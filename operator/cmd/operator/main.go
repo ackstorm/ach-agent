@@ -147,7 +147,7 @@ func main() {
 		os.Exit(1)
 	}
 	runner := &host.Runner{
-		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
+		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(),
 		Log:        ctrl.Log.WithName("sandbox-host"),
 		NewBackend: sandboxes.ForAgent,
 	}

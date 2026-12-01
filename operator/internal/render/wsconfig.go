@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -128,7 +129,7 @@ func checkExitCodes(ch *v1.ChannelSpec) error {
 // RenderChannelV1 maps one ChannelSpec to the wire shape, reusing the legacy CronBlock
 // (unchanged), the webhook/routing mappers above and the channel's hooks verbatim, plus
 // the env bindings of its delivery headers.
-func RenderChannelV1(ch *v1.ChannelSpec, resolvedEnv []corev1.EnvVar) (WSChannelBlock, []EnvBinding, error) {
+func RenderChannelV1(ch *v1.ChannelSpec) (WSChannelBlock, []EnvBinding, error) {
 	if err := checkExitCodes(ch); err != nil {
 		return WSChannelBlock{}, nil, err
 	}
@@ -152,9 +153,6 @@ func RenderChannelV1(ch *v1.ChannelSpec, resolvedEnv []corev1.EnvVar) (WSChannel
 	return cb, nil, nil
 }
 
-// WSHooksBlockFull is the top-level hooks{...} — WSHooksBlock already defined above covers
-// the shape; this alias documents it is used at the root, not just per-agent.
-
 // WSInfrastructureBlock is the root infrastructure{facadeEndpoint} of workspace-v3. The
 // runtime carries no Kubernetes or execution-unit field any more: the operator, as the
 // host (contract v2 section 5), owns the control and execution infrastructure itself.
@@ -162,10 +160,8 @@ type WSInfrastructureBlock struct {
 	FacadeEndpoint string `json:"facadeEndpoint"`
 }
 
-// controlPort is the fixed contract §11 control Service port. achagent_workload.go derives
-// the same value independently (controlServicePort) since both must agree with the rendered
-// controlEndpoint.
-const controlPort = 8081
+// ControlPort is the fixed contract §11 control Service port.
+const ControlPort = 8081
 
 // AchTokenDir, AchTokenFile and AchTokenPath locate where a tokenExchange control pod reads its projected
 // ServiceAccount token.
@@ -228,7 +224,7 @@ func ControlName(agentName string) string {
 // so the host is never built by hand.
 func RenderInfrastructureV2(agentName, namespace string) WSInfrastructureBlock {
 	return WSInfrastructureBlock{
-		FacadeEndpoint: fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/facades", ControlName(agentName), namespace, controlPort),
+		FacadeEndpoint: fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/facades", ControlName(agentName), namespace, ControlPort),
 	}
 }
 
@@ -368,11 +364,7 @@ func renderMemoryV1(m *v1.MemorySpec, a *v1.Agent) (*MemoryBlock, error) {
 			return nil, fmt.Errorf("memory.achMemory.auth.type %q needs capabilityServer ach", memoryAuthTypeAch)
 		}
 		if id := m.AchMemory.McpServerID; id != "" {
-			found := false
-			for _, s := range st.McpServers {
-				found = found || s.Name == id
-			}
-			if !found {
+			if !slices.ContainsFunc(st.McpServers, func(s v1.StandaloneMcpServerSpec) bool { return s.Name == id }) {
 				return nil, fmt.Errorf("memory.achMemory.mcpServerId %q is not a standalone.mcpServers entry", id)
 			}
 		}
@@ -596,7 +588,7 @@ func Render(p v1.AgentProfile, a v1.Agent) (WSConfig, []EnvBinding, error) {
 			}
 			deliveryPrefixes[prefix] = ch.Name
 		}
-		cb, env, err := RenderChannelV1(ch, resolvedEnv)
+		cb, env, err := RenderChannelV1(ch)
 		if err != nil {
 			return WSConfig{}, nil, err
 		}

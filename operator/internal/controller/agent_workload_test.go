@@ -263,7 +263,7 @@ func TestBuildDeployment_Shape(t *testing.T) {
 	if got := pvcMnt; got == nil || got.MountPath != "/var/lib/ach-agent" || got.SubPath != "" {
 		t.Errorf("PVC mount must stay the whole base dir, got %+v", got)
 	}
-	if tp := buildService(a, p).Spec.Ports[0].TargetPort.IntVal; tp != 8080 {
+	if tp := buildService(a).Spec.Ports[0].TargetPort.IntVal; tp != 8080 {
 		t.Errorf("Service targetPort must stay the fixed control port 8080, got %d", tp)
 	}
 }
@@ -388,13 +388,12 @@ func TestBuildStatefulSet_ConfigMount(t *testing.T) {
 // component label — a workspace pod must never become a control endpoint.
 func TestControlSelectors_IgnoreWorkspacePods(t *testing.T) {
 	sts, a := buildTestControlSTS(t)
-	p := &achv1alpha1.AgentProfile{}
 	workspacePod := labels.Set{agentLabelKey: a.Name, "runtime.ach-agent.ackstorm.ai/agent-uid": string(a.UID), "runtime.ach-agent.ackstorm.ai/workspace-name": "ach-ws-demo-0123456789abcdef0123"}
 	controlPod := labels.Set(sts.Spec.Template.Labels)
 	selectors := map[string]map[string]string{
 		"StatefulSet":     sts.Spec.Selector.MatchLabels,
 		"control Service": buildControlService(a).Spec.Selector,
-		"expose Service":  buildService(a, p).Spec.Selector,
+		"expose Service":  buildService(a).Spec.Selector,
 	}
 	for name, sel := range selectors {
 		s := labels.SelectorFromSet(sel)
@@ -431,7 +430,7 @@ func TestBuildControlService_PublishesNotReadyAddressesButEventServiceStaysGated
 	if !buildControlService(a).Spec.PublishNotReadyAddresses {
 		t.Error("8081 control Service must publish not-ready addresses: the host API and the inventory that readiness waits for go through it")
 	}
-	if buildService(a, &achv1alpha1.AgentProfile{}).Spec.PublishNotReadyAddresses {
+	if buildService(a).Spec.PublishNotReadyAddresses {
 		t.Error("8080 event Service must stay readiness-gated: events wait for readiness")
 	}
 }
@@ -487,21 +486,6 @@ func TestBuildStatefulSet_AmbientLabelPortsAndHeaderEnv(t *testing.T) {
 	if sts.Spec.Template.Spec.AutomountServiceAccountToken == nil || *sts.Spec.Template.Spec.AutomountServiceAccountToken {
 		t.Fatal("token automount must be off")
 	}
-}
-
-func TestBuildAgentEnv_LiteralHeaderBecomesPlainEnv(t *testing.T) {
-	a, p := &achv1alpha1.Agent{}, &achv1alpha1.AgentProfile{}
-	v := "en"
-	env := buildAgentEnv(a, p, []render.EnvBinding{{Name: "ACH_AGENT_MODEL_H0", Value: &v}})
-	for _, e := range env {
-		if e.Name == "ACH_AGENT_MODEL_H0" {
-			if e.Value != "en" || e.ValueFrom != nil {
-				t.Fatalf("literal header env = %+v, want plain value", e)
-			}
-			return
-		}
-	}
-	t.Fatal("ACH_AGENT_MODEL_H0 missing")
 }
 
 func TestBuildAgentEnv_AchKeyComesFromTheBinding(t *testing.T) {

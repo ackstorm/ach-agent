@@ -32,7 +32,7 @@ spec:
         {{- end }}
         istio.io/dataplane-mode: ambient
     spec:
-      serviceAccountName: {{ include "ach-agent.serviceAccountName" . }}
+      serviceAccountName: {{ include "ach-agent.fullname" . }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}

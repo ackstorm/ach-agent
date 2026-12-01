@@ -24,13 +24,6 @@ import (
 // each one needs an explicit, documented default (CRD +kubebuilder:default or a required
 // profile field), a product decision, not a renderer-internal guess.
 
-// WSAgentIdentity is agent{name,namespace,uid} (schema AgentIdentity — fully required).
-type WSAgentIdentity struct {
-	Name      string `json:"name"`
-	Namespace string `json:"namespace"`
-	UID       string `json:"uid"`
-}
-
 // WSSecretAlias is the {env: NAME} alias shape used for ach.identity and secretEnv entries
 // (schema SecretAlias — never a value, only the Pod env var name the operator injects).
 type WSSecretAlias struct {

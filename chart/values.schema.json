@@ -15,7 +15,6 @@
       "type": "object",
       "properties": {
         "gateway": {"type": "string"},
-        "mesh": {"type": "string", "enum": ["istio-ambient"]},
         "workspace": {"type": "string"},
         "podNamespace": {"type": "string"},
         "serviceURL": {"type": "string"},

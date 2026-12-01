@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
+	"github.com/ackstorm/ach-agent/operator/internal/host"
 )
 
 func hermesFixture() (v1.HermesProfile, v1.HermesAgent) {
@@ -105,7 +106,7 @@ func TestHermesProxySecretRefsIncludeKeySecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	refs := hermesProxySecretRefs(&h, r)
-	if !slices.Contains(refs[workspaceKeySecretName(string(h.UID))], workspaceKeyDataKey) || !slices.Contains(refs["llm"], "token") {
+	if !slices.Contains(refs[host.KeySecretName(string(h.UID))], host.KeySecretDataKey) || !slices.Contains(refs["llm"], "token") {
 		t.Fatalf("refs %v", refs)
 	}
 }
@@ -134,8 +135,8 @@ func TestTelegramTokenGoesToTheProxyOnly(t *testing.T) {
 	}
 
 	reader := fake.NewClientBuilder().WithObjects(
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: workspaceKeySecretName("u1"), Namespace: "ns"},
-			Data: map[string][]byte{workspaceKeyDataKey: []byte("bearer")}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: host.KeySecretName("u1"), Namespace: "ns"},
+			Data: map[string][]byte{host.KeySecretDataKey: []byte("bearer")}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "extra", Namespace: "ns"}, Data: map[string][]byte{"HERMES_X": []byte("1")}},
 	).Build()
 	rec := &HermesAgentReconciler{APIReader: reader}
@@ -246,8 +247,8 @@ func TestA2AChannelWiresProxyAndSandbox(t *testing.T) {
 		t.Fatalf("a rotated caller key must restart the proxy: %v", refs)
 	}
 
-	reader := fake.NewClientBuilder().WithObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: workspaceKeySecretName("u1"), Namespace: "ns"},
-		Data: map[string][]byte{workspaceKeyDataKey: []byte("bearer")}}).Build()
+	reader := fake.NewClientBuilder().WithObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: host.KeySecretName("u1"), Namespace: "ns"},
+		Data: map[string][]byte{host.KeySecretDataKey: []byte("bearer")}}).Build()
 	env, err := (&HermesAgentReconciler{APIReader: reader}).sandboxEnv(context.Background(), &h)
 	if err != nil {
 		t.Fatal(err)

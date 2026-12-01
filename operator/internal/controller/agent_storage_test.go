@@ -20,7 +20,7 @@ import (
 )
 
 // TestRuntimeStorageControlEnv compares the merged control env against the reconciler's
-// actual override wiring (buildAgentEnv then overrideEnv(render.RuntimeStorageEnv)):
+// actual override wiring (buildAgentEnv then render.ResolveEnv(render.RuntimeStorageEnv)):
 // the four backend names appear exactly once, the global options win over any conflicting
 // entry already present at those exact names, unrelated entries survive untouched, and
 // building without the override (the all-disabled path) appends nothing.
@@ -37,7 +37,7 @@ func TestRuntimeStorageControlEnv(t *testing.T) {
 	base = append(base, corev1.EnvVar{Name: "ACH_STORAGE_S3_BUCKET", Value: "stale-should-be-overridden"})
 
 	options := render.RuntimeStorageOptions{Bucket: "runtime-bucket", Region: "us-east-1"}
-	merged := overrideEnv(base, render.RuntimeStorageEnv(options))
+	merged := render.ResolveEnv(render.RuntimeStorageEnv(options), base)
 
 	counts := map[string]int{}
 	for _, e := range merged {
@@ -70,7 +70,7 @@ func TestRuntimeStorageControlEnv(t *testing.T) {
 		t.Error("unrelated env entry MY_CUSTOM_VAR dropped by override")
 	}
 
-	// All-disabled: the reconciler never calls overrideEnv at all, so buildAgentEnv's own
+	// All-disabled: the reconciler never merges the storage env at all, so buildAgentEnv's own
 	// output alone must carry none of the four names.
 	for _, e := range buildAgentEnv(a, p, nil) {
 		if strings.HasPrefix(e.Name, "ACH_STORAGE_S3_") {

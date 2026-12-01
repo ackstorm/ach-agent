@@ -19,6 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	achv1alpha1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
+	"github.com/ackstorm/ach-agent/operator/internal/host"
+	"github.com/ackstorm/ach-agent/operator/internal/render"
 )
 
 func TestEnsureWorkspaceKey_CreateOnce(t *testing.T) {
@@ -32,13 +34,13 @@ func TestEnsureWorkspaceKey_CreateOnce(t *testing.T) {
 		t.Fatalf("first ensureWorkspaceKey: %v", err)
 	}
 	var got corev1.Secret
-	name := types.NamespacedName{Namespace: a.Namespace, Name: workspaceKeySecretName(string(a.UID))}
+	name := types.NamespacedName{Namespace: a.Namespace, Name: host.KeySecretName(string(a.UID))}
 	if err := c.Get(ctx, name, &got); err != nil {
 		t.Fatalf("get created Secret: %v", err)
 	}
-	value, ok := got.Data[workspaceKeyDataKey]
+	value, ok := got.Data[host.KeySecretDataKey]
 	if !ok || len(value) != 64 {
-		t.Fatalf("Secret data[%q] = %q (present=%v), want 64 hexadecimal bytes", workspaceKeyDataKey, value, ok)
+		t.Fatalf("Secret data[%q] = %q (present=%v), want 64 hexadecimal bytes", host.KeySecretDataKey, value, ok)
 	}
 	if _, err := hex.DecodeString(string(value)); err != nil {
 		t.Fatalf("generated key is not hexadecimal: %v", err)
@@ -61,7 +63,7 @@ func TestEnsureWorkspaceKey_CreateOnce(t *testing.T) {
 	if err := c.Get(ctx, name, &second); err != nil {
 		t.Fatalf("get retained Secret: %v", err)
 	}
-	if string(second.Data[workspaceKeyDataKey]) != firstValue {
+	if string(second.Data[host.KeySecretDataKey]) != firstValue {
 		t.Fatal("second ensure changed key bytes")
 	}
 	if second.ResourceVersion != firstRV {
@@ -85,8 +87,8 @@ func TestEnsureWorkspaceKey_AcceptsExistingOwnedNonemptyLiteral(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(s), &got); err != nil {
 		t.Fatalf("get Secret: %v", err)
 	}
-	if string(got.Data[workspaceKeyDataKey]) != supplied || got.ResourceVersion != s.ResourceVersion {
-		t.Fatalf("existing key was changed: data=%q rv=%q", got.Data[workspaceKeyDataKey], got.ResourceVersion)
+	if string(got.Data[host.KeySecretDataKey]) != supplied || got.ResourceVersion != s.ResourceVersion {
+		t.Fatalf("existing key was changed: data=%q rv=%q", got.Data[host.KeySecretDataKey], got.ResourceVersion)
 	}
 }
 
@@ -100,22 +102,22 @@ func TestEnsureWorkspaceKey_RejectsUnownedForeignAndEmptySecrets(t *testing.T) {
 		make func() *corev1.Secret
 	}{
 		{name: "unowned", make: func() *corev1.Secret {
-			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: workspaceKeySecretName(string(a.UID)), Namespace: a.Namespace}, Data: map[string][]byte{workspaceKeyDataKey: []byte("private-value")}}
+			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: host.KeySecretName(string(a.UID)), Namespace: a.Namespace}, Data: map[string][]byte{host.KeySecretDataKey: []byte("private-value")}}
 		}},
 		{name: "foreign owner", make: func() *corev1.Secret {
 			s := workspaceKeyTestSecret(t, foreign, "private-value")
-			s.Name = workspaceKeySecretName(string(a.UID))
+			s.Name = host.KeySecretName(string(a.UID))
 			return s
 		}},
 		{name: "same name wrong uid", make: func() *corev1.Secret {
 			s := workspaceKeyTestSecret(t, wrongUID, "private-value")
-			s.Name = workspaceKeySecretName(string(a.UID))
+			s.Name = host.KeySecretName(string(a.UID))
 			return s
 		}},
 		{name: "missing key", make: func() *corev1.Secret { return workspaceKeyTestSecret(t, a, "") }},
 		{name: "missing key field", make: func() *corev1.Secret {
 			s := workspaceKeyTestSecret(t, a, "private-value")
-			delete(s.Data, workspaceKeyDataKey)
+			delete(s.Data, host.KeySecretDataKey)
 			return s
 		}},
 	}
@@ -139,7 +141,7 @@ func TestEnsureWorkspaceKey_RejectsUnownedForeignAndEmptySecrets(t *testing.T) {
 			if getErr := c.Get(ctx, client.ObjectKeyFromObject(s), &after); getErr != nil {
 				t.Fatalf("validation mutated/deleted the existing Secret: %v", getErr)
 			}
-			if after.ResourceVersion != s.ResourceVersion || string(after.Data[workspaceKeyDataKey]) != string(s.Data[workspaceKeyDataKey]) {
+			if after.ResourceVersion != s.ResourceVersion || string(after.Data[host.KeySecretDataKey]) != string(s.Data[host.KeySecretDataKey]) {
 				t.Fatal("validation changed the existing Secret")
 			}
 		})
@@ -149,18 +151,18 @@ func TestEnsureWorkspaceKey_RejectsUnownedForeignAndEmptySecrets(t *testing.T) {
 func TestWorkspaceKeySecretChangeRollsPrivateHash(t *testing.T) {
 	ctx := context.Background()
 	a := workspaceKeyTestAgent("ns", "agent", "11111111-2222-4333-8444-555555555555")
-	keyName := workspaceKeySecretName(string(a.UID))
+	keyName := host.KeySecretName(string(a.UID))
 	identity := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "identity", Namespace: a.Namespace}, Data: map[string][]byte{"ek": []byte("ek_test")}}
 	key := workspaceKeyTestSecret(t, a, "first-key")
 	scheme := workspaceKeyTestScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(identity, key).Build()
 	r := &AgentReconciler{Client: c, APIReader: c, Scheme: scheme}
-	secrets := map[string][]string{keyName: {workspaceKeyDataKey}}
+	secrets := map[string][]string{keyName: {host.KeySecretDataKey}}
 	first, err := r.hashSecrets(ctx, a, secrets)
 	if err != nil {
 		t.Fatalf("first hashSecrets: %v", err)
 	}
-	key.Data[workspaceKeyDataKey] = []byte("second-key")
+	key.Data[host.KeySecretDataKey] = []byte("second-key")
 	if err := c.Update(ctx, key); err != nil {
 		t.Fatalf("update key Secret: %v", err)
 	}
@@ -180,7 +182,7 @@ func TestAgentsForWorkspaceKeySecretEnqueuesOnlyMatchingNamespaceAndUID(t *testi
 	scheme := workspaceKeyTestScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(target, otherUID, otherNamespace).Build()
 	r := &AgentReconciler{Client: c, APIReader: c, Scheme: scheme}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: target.Namespace, Name: workspaceKeySecretName(string(target.UID))}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: target.Namespace, Name: host.KeySecretName(string(target.UID))}}
 	got := r.agentsForSecret(context.Background(), secret)
 	want := types.NamespacedName{Namespace: target.Namespace, Name: target.Name}
 	if len(got) != 1 || got[0].NamespacedName != want {
@@ -192,9 +194,9 @@ func TestWorkspaceKeyPrivateControlEnvAndConfigMapBoundary(t *testing.T) {
 	a := workspaceKeyTestAgent("ns", "agent", "11111111-2222-4333-8444-555555555555")
 	p := &achv1alpha1.AgentProfile{}
 	p.Spec.Control.Image = "agent:test"
-	keyName := workspaceKeySecretName(string(a.UID))
+	keyName := host.KeySecretName(string(a.UID))
 	env := buildAgentEnv(a, p, nil)
-	env = overrideEnv(env, []corev1.EnvVar{{Name: "ACH_SANDBOX_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: keyName}, Key: workspaceKeyDataKey}}}})
+	env = render.ResolveEnv([]corev1.EnvVar{secretEnvVar("ACH_SANDBOX_KEY", keyName, host.KeySecretDataKey)}, env)
 	sts := buildStatefulSet(a, p, "hash", env)
 	var found int
 	for _, e := range sts.Spec.Template.Spec.Containers[0].Env {
@@ -202,8 +204,8 @@ func TestWorkspaceKeyPrivateControlEnvAndConfigMapBoundary(t *testing.T) {
 			continue
 		}
 		found++
-		if e.Value != "" || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil || e.ValueFrom.SecretKeyRef.Name != keyName || e.ValueFrom.SecretKeyRef.Key != workspaceKeyDataKey {
-			t.Fatalf("ACH_SANDBOX_KEY = %+v, want SecretKeyRef %s/%s only", e, keyName, workspaceKeyDataKey)
+		if e.Value != "" || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil || e.ValueFrom.SecretKeyRef.Name != keyName || e.ValueFrom.SecretKeyRef.Key != host.KeySecretDataKey {
+			t.Fatalf("ACH_SANDBOX_KEY = %+v, want SecretKeyRef %s/%s only", e, keyName, host.KeySecretDataKey)
 		}
 	}
 	if found != 1 {
@@ -223,7 +225,7 @@ func workspaceKeyTestAgent(namespace, name, uid string) *achv1alpha1.Agent {
 
 func workspaceKeyTestSecret(t *testing.T, owner *achv1alpha1.Agent, value string) *corev1.Secret {
 	t.Helper()
-	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: workspaceKeySecretName(string(owner.UID)), Namespace: owner.Namespace, Labels: agentLabels(owner)}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{workspaceKeyDataKey: []byte(value)}}
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: host.KeySecretName(string(owner.UID)), Namespace: owner.Namespace, Labels: agentLabels(owner)}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{host.KeySecretDataKey: []byte(value)}}
 	if err := controllerutil.SetControllerReference(owner, s, workspaceKeyTestScheme(t)); err != nil {
 		t.Fatalf("set owner reference: %v", err)
 	}

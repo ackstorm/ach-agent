@@ -65,7 +65,7 @@ helm install ach-agent oci://ghcr.io/ackstorm/charts/ach-agent --version 0.8.19 
   --set openshell.gateway=http://openshell.openshell.svc.cluster.local:8080
 ```
 
-The chart refuses to render unless `openshell.gateway` is set and `openshell.mesh` is `istio-ambient`.
+The chart refuses to render unless `openshell.gateway` is set.
 It also installs a ValidatingAdmissionPolicy that limits the operator to Opaque Secrets named
 `ach-agent-key-*` (`admissionPolicy.enabled=false` disables it).
 

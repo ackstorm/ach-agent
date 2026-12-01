@@ -41,10 +41,9 @@ const (
 	componentControl          = "control"
 	defaultGraceSeconds       = int64(120)
 	agentUID                  = int64(10001)
-	controlServicePort        = 8081
 
 	// controlProbePort is the fixed control HTTP port: the container's health and event
-	// server binds it, the probes and the -http Service target it. controlServicePort carries
+	// server binds it, the probes and the -http Service target it. render.ControlPort carries
 	// the host API and the facades.
 	controlProbePort = int32(8080)
 
@@ -57,12 +56,6 @@ const (
 // control pod's harness role, never an unverified arbitrary image entrypoint and never the
 // legacy distributed-placement "--role" args convention.
 var controlCommand = []string{"python", "-m", "ach_runtime", "control", "--config", configFilePath}
-
-// effectiveControlServiceAccountName is what the control pod runs as: the profile's
-// control.serviceAccountName when set, else ach-agent-control-<uid>.
-func effectiveControlServiceAccountName(a *achv1alpha1.Agent, p *achv1alpha1.AgentProfile) string {
-	return render.ControlServiceAccountName(string(a.UID), p)
-}
 
 var (
 	defaultCPURequest    = resource.MustParse("100m")
@@ -104,41 +97,6 @@ func computeConfigHash(configJSON, envJSON []byte, image, secretHash string) str
 
 // buildAgentEnv is the SINGLE source of the agent container env. The ek is a secretKeyRef
 // (never inline); profile env is merged with agent env and reserved ACH_* names are dropped.
-// overrideEnv returns base with each entry in overrides replacing any existing entry of the
-// same Name (global authority — the reconciler uses this to let the operator's runtime
-// storage env win over anything buildAgentEnv already set at the same name), appending any
-// override name not already present.
-func overrideEnv(base, overrides []corev1.EnvVar) []corev1.EnvVar {
-	idx := make(map[string]int, len(base))
-	for i, e := range base {
-		idx[e.Name] = i
-	}
-	out := append([]corev1.EnvVar(nil), base...)
-	for _, o := range overrides {
-		if i, ok := idx[o.Name]; ok {
-			out[i] = o
-			continue
-		}
-		out = append(out, o)
-	}
-	return out
-}
-
-// envFromBinding maps a render.EnvBinding onto a pod env var.
-func envFromBinding(b render.EnvBinding) corev1.EnvVar {
-	if b.SecretKeyRef != nil {
-		return corev1.EnvVar{Name: b.Name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: b.SecretKeyRef.Name},
-			Key:                  b.SecretKeyRef.Key,
-		}}}
-	}
-	e := corev1.EnvVar{Name: b.Name}
-	if b.Value != nil {
-		e.Value = *b.Value
-	}
-	return e
-}
-
 func buildAgentEnv(a *achv1alpha1.Agent, p *achv1alpha1.AgentProfile, bindings []render.EnvBinding) []corev1.EnvVar {
 	env := []corev1.EnvVar{
 		{Name: "ACH_CONFIG_PATH", Value: configFilePath},
@@ -149,7 +107,7 @@ func buildAgentEnv(a *achv1alpha1.Agent, p *achv1alpha1.AgentProfile, bindings [
 	}
 	// Model, MCP and ACH key aliases the rendered config names.
 	for _, b := range bindings {
-		env = append(env, envFromBinding(b))
+		env = append(env, secretEnvVar(b.Name, b.SecretKeyRef.Name, b.SecretKeyRef.Key))
 	}
 	for _, e := range render.ResolveEnv(a.Spec.Env, p.Spec.Control.Env) {
 		if strings.HasPrefix(e.Name, "ACH_") {
@@ -158,23 +116,17 @@ func buildAgentEnv(a *achv1alpha1.Agent, p *achv1alpha1.AgentProfile, bindings [
 		env = append(env, e)
 	}
 	// TMPDIR is pinned to the writable emptyDir: anywhere else is read-only.
-	env = overrideEnv(env, []corev1.EnvVar{{Name: "TMPDIR", Value: tmpMountDir}})
+	env = render.ResolveEnv([]corev1.EnvVar{{Name: "TMPDIR", Value: tmpMountDir}}, env)
 	// Channel auth and generated handoff/script aliases are injected as env vars, NOT
 	// mounted files: the agent runs same-uid as the harness and can read mounted
 	// secret files, but not the harness process env (PR_SET_DUMPABLE=0). Value via
 	// secretKeyRef only — never an inline literal in the PodSpec.
 	for _, ref := range render.ChannelSecretEnv(*p, *a) {
-		env = append(env, corev1.EnvVar{Name: ref.EnvName, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: ref.SecretName},
-			Key:                  ref.Key,
-		}}})
+		env = append(env, secretEnvVar(ref.EnvName, ref.SecretName, ref.Key))
 	}
 	// ach-memory user-key secret (memory.achMemory.auth) — same env-not-file wiring.
 	if ref := render.MemorySecretEnv(*a); ref != nil {
-		env = append(env, corev1.EnvVar{Name: ref.EnvName, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: ref.SecretName},
-			Key:                  ref.Key,
-		}}})
+		env = append(env, secretEnvVar(ref.EnvName, ref.SecretName, ref.Key))
 	}
 	return env
 }
@@ -194,7 +146,7 @@ func withExecutionCA(env []corev1.EnvVar, ca []byte) []corev1.EnvVar {
 	if len(ca) == 0 {
 		return env
 	}
-	return overrideEnv(env, []corev1.EnvVar{{Name: "ACH_AGENT_EXECUTION_CA_PEM", Value: string(ca)}})
+	return render.ResolveEnv([]corev1.EnvVar{{Name: "ACH_AGENT_EXECUTION_CA_PEM", Value: string(ca)}}, env)
 }
 
 // buildControlServiceAccount is the control pod's identity (ach-agent-control-<uid>). It has
@@ -223,7 +175,7 @@ func buildControlService(a *achv1alpha1.Agent) *corev1.Service {
 			// Service (buildService) stays readiness-gated.
 			PublishNotReadyAddresses: true,
 			Selector:                 agentSelectorLabels(a.Name),
-			Ports:                    []corev1.ServicePort{{Name: "control", Port: controlServicePort, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromInt(controlServicePort)}},
+			Ports:                    []corev1.ServicePort{{Name: "control", Port: render.ControlPort, Protocol: corev1.ProtocolTCP, TargetPort: intstr.FromInt(render.ControlPort)}},
 		},
 	}
 }
@@ -248,7 +200,7 @@ func buildPVC(a *achv1alpha1.Agent, p *achv1alpha1.AgentProfile) (*corev1.Persis
 }
 
 // buildService fronts the pod on the fixed control port 8080.
-func buildService(a *achv1alpha1.Agent, _ *achv1alpha1.AgentProfile) *corev1.Service {
+func buildService(a *achv1alpha1.Agent) *corev1.Service {
 	return &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: httpServiceName(a.Name), Namespace: a.Namespace, Labels: agentLabels(a)},
 		Spec: corev1.ServiceSpec{
@@ -346,12 +298,12 @@ func buildStatefulSet(a *achv1alpha1.Agent, p *achv1alpha1.AgentProfile, configH
 		// (monitoring.coreos.com/v1) can reference it by name for scraping.
 		Ports: []corev1.ContainerPort{
 			{Name: "http", ContainerPort: controlProbePort, Protocol: corev1.ProtocolTCP},
-			{Name: "control", ContainerPort: controlServicePort, Protocol: corev1.ProtocolTCP},
+			{Name: "control", ContainerPort: render.ControlPort, Protocol: corev1.ProtocolTCP},
 		},
-		Env:            env,
-		VolumeMounts:   mounts,
-		Resources:      resources,
-		StartupProbe:   &corev1.Probe{ProbeHandler: probe("/healthz"), PeriodSeconds: 5, FailureThreshold: startupFail},
+		Env:          env,
+		VolumeMounts: mounts,
+		Resources:    resources,
+		StartupProbe: &corev1.Probe{ProbeHandler: probe("/healthz"), PeriodSeconds: 5, FailureThreshold: startupFail},
 		// /readyz passes a few seconds after the process serves; a 2 s period adds the pod to
 		// the Service at once. 15 failures keep 30 s of tolerance before it leaves.
 		ReadinessProbe: &corev1.Probe{ProbeHandler: probe("/readyz"), PeriodSeconds: 2, FailureThreshold: 15},
@@ -377,7 +329,7 @@ func buildStatefulSet(a *achv1alpha1.Agent, p *achv1alpha1.AgentProfile, configH
 					Annotations: map[string]string{configHashAnnotation: configHash},
 				},
 				Spec: corev1.PodSpec{
-					ServiceAccountName:           effectiveControlServiceAccountName(a, p),
+					ServiceAccountName:           render.ControlServiceAccountName(string(a.UID), p),
 					AutomountServiceAccountToken: &falseVal,
 					// No service-link env: the control unit needs no Kubernetes API access,
 					// and nothing else in the namespace belongs in its environment.

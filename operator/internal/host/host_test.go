@@ -221,7 +221,7 @@ func newHost(t *testing.T, rt *fakeRuntime, units *fakeUnits) *Host {
 	t.Cleanup(srv.Close)
 	return &Host{
 		Agent: types.NamespacedName{Namespace: "ach", Name: a.Name}, UID: a.UID,
-		API: &Client{BaseURL: srv.URL + "/host/v1", Token: "t"}, Client: c, Reader: c, Scheme: scheme, Log: logr.Discard(),
+		API: &Client{BaseURL: srv.URL + "/host/v1", Token: "t"}, Client: c, Reader: c, Log: logr.Discard(),
 		Backend: units,
 	}
 }
@@ -649,7 +649,7 @@ func TestPass_GatewayDownReportsUnavailableAndNeverConfirmsAStopOrRemovesAUnit(t
 	if got := rt.gatewayCalls(); len(got) != 1 || got[0] {
 		t.Fatalf("gateway reports = %v, want exactly one available=false", got)
 	}
-	if !h.GatewayDown() {
+	if !h.gatewayDown {
 		t.Fatal("host does not track the outage")
 	}
 	if len(st.conds) != 1 || st.conds[0].Type != "GatewayAvailable" || st.conds[0].Status != metav1.ConditionFalse || st.conds[0].Reason != "GatewayUnavailable" {
@@ -679,7 +679,7 @@ func TestPass_GatewayBackReportsAvailableOnce(t *testing.T) {
 	if got := rt.gatewayCalls(); len(got) != 2 || got[0] || !got[1] {
 		t.Fatalf("gateway reports = %v, want [false true]", got)
 	}
-	if h.GatewayDown() {
+	if h.gatewayDown {
 		t.Fatal("host still believes the gateway is down")
 	}
 	if len(st.conds) != 2 || st.conds[1].Type != "GatewayAvailable" || st.conds[1].Status != metav1.ConditionTrue {

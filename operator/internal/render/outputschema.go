@@ -22,34 +22,22 @@ import (
 //go:embed testdata/ach-workspace-config-v3.schema.json
 var workspaceSchemaJSON []byte
 
-var (
-	workspaceSchemaOnce    sync.Once
-	workspaceSchemaCompile *jsonschema.Schema
-	workspaceSchemaErr     error
-)
-
-func compiledWorkspaceSchema() (*jsonschema.Schema, error) {
-	workspaceSchemaOnce.Do(func() {
-		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(workspaceSchemaJSON))
-		if err != nil {
-			workspaceSchemaErr = fmt.Errorf("parse embedded workspace-v3 schema: %w", err)
-			return
-		}
-		c := jsonschema.NewCompiler()
-		const resourceName = "ach-workspace-config-v3.schema.json"
-		if err := c.AddResource(resourceName, doc); err != nil {
-			workspaceSchemaErr = fmt.Errorf("add embedded workspace-v3 schema resource: %w", err)
-			return
-		}
-		s, err := c.Compile(resourceName)
-		if err != nil {
-			workspaceSchemaErr = fmt.Errorf("compile embedded workspace-v3 schema: %w", err)
-			return
-		}
-		workspaceSchemaCompile = s
-	})
-	return workspaceSchemaCompile, workspaceSchemaErr
-}
+var compiledWorkspaceSchema = sync.OnceValues(func() (*jsonschema.Schema, error) {
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(workspaceSchemaJSON))
+	if err != nil {
+		return nil, fmt.Errorf("parse embedded workspace-v3 schema: %w", err)
+	}
+	c := jsonschema.NewCompiler()
+	const resourceName = "ach-workspace-config-v3.schema.json"
+	if err := c.AddResource(resourceName, doc); err != nil {
+		return nil, fmt.Errorf("add embedded workspace-v3 schema resource: %w", err)
+	}
+	s, err := c.Compile(resourceName)
+	if err != nil {
+		return nil, fmt.Errorf("compile embedded workspace-v3 schema: %w", err)
+	}
+	return s, nil
+})
 
 // validateWorkspaceOutput is the Render2 output-validation gate (Important review
 // finding: "Render2 does not validate its full output before applying it"). It marshals cfg

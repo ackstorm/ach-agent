@@ -93,14 +93,13 @@ func HostToken(key []byte, agentUID string) string {
 // ControlBaseURL is the host API of an agent's control unit. ControlName hashes and
 // truncates long or dotted agent names: never build agent-<name> by hand.
 func ControlBaseURL(agentName, namespace string) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:8081/host/v1", render.ControlName(agentName), namespace)
+	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/host/v1", render.ControlName(agentName), namespace, render.ControlPort)
 }
 
 // Client talks to one control unit's /host/v1.
 type Client struct {
 	BaseURL string // ControlBaseURL(...)
 	Token   string // HostToken(...)
-	HTTP    *http.Client
 }
 
 // callTimeout bounds every call but the long poll, so a half-open connection cannot stall the loop.
@@ -115,11 +114,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) (*htt
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	h := c.HTTP
-	if h == nil {
-		h = http.DefaultClient
-	}
-	return h.Do(req)
+	return http.DefaultClient.Do(req)
 }
 
 func statusErr(resp *http.Response, what string) error {

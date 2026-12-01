@@ -16,7 +16,7 @@ spec:
   matchConditions:
     - name: operator-only
       expression: >-
-        request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ include "ach-agent.serviceAccountName" . }}"
+        request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ include "ach-agent.fullname" . }}"
   validations:
     - expression: >-
         object.metadata.name.startsWith("ach-agent-key-") &&

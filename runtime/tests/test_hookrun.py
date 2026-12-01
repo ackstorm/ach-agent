@@ -124,3 +124,8 @@ def test_decide_raises_on_an_overflow_of_stdout_it_uses(on, used) -> None:
 
 def test_decide_ignores_an_overflow_of_logged_stdout() -> None:
     assert decide({"0": "continue"}, _result(0, "x", overflow=True), stdout_used=False) == ("continue", None)
+
+
+def test_decide_ignores_an_overflow_when_the_exit_code_does_not_use_stdout() -> None:
+    on = {"0": "continue", "78": "skip"}
+    assert decide(on, _result(78, "x", overflow=True), stdout_used=True) == ("skip", None)

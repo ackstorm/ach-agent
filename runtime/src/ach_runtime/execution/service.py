@@ -582,6 +582,7 @@ class ExecutionService:
             "ACH_INVOCATION_ID": request.invocation_id,
             "ACH_WORKSPACE_KEY": request.workspace_key,
             "ACH_SESSION_KEY": request.session_key,
+            "HOME": str(cwd),
         })
         result = redacted(await run_script(
             hook.script, cwd=cwd, env=env,

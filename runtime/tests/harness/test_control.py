@@ -1086,6 +1086,46 @@ async def test_a_control_hook_skip_or_fail_settles_both_futures_without_a_sandbo
         await control.close()
 
 
+async def test_a_recorded_result_answers_the_same_event_without_running_the_hook(monkeypatch) -> None:
+    control = await _control(_hook_config({"control": {"script": "exit 9", "on": {"0": "answer"}}}))
+    ticket = _memory_ticket(control.config, "inv-recorded")
+    recorded = _observed_run(control, state="completed", invocation_id=ticket.invocation_id)
+
+    class Journal:
+        async def result(self, invocation_id):
+            return recorded if invocation_id == ticket.invocation_id else None
+
+    async def no_hook(*_args, **_kwargs):
+        raise AssertionError("a recorded event never runs its hook again")
+
+    monkeypatch.setattr(control, "journal", Journal())
+    monkeypatch.setattr("ach_runtime.harness.control.run_control_hook", no_hook)
+    try:
+        assert await control.run(ticket.routed_event, ticket) is recorded
+        assert ticket.started.result() is None and ticket.completed.result() is recorded
+    finally:
+        await control.close()
+
+
+async def test_a_caller_cancel_stops_a_running_control_hook(monkeypatch) -> None:
+    control = await _control(_hook_config({"control": {"script": "sleep 30"}}))
+    ticket = _memory_ticket(control.config, "inv-cancel-hook")
+
+    async def no_sandbox(_ticket):
+        raise AssertionError("a cancelled run never starts a sandbox")
+
+    monkeypatch.setattr(control.delivery, "start", no_sandbox)
+    try:
+        run = asyncio.create_task(control.run(ticket.routed_event, ticket))
+        await asyncio.sleep(0.3)
+        control.cancel_requested.add(ticket.invocation_id)
+        with pytest.raises(RuntimeError, match="cancelled by the caller"):
+            await asyncio.wait_for(run, timeout=5)
+        assert ticket.invocation_id not in control.cancel_requested
+    finally:
+        await control.close()
+
+
 async def test_a_lost_run_retry_runs_the_control_hook_again(monkeypatch) -> None:
     from ach_runtime.harness.admission import WorkspaceOwnerLost
     from ach_runtime.harness.runstart import ControlOutcome

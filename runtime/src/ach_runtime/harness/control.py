@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -806,6 +807,9 @@ class Control:
         base, staged = self._hook_inputs.get(ticket.invocation_id, (None, None))
         if staged is not None:
             await self._ship_handoff(staged, endpoint)
+            # Shipped: the clone leaves the control pod's disk now, not when the run ends.
+            shutil.rmtree(staged, ignore_errors=True)
+            self._hook_inputs[ticket.invocation_id] = (base, None)
         prompt = base if base is not None else self._render_prompt_base(ticket)
         run_start = None
         hooks = channel.hooks.run_start if channel.hooks is not None else None
@@ -1033,22 +1037,55 @@ class Control:
             # A resume runs no runStart, yet runs in the sandbox: it takes the sandbox permits.
             await ticket.enter_sandbox()
             return await self._start_and_observe(event, ticket)
+        if ticket.invocation_id not in self._retrying:
+            # The same event back within the idempotency window (a redelivery after a crash):
+            # its recorded result answers it, the hook does not run again.
+            recorded = await self._recorded_result(ticket.invocation_id)
+            if recorded is not None:
+                ticket.mark_started()
+                if not ticket.completed.done():
+                    ticket.completed.set_result(recorded)
+                return recorded
         with tempfile.TemporaryDirectory(prefix="ach-runstart-") as staging:
             base = self._render_prompt_base(ticket)
             environ = dict(os.environ)
             environ.update(self._private_env)
-            outcome = await run_control_hook(
+            outcome = await self._unless_cancelled(ticket, run_control_hook(
                 hook, prompt=base, event=event.event, routed=event, ticket=ticket,
                 declared=self.config.control_env, environ=environ, staging=Path(staging),
-            )
+            ))
             if outcome.action != "continue":
                 return await self._finish_in_control(ticket, event, outcome)
+            self._raise_if_cancelled(ticket)
             await ticket.enter_sandbox()
             self._hook_inputs[ticket.invocation_id] = (base, outcome.staged)
             try:
                 return await self._start_and_observe(event, ticket)
             finally:
                 self._hook_inputs.pop(ticket.invocation_id, None)
+
+    def _raise_if_cancelled(self, ticket: AdmissionTicket) -> None:
+        if ticket.invocation_id in self.cancel_requested:
+            self.cancel_requested.discard(ticket.invocation_id)
+            raise RuntimeError("cancelled by the caller")
+
+    async def _unless_cancelled(self, ticket: AdmissionTicket, work: Any) -> Any:
+        """Await `work`, cancelling it (its script's process group is killed) when the caller
+        cancels the run meanwhile."""
+        task = asyncio.ensure_future(work)
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=0.25)
+                if done:
+                    return task.result()
+                if ticket.invocation_id in self.cancel_requested:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+                    self._raise_if_cancelled(ticket)
+        finally:
+            if not task.done():
+                task.cancel()
 
     async def _finish_in_control(self, ticket: AdmissionTicket, routed: RoutedEvent,
                                  outcome: ControlOutcome) -> RunStatus:

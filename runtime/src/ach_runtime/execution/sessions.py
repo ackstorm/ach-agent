@@ -217,7 +217,7 @@ async def run_hook(
     if bound is not None:
         limit = min(limit, bound)
     try:
-        result = redacted(await run_script(hook.sandbox.script, cwd=cwd, env=env, bound=limit))
+        result = redacted(await run_script(hook.sandbox.script, cwd=cwd, env={**env, "HOME": str(cwd)}, bound=limit))
     except ScriptError as exc:
         raise SessionHookFailed(f"hook {exc}") from None
     if result.stdout.strip():

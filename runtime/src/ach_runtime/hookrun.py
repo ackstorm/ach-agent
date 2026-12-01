@@ -101,7 +101,7 @@ def decide(
     """What the exit code does: the action and, for "fail", the reason. An exit code not in
     `on` fails. Raises `ScriptError` when stdout the result uses overflowed the cap."""
     action = on.get(str(result.returncode), "fail")
-    if result.stdout_overflow and (stdout_used or action == "answer"):
+    if result.stdout_overflow and ((stdout_used and action == "continue") or action == "answer"):
         raise ScriptError(f"stdout exceeds {MAX_OUTPUT_BYTES} bytes")
     if action == "fail":
         reason = tail(result.stderr)

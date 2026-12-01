@@ -21,21 +21,36 @@ def _url(endpoint: WorkspaceEndpoint, path: str) -> str:
     return endpoint.base_url.rstrip("/") + path
 
 
+def _check_instance(
+    response: httpx.Response, endpoint: WorkspaceEndpoint, on_mismatch: Callable[[WorkspaceEndpoint], None],
+) -> None:
+    if instance_changed(response, endpoint):
+        on_mismatch(endpoint)
+        raise InstanceMismatch()
+    if response.headers.get("X-ACH-Instance-Id") is None:
+        raise RuntimeError("mini-harness response carried no instance ID")
+
+
+async def _bounded(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    total = 0
+    async for chunk in chunks:
+        total += len(chunk)
+        if total > _MAX_ARCHIVE_BYTES:
+            raise RuntimeError("archive exceeds transfer byte limit")
+        if chunk:
+            yield chunk
+
+
 async def get_archive(
     client: httpx.AsyncClient, endpoint: WorkspaceEndpoint,
     headers: dict[str, str], path: str, *,
-    on_mismatch: Callable[[WorkspaceEndpoint], None] | None = None,
+    on_mismatch: Callable[[WorkspaceEndpoint], None],
 ) -> AsyncIterator[bytes]:
     """Yield a bounded archive only from the endpoint's observed instance. The header is
     checked at response start: an interrupted body is a transport error, not a mismatch."""
     async with asyncio.timeout(_TRANSFER_TIMEOUT):
         async with client.stream("GET", _url(endpoint, path), headers=headers) as response:
-            if instance_changed(response, endpoint):
-                if on_mismatch is not None:
-                    on_mismatch(endpoint)
-                raise InstanceMismatch()
-            if response.headers.get("X-ACH-Instance-Id") is None:
-                raise RuntimeError("mini-harness response carried no instance ID")
+            _check_instance(response, endpoint, on_mismatch)
             try:
                 response.raise_for_status()
             except httpx.HTTPStatusError as error:
@@ -58,43 +73,22 @@ async def get_archive(
             length = response.headers.get("Content-Length")
             if length is not None and int(length) > _MAX_ARCHIVE_BYTES:
                 raise RuntimeError("archive exceeds transfer byte limit")
-            total = 0
-            async for chunk in response.aiter_bytes(_CHUNK_SIZE):
-                total += len(chunk)
-                if total > _MAX_ARCHIVE_BYTES:
-                    raise RuntimeError("archive exceeds transfer byte limit")
-                if chunk:
-                    yield chunk
+            async for chunk in _bounded(response.aiter_bytes(_CHUNK_SIZE)):
+                yield chunk
 
 
 async def put_archive(
     client: httpx.AsyncClient, endpoint: WorkspaceEndpoint,
     headers: dict[str, str], path: str, chunks: AsyncIterator[bytes], *,
     params: dict[str, str] | None = None,
-    on_mismatch: Callable[[WorkspaceEndpoint], None] | None = None,
+    on_mismatch: Callable[[WorkspaceEndpoint], None],
 ) -> dict[str, Any]:
     """Stream a bounded archive and require status plus observed instance confirmation."""
-    total = 0
-
-    async def bounded() -> AsyncIterator[bytes]:
-        nonlocal total
-        async for chunk in chunks:
-            total += len(chunk)
-            if total > _MAX_ARCHIVE_BYTES:
-                raise RuntimeError("archive exceeds transfer byte limit")
-            if chunk:
-                yield chunk
-
     async with asyncio.timeout(_TRANSFER_TIMEOUT):
         response = await client.put(
-            _url(endpoint, path), headers=headers, params=params, content=bounded()
+            _url(endpoint, path), headers=headers, params=params, content=_bounded(chunks)
         )
-    if instance_changed(response, endpoint):
-        if on_mismatch is not None:
-            on_mismatch(endpoint)
-        raise InstanceMismatch()
-    if response.headers.get("X-ACH-Instance-Id") is None:
-        raise RuntimeError("mini-harness response carried no instance ID")
+    _check_instance(response, endpoint, on_mismatch)
     response.raise_for_status()
     try:
         body = response.json()

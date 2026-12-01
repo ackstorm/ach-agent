@@ -110,9 +110,3 @@ class StorageTaskStore(TaskStore):
             message.parts.add().text = text
             task.status.message.CopyFrom(message)
         await self._write(owner, task)
-
-    async def annotate(self, task: Task, metadata: dict[str, str]) -> None:
-        """Merge into `task.metadata` and save under the stored owner."""
-        owner = await self._owner(task)
-        task.metadata.update(metadata)
-        await self._write(owner, task)

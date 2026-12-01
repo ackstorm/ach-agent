@@ -240,10 +240,10 @@ async def test_lost_started_changed_owner_never_replays(e2e_stack_factory, monke
     unknown_outcomes: list[tuple[str, str, str]] = []
     record_run = type(stack.control)._record_run
 
-    def observe_run(self, expected, status, started_run_id, event, *, outcome=None):
-        if self is stack.control and outcome == "unknown":
+    def observe_run(self, expected, status, started_run_id, event):
+        if self is stack.control and status is None:
             unknown_outcomes.append((expected.invocation_id, expected.workspace_ref, expected.session_ref))
-        record_run(self, expected, status, started_run_id, event, outcome=outcome)
+        record_run(self, expected, status, started_run_id, event)
 
     monkeypatch.setattr(type(stack.control), "_record_run", observe_run)
     stack.faults["lost_started"] = True

@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from ach_runtime.config.schema import (
     ENDPOINT_PATTERN,
@@ -35,7 +35,6 @@ from ach_runtime.config.schema import (
     PromptBlock,
     RuntimeConfig,
     SandboxRunStart,
-    _require_endpoint,
 )
 
 
@@ -51,21 +50,9 @@ class PublicEngineBlock(BaseModel):
 class PublicInfrastructureBlock(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_by_alias=True, validate_by_name=False)
 
-    # `json_schema_extra` puts the SAME pattern directly into this field's RAW
-    # `model_json_schema()` export (fix-2 gap C re-check: a test patching the exported dict
-    # after the fact is not the same guarantee as the actual product export already
-    # carrying the constraint — this is validated as its own standalone document, not merely
-    # copied from an already-checked RuntimeConfig).
-    facade_endpoint: str = Field(
-        alias="facadeEndpoint", json_schema_extra={"pattern": ENDPOINT_PATTERN}
-    )
-
-    @field_validator("facade_endpoint")
-    @classmethod
-    def _check_endpoint(cls, v: str) -> str:
-        # Validated as its own leaf, not assumed safe merely because public_config()
-        # happens to copy it from an already-checked RuntimeConfig (review I5).
-        return _require_endpoint(v, "PublicConfig.infrastructure endpoint")
+    # Validated as its own leaf, not assumed safe merely because public_config() happens to
+    # copy it from an already-checked RuntimeConfig (review I5).
+    facade_endpoint: str = Field(alias="facadeEndpoint", pattern=ENDPOINT_PATTERN)
 
 
 class PublicConfig(BaseModel):
@@ -85,24 +72,9 @@ class PublicConfig(BaseModel):
     infrastructure: PublicInfrastructureBlock
 
 
-def public_config(config: RuntimeConfig, engine_env: dict[str, str]) -> PublicConfig:
+def public_config(config: RuntimeConfig) -> PublicConfig:
     """Construct the mini-harness projection explicitly — never a filtered copy of `config`.
-
-    `engine_env` is externally supplied by the caller — validated here against
-    `config.engine.env`, the producer-approved literal name->value map for this
-    configVersion (contract §5), not merely type-checked as `dict[str, str]`. An unapproved
-    name or a value that drifted from the approved literal is a configuration error, not a
-    silently-forwarded value.
-    """
-    approved = config.engine.env
-    for name, value in engine_env.items():
-        if name not in approved:
-            raise ConfigError(f"engine_env name is not approved by engine.env: {name!r}")
-        if approved[name] != value:
-            raise ConfigError(
-                f"engine_env value for {name!r} does not match the approved literal"
-            )
-
+    The engine env is `config.engine.env`, the producer-approved literal map (contract §5)."""
     facade_endpoint = config.infrastructure.facade_endpoint
     if facade_endpoint is None:
         raise ConfigError("infrastructure.facadeEndpoint is required")
@@ -120,7 +92,7 @@ def public_config(config: RuntimeConfig, engine_env: dict[str, str]) -> PublicCo
         prompt=config.prompt,
         limits=config.limits,
         engine=PublicEngineBlock(
-            env=dict(engine_env),
+            env=dict(config.engine.env),
             startupTimeoutSeconds=config.engine.startup_timeout_seconds,
             compaction=config.engine.compaction,
             denyTools=list(config.engine.deny_tools),
@@ -146,12 +118,5 @@ class ExecutionBootstrap(BaseModel):
 
     bootstrap_version: Literal["workspace-v3"] = Field(alias="bootstrapVersion")
     agent: AgentIdentity
-    facade_endpoint: str = Field(
-        alias="facadeEndpoint", json_schema_extra={"pattern": ENDPOINT_PATTERN}
-    )
+    facade_endpoint: str = Field(alias="facadeEndpoint", pattern=ENDPOINT_PATTERN)
     engine: Literal["opencode", "pi"] = "opencode"
-
-    @field_validator("facade_endpoint")
-    @classmethod
-    def _check_endpoint(cls, v: str) -> str:
-        return _require_endpoint(v, "ExecutionBootstrap endpoint")

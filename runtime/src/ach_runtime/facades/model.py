@@ -17,25 +17,29 @@ correction) — missing/unknown/wrong-key/non-owned tokens deny with zero upstre
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 import httpx
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from starlette.routing import Route
+from starlette.routing import Route, request_response
 
-from ach_runtime.facades._proxy import ProcessIdentity, forward, has_encoded_body, join_tail
+from ach_runtime.facades._proxy import (
+    ProcessIdentity,
+    close_responses,
+    closing_app,
+    forward,
+    has_encoded_body,
+    join_tail,
+)
+from ach_runtime.facades.memory import _AuthGuard
 from ach_runtime.harness.hydrate import HydratedCatalog, ModelMetadata
 from ach_runtime.harness.tokens import (
     FACADE_TOKEN_HEADER,
-    WorkspaceAuthenticationFailed,
-    authenticate_facade,
 )
 
 _METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -46,10 +50,8 @@ _BODY_MODEL_PATHS = {
 # Top-level body fields an LLM gateway such as LiteLLM routes or authenticates on.
 _ROUTING_FIELDS = frozenset({"fallbacks", "user_config", "api_base", "base_url", "api_key"})
 _GEMINI_PATH = re.compile(r"models/([^:]+):(generateContent|streamGenerateContent|countTokens)")
-_INTERNAL_CLIENT_TIMEOUT = httpx.Timeout(None, connect=30.0)
 
 OwnedWorkspace = Callable[[str], Awaitable[bool]]
-CorrelationHeaders = Callable[[], Mapping[str, str]] | None
 
 
 class _DuplicateKey(ValueError):
@@ -110,8 +112,8 @@ def check_model_request(
 
 
 class ModelFacade:
-    """`headers`/`key` live only in this instance's handler closure — never on an attribute
-    reachable from outside this module (old-ach-agent invariant)."""
+    """`headers` live only in this instance's handler closure and `key` in its auth guard —
+    never on an attribute reachable from outside this module (old-ach-agent invariant)."""
 
     def __init__(
         self,
@@ -123,23 +125,15 @@ class ModelFacade:
         key: bytes,
         owned_workspace: OwnedWorkspace,
         identity: ProcessIdentity,
-        correlation_headers: CorrelationHeaders = None,
-        client: httpx.AsyncClient | None = None,
+        client: httpx.AsyncClient,
         auth: httpx.Auth | None = None,
     ) -> None:
-        self._owns_client = client is None
-        self._client = client or httpx.AsyncClient(timeout=_INTERNAL_CLIENT_TIMEOUT)
+        self._client = client
         self._responses: set[httpx.Response] = set()
         target_base = endpoint.rstrip("/")
         upstream_headers = dict(headers)
 
         async def handle(request: Request) -> Response:
-            token = request.headers.get(FACADE_TOKEN_HEADER, "")
-            try:
-                await authenticate_facade(key, token, owned_workspace=owned_workspace)
-            except WorkspaceAuthenticationFailed:
-                return JSONResponse({"detail": "forbidden"}, status_code=403)
-
             tail = request.path_params.get("tail", "")
             body = await request.body()
             rejected = check_model_request(
@@ -153,55 +147,26 @@ class ModelFacade:
             target = join_tail(target_base, tail)
             if target is None:
                 return JSONResponse({"detail": "path escapes the model endpoint"}, status_code=400)
-            correlation = correlation_headers() if correlation_headers is not None else None
             return await forward(
                 self._client,
                 target,
                 request,
                 upstream_headers,
                 identity=identity,
-                correlation=correlation,
                 body=body,
                 auth=auth,
                 _responses=self._responses,
             )
 
         self._handle = handle
+        self._guarded = _AuthGuard(request_response(handle), key=key, owned_workspace=owned_workspace)
 
     def app(self) -> Starlette:
-        @contextlib.asynccontextmanager
-        async def lifespan(app: Starlette) -> AsyncIterator[None]:
-            try:
-                yield
-            finally:
-                await self.aclose()
-
-        return Starlette(
-            routes=[
-                Route("/{tail:path}", self._handle, methods=_METHODS),
-            ],
-            lifespan=lifespan,
-        )
+        return closing_app([Route("/{tail:path}", self._guarded, methods=_METHODS)], self.aclose)
 
     async def aclose(self) -> None:
-        """Close every response this facade still owns (even one whose streaming body was
-        never iterated by the ASGI layer, so its own `finally` never ran), then close only
-        the client this facade created itself — an injected client outlives this facade and
-        stays the caller's to close. Every close is attempted even if an earlier one raised;
-        close errors are never silently swallowed as a clean shutdown."""
-        responses = list(self._responses)
-        self._responses.clear()
-        results: list[Any] = list(
-            await asyncio.gather(*(r.aclose() for r in responses), return_exceptions=True)
-        )
-        if self._owns_client:
-            try:
-                await self._client.aclose()
-            except Exception as exc:  # noqa: BLE001 - reported below, not swallowed
-                results.append(exc)
-        errors = [r for r in results if isinstance(r, BaseException)]
-        if errors:
-            raise errors[0]
+        """Close every response this facade still owns. The client is the caller's to close."""
+        await close_responses(self._responses)
 
 
 # ---------------------------------------------------------------------------

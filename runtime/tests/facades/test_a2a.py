@@ -117,7 +117,7 @@ def _delegation_methods(app: Any) -> list[str]:
 
 
 def test_two_agents_yield_six_toolspecs() -> None:
-    tools = build_a2a_tools([_agent("alpha"), _agent("beta")], identity=IDENTITY)
+    tools = build_a2a_tools([_agent("alpha"), _agent("beta")], _factory(FakeClient()))
     assert {tool.name for tool in tools} == {
         "a2a_alpha", "a2a_alpha_async", "a2a_alpha_status",
         "a2a_beta", "a2a_beta_async", "a2a_beta_status",
@@ -125,19 +125,19 @@ def test_two_agents_yield_six_toolspecs() -> None:
 
 
 def test_no_agents_yields_empty() -> None:
-    assert build_a2a_tools([], identity=IDENTITY) == []
+    assert build_a2a_tools([], _factory(FakeClient())) == []
 
 
 async def test_blocking_tool_returns_result_and_passes_context_id() -> None:
     client = FakeClient(result="hello from peer")
-    tools = build_a2a_tools([_agent("rev")], client_factory=_factory(client), identity=IDENTITY)
+    tools = build_a2a_tools([_agent("rev")], _factory(client))
     result = await _by_name(tools, "a2a_rev").handler(prompt="hi", context_id="ctx-9")
     assert result == {"ok": True, "result": "hello from peer"}
     assert client.calls == [("send_task", ("hi", "ctx-9"))]
 
 
 async def test_blocking_tool_error_is_caught() -> None:
-    tools = build_a2a_tools([_agent("rev")], client_factory=_factory(FakeClient(raises=RuntimeError("peer boom"))), identity=IDENTITY)
+    tools = build_a2a_tools([_agent("rev")], _factory(FakeClient(raises=RuntimeError("peer boom"))))
     assert await _by_name(tools, "a2a_rev").handler(prompt="hi") == {
         "ok": False, "error": "peer boom"
     }
@@ -145,31 +145,31 @@ async def test_blocking_tool_error_is_caught() -> None:
 
 async def test_async_tool_returns_task_id_and_catches_errors() -> None:
     client = FakeClient(task_id="task-async-1")
-    tools = build_a2a_tools([_agent("rev")], client_factory=_factory(client), identity=IDENTITY)
+    tools = build_a2a_tools([_agent("rev")], _factory(client))
     assert await _by_name(tools, "a2a_rev_async").handler(prompt="go") == {
         "ok": True, "task_id": "task-async-1"
     }
-    broken = build_a2a_tools([_agent("rev")], client_factory=_factory(FakeClient(raises=ValueError("no task"))), identity=IDENTITY)
+    broken = build_a2a_tools([_agent("rev")], _factory(FakeClient(raises=ValueError("no task"))))
     assert (await _by_name(broken, "a2a_rev_async").handler(prompt="go"))["ok"] is False
 
 
 async def test_status_tool_poll_wait_timeout_and_error_shapes() -> None:
     status = {"task_id": "t", "status": "completed", "result": "done", "error": None}
     client = FakeClient(status=status)
-    tool = _by_name(build_a2a_tools([_agent("rev")], client_factory=_factory(client), identity=IDENTITY), "a2a_rev_status")
+    tool = _by_name(build_a2a_tools([_agent("rev")], _factory(client)), "a2a_rev_status")
     assert await tool.handler(task_id="t", wait=False) == {"ok": True, "status": "completed", "result": "done"}
     assert await tool.handler(task_id="t", wait=True, timeout=5.0) == {"ok": True, "status": "completed", "result": "done"}
     assert ("wait_task", ("t", 5.0)) in client.calls
     timeout = FakeClient(status={"task_id": "t", "status": "timeout", "result": None, "error": "timeout after 5s"})
-    timeout_tool = _by_name(build_a2a_tools([_agent("rev")], client_factory=_factory(timeout), identity=IDENTITY), "a2a_rev_status")
+    timeout_tool = _by_name(build_a2a_tools([_agent("rev")], _factory(timeout)), "a2a_rev_status")
     assert await timeout_tool.handler(task_id="t", wait=True, timeout=5.0) == {"ok": False, "error": "timeout after 5s"}
-    broken = _by_name(build_a2a_tools([_agent("rev")], client_factory=_factory(FakeClient(raises=RuntimeError("status boom"))), identity=IDENTITY), "a2a_rev_status")
+    broken = _by_name(build_a2a_tools([_agent("rev")], _factory(FakeClient(raises=RuntimeError("status boom")))), "a2a_rev_status")
     assert await broken.handler(task_id="t") == {"ok": False, "error": "status boom"}
 
 
 async def test_per_agent_closures_bind_correct_client() -> None:
     clients = {"alpha": FakeClient(result="from-alpha"), "beta": FakeClient(result="from-beta")}
-    tools = build_a2a_tools([_agent("alpha"), _agent("beta")], client_factory=lambda agent: clients[agent.id], identity=IDENTITY)
+    tools = build_a2a_tools([_agent("alpha"), _agent("beta")], lambda agent: clients[agent.id])
     assert await _by_name(tools, "a2a_alpha").handler(prompt="x") == {"ok": True, "result": "from-alpha"}
     assert await _by_name(tools, "a2a_beta").handler(prompt="x") == {"ok": True, "result": "from-beta"}
 
@@ -477,6 +477,6 @@ async def test_peer_close_preserves_cancellation_and_other_cleanup_failure() -> 
 async def test_a2a_tool_errors_returned_to_the_engine_are_redacted() -> None:
     jwt = "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ4In0.c2ln"
     broken = FakeClient(raises=RuntimeError(f"401 with x-ach-key {jwt}"))
-    tool = _by_name(build_a2a_tools([_agent("rev")], client_factory=_factory(broken), identity=IDENTITY), "a2a_rev")
+    tool = _by_name(build_a2a_tools([_agent("rev")], _factory(broken)), "a2a_rev")
     result = await tool.handler(prompt="go")
     assert result["ok"] is False and jwt not in result["error"] and "[redacted]" in result["error"]

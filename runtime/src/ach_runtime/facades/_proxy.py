@@ -12,24 +12,24 @@ than adapting it.
 `ProcessIdentity`/`with_identity_headers` are copied from old-ach-agent `identity.py`
 WITHOUT its module-level `_current`/`configure()` global: the caller already knows its
 own identity (`config.agent.name`/`config.identity_environment`) and passes it explicitly, so
-there is nothing to commit process-wide. `is_correlation_header`/`inject_meta` are copied
-from old-ach-agent `engine/trace.py`; the per-token correlation REGISTRY that function used
-to read is replaced by an explicit `correlation: Mapping[str,str] | None` snapshot the
-caller supplies per request (no registry, no token lifecycle to own here).
+there is nothing to commit process-wide. `is_correlation_header` is copied from old-ach-agent
+`engine/trace.py`: caller correlation is stripped, and session correlation rides on the
+engine's `baggage`.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
+from starlette.routing import BaseRoute
 
 from ach_runtime.harness.tokens import FACADE_TOKEN_HEADER
 
@@ -57,7 +57,7 @@ def with_identity_headers(headers: Mapping[str, str], identity: ProcessIdentity)
 
 
 # ---------------------------------------------------------------------------
-# Correlation — copied old-ach-agent engine/trace.py's predicate + _meta injector.
+# Correlation — copied old-ach-agent engine/trace.py's predicate.
 # ---------------------------------------------------------------------------
 
 _LITELLM_SESSION_HEADER = "x-litellm-session-id"
@@ -75,32 +75,6 @@ def is_correlation_header(name: str) -> bool:
         or lowered in (_LITELLM_SESSION_HEADER, _LITELLM_TRACE_HEADER)
         or (lowered.startswith("x-") and lowered.endswith("-session-id"))
     )
-
-
-def inject_meta(body: bytes, carrier: Mapping[str, str]) -> bytes:
-    """Put `carrier` into a JSON-RPC request message's `params._meta` (additive to headers).
-
-    Anything that is not a JSON-RPC request object (invalid JSON, non-dict, no `method` —
-    i.e. a response or a batch) is returned untouched: correlation must never break a call.
-    """
-    if not body or not carrier:
-        return body
-    try:
-        message = json.loads(body)
-    except (ValueError, TypeError):
-        return body
-    if not isinstance(message, dict) or "method" not in message:
-        return body
-    params = message.get("params")
-    if not isinstance(params, dict):
-        params = {}
-        message["params"] = params
-    meta = params.get("_meta")
-    if not isinstance(meta, dict):
-        meta = {}
-        params["_meta"] = meta
-    meta.update(carrier)
-    return json.dumps(message).encode("utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -252,8 +226,6 @@ async def forward(
     inject_headers: dict[str, str],
     *,
     identity: ProcessIdentity | None,
-    correlation: Mapping[str, str] | None = None,
-    mcp: bool = False,
     body: bytes | None = None,
     transform: Callable[[bytes], bytes] | None = None,
     auth: httpx.Auth | None = None,
@@ -264,11 +236,8 @@ async def forward(
     (`text/event-stream`) is never fully buffered.
 
     `inject_headers` are the caller's upstream credentials (e.g. `{"x-ach-key": ek}`); they replace any inbound header of the same name, case-insensitively; `identity` is
-    stamped on, replacing any caller-supplied value; `None` (a third-party upstream) strips it instead; `correlation` is an optional
-    trusted snapshot — its absence strips caller correlation and adds none, never a failure.
-    `mcp=True` additionally injects `correlation` into a JSON-RPC request body's
-    `params._meta` (SEP-414 style) since one streamable-HTTP session multiplexes many
-    messages and a transport header alone would glue them all under the first request.
+    stamped on, replacing any caller-supplied value; `None` (a third-party upstream) strips it instead.
+    Caller correlation headers are always stripped.
 
     `body` overrides the request's own body when the caller already rewrote it (e.g.
     `facades/memory.py` injecting `scope`/`project_slug` into a `tools/call`).
@@ -299,13 +268,9 @@ async def forward(
     headers.update(inject_headers)
     headers = with_identity_headers(headers, identity) if identity else {
         key: value for key, value in headers.items() if key.lower() not in _IDENTITY_HEADER_NAMES}
-    if correlation:
-        headers.update(correlation)
 
     if body is None:
         body = await request.body()
-    if mcp:
-        body = inject_meta(body, correlation or {})
 
     upstream_request = client.build_request(
         request.method,
@@ -354,6 +319,31 @@ async def forward(
     )
 
 
+def closing_app(routes: list[BaseRoute], on_close: Callable[[], Awaitable[None]]) -> Starlette:
+    """A Starlette app of `routes` whose shutdown runs `on_close`."""
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await on_close()
+
+    return Starlette(routes=routes, lifespan=lifespan)
+
+
+async def close_responses(responses: set[httpx.Response]) -> None:
+    """Close every response a facade still owns (even one whose streaming body was never
+    iterated by the ASGI layer, so its own `finally` never ran). Every close is attempted even
+    if an earlier one raised; close errors are never silently swallowed as a clean shutdown."""
+    pending = list(responses)
+    responses.clear()
+    results = await asyncio.gather(*(r.aclose() for r in pending), return_exceptions=True)
+    errors = [r for r in results if isinstance(r, BaseException)]
+    if errors:
+        raise errors[0]
+
+
 __all__ = [
     "DROP_REQUEST_HEADERS",
     "DROP_RESPONSE_HEADERS",
@@ -361,7 +351,6 @@ __all__ = [
     "ProcessIdentity",
     "forward",
     "has_encoded_body",
-    "inject_meta",
     "is_correlation_header",
     "join_tail",
     "with_identity_headers",

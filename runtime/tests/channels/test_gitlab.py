@@ -25,9 +25,9 @@ def _channel(**webhook_overrides: object) -> ChannelConfig:
 
 
 def _headers(event_uuid: str | None = EVENT_UUID) -> dict[str, str]:
-    h = {"X-Gitlab-Token": "x"}
+    h = {"x-gitlab-token": "x"}
     if event_uuid is not None:
-        h["X-Gitlab-Event-UUID"] = event_uuid
+        h["x-gitlab-event-uuid"] = event_uuid
     return h
 
 

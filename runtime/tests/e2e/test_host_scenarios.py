@@ -142,9 +142,9 @@ async def test_scenario_3_recover_ends_runs_in_flight_unknown(e2e_stack_factory,
     outcomes: list[str] = []
     record_run = type(stack.control)._record_run
 
-    def observe(self, expected, status, started_run_id, event, *, outcome=None):
-        outcomes.append(outcome or (status.state if status is not None else "unknown"))
-        record_run(self, expected, status, started_run_id, event, outcome=outcome)
+    def observe(self, expected, status, started_run_id, event):
+        outcomes.append(status.state if status is not None else "unknown")
+        record_run(self, expected, status, started_run_id, event)
 
     monkeypatch.setattr(type(stack.control), "_record_run", observe)
     await stack.upstream.control({"command": "hold"})
@@ -375,9 +375,9 @@ async def test_t08_t09_kill_mid_run_without_a_report_ends_unknown(e2e_stack_fact
     outcomes: list[str] = []
     record_run = type(stack.control)._record_run
 
-    def observe(self, expected, status, started_run_id, event, *, outcome=None):
-        outcomes.append(outcome or (status.state if status is not None else "unknown"))
-        record_run(self, expected, status, started_run_id, event, outcome=outcome)
+    def observe(self, expected, status, started_run_id, event):
+        outcomes.append(status.state if status is not None else "unknown")
+        record_run(self, expected, status, started_run_id, event)
 
     monkeypatch.setattr(type(stack.control), "_record_run", observe)
     await stack.upstream.control({"command": "hold"})

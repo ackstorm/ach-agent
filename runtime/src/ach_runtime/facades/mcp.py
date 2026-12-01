@@ -29,40 +29,37 @@ see `facades/model.py`'s module docstring for the same removed capability machin
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 import httpx
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from starlette.routing import Route
+from starlette.routing import Route, request_response
 
-from ach_runtime.facades._proxy import ProcessIdentity, forward, has_encoded_body, join_tail
-from ach_runtime.harness.tokens import (
-    FACADE_TOKEN_HEADER,
-    WorkspaceAuthenticationFailed,
-    authenticate_facade,
+from ach_runtime.facades._proxy import (
+    ProcessIdentity,
+    close_responses,
+    closing_app,
+    forward,
+    has_encoded_body,
+    join_tail,
 )
+from ach_runtime.facades.memory import _AuthGuard
 
 _METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-_INTERNAL_CLIENT_TIMEOUT = httpx.Timeout(None, connect=30.0)
 
 OwnedWorkspace = Callable[[str], Awaitable[bool]]
-CorrelationHeaders = Callable[[], Mapping[str, str]] | None
 
 
-def _jsonrpc_method(body: bytes) -> tuple[str | None, Any]:
+def _jsonrpc_method(body: bytes) -> Any:
     try:
         parsed = json.loads(body)
     except (ValueError, TypeError):
-        return None, None
-    if not isinstance(parsed, dict):
-        return None, None
-    return parsed.get("method"), parsed.get("params")
+        return None
+    return parsed.get("method") if isinstance(parsed, dict) else None
 
 
 def _tool_calls(parsed: Any) -> list[dict[str, Any]]:
@@ -166,8 +163,8 @@ def _listed_tools(
 
 
 class McpFacade:
-    """`server_headers`/`key` live only in this instance's handler closure — never on an attribute
-    reachable from outside this module (old-ach-agent invariant)."""
+    """`server_headers` live only in this instance's handler closure and `key` in its auth guard —
+    never on an attribute reachable from outside this module (old-ach-agent invariant)."""
 
     def __init__(
         self,
@@ -180,13 +177,11 @@ class McpFacade:
         exclude_tools: frozenset[str],
         include_tools: frozenset[str] = frozenset(),
         identity: ProcessIdentity,
-        correlation_headers: CorrelationHeaders = None,
-        client: httpx.AsyncClient | None = None,
+        client: httpx.AsyncClient,
         auth: httpx.Auth | None = None,
         own_servers: frozenset[str] = frozenset(),  # authenticated by their own headers, never `auth`
     ) -> None:
-        self._owns_client = client is None
-        self._client = client or httpx.AsyncClient(timeout=_INTERNAL_CLIENT_TIMEOUT)
+        self._client = client
         self._responses: set[httpx.Response] = set()
         endpoints = {sid: ep.rstrip("/") for sid, ep in servers.items() if sid not in exclude}
         # Per server: the bare tool names it may expose; a server with no entry exposes all.
@@ -206,12 +201,6 @@ class McpFacade:
         upstream_names: dict[str, dict[str, str]] = {sid: {} for sid in endpoints}
 
         async def handle(request: Request) -> Response:
-            token = request.headers.get(FACADE_TOKEN_HEADER, "")
-            try:
-                await authenticate_facade(key, token, owned_workspace=owned_workspace)
-            except WorkspaceAuthenticationFailed:
-                return JSONResponse({"detail": "forbidden"}, status_code=403)
-
             server_id = request.path_params["server_id"]
             endpoint = endpoints.get(server_id)
             if endpoint is None:
@@ -229,16 +218,13 @@ class McpFacade:
             target = join_tail(endpoint, request.path_params.get("tail", ""))
             if target is None:
                 return JSONResponse({"detail": "path escapes the mcp server"}, status_code=400)
-            correlation = correlation_headers() if correlation_headers is not None else None
-            listing = _jsonrpc_method(body)[0] == "tools/list"
+            listing = _jsonrpc_method(body) == "tools/list"
             return await forward(
                 self._client,
                 target,
                 request,
                 headers_by_server.get(server_id, {}),
                 identity=identity,
-                correlation=correlation,
-                mcp=True,
                 body=body,
                 transform=_listed_tools(exclude_tools, prefix, upstream_names[server_id], allowed.get(server_id))
                 if listing else None,
@@ -247,39 +233,14 @@ class McpFacade:
             )
 
         self._handle = handle
+        self._guarded = _AuthGuard(request_response(handle), key=key, owned_workspace=owned_workspace)
 
     def app(self) -> Starlette:
-        @contextlib.asynccontextmanager
-        async def lifespan(app: Starlette) -> AsyncIterator[None]:
-            try:
-                yield
-            finally:
-                await self.aclose()
-
-        return Starlette(
-            routes=[
-                Route("/mcp/{server_id}", self._handle, methods=_METHODS),
-                Route("/mcp/{server_id}/{tail:path}", self._handle, methods=_METHODS),
-            ],
-            lifespan=lifespan,
-        )
+        return closing_app([
+            Route("/mcp/{server_id}", self._guarded, methods=_METHODS),
+            Route("/mcp/{server_id}/{tail:path}", self._guarded, methods=_METHODS),
+        ], self.aclose)
 
     async def aclose(self) -> None:
-        """Close every response this facade still owns (even one whose streaming body was
-        never iterated by the ASGI layer), then close only the client this facade created
-        itself — an injected client outlives this facade and stays the caller's to close.
-        Every close is attempted even if an earlier one raised; close errors are never
-        silently swallowed as a clean shutdown."""
-        responses = list(self._responses)
-        self._responses.clear()
-        results: list[Any] = list(
-            await asyncio.gather(*(r.aclose() for r in responses), return_exceptions=True)
-        )
-        if self._owns_client:
-            try:
-                await self._client.aclose()
-            except Exception as exc:  # noqa: BLE001 - reported below, not swallowed
-                results.append(exc)
-        errors = [r for r in results if isinstance(r, BaseException)]
-        if errors:
-            raise errors[0]
+        """Close every response this facade still owns. The client is the caller's to close."""
+        await close_responses(self._responses)

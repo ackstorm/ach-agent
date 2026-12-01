@@ -602,22 +602,6 @@ def test_surrogate_object_key_raises_configerror_not_unicodeencodeerror(
 
 
 # ---------------------------------------------------------------------------
-# load_config_json(bytes) -> dict, parse_config(dict) -> RuntimeConfig, end to end
-# ---------------------------------------------------------------------------
-
-
-def test_load_config_json_then_parse_config_end_to_end(pr_review_wire: dict[str, Any]) -> None:
-    import json
-
-    raw = json.dumps(pr_review_wire).encode("utf-8")
-    from ach_runtime.config.canonical import load_config_json
-
-    decoded = load_config_json(raw)
-    cfg = parse_config(decoded)
-    assert isinstance(cfg, RuntimeConfig)
-
-
-# ---------------------------------------------------------------------------
 # review I6: the fixture's prompt must be the COMPLETE authoring example, not a shortened
 # demonstration — asserted against the actual YAML source, not eyeballed.
 # ---------------------------------------------------------------------------
@@ -819,7 +803,7 @@ def test_openai_channel_parses() -> None:
     (_openai_channel(delivery={"url": "https://hooks.example.com"}), "forbids 'delivery'"),
     ({"name": "q", "type": "a2a", "a2a": {"auth": {"env": "K"}}, "openai": {"auth": {"env": "K"}}},
      "forbids 'openai' block"),
-    (_openai_channel(openai={"auth": {"env": "not-an-env"}}), "not a valid env alias"),
+    (_openai_channel(openai={"auth": {"env": "not-an-env"}}), "String should match pattern"),
 ])
 def test_openai_channel_rejects(raw, message) -> None:
     with pytest.raises(ValidationError, match=message):

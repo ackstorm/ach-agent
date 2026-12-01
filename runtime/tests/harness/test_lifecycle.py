@@ -1610,7 +1610,7 @@ async def test_restart_after_export_persist_failure_requires_session_receipt(tmp
 
     wire = json.loads((Path(__file__).parents[1] / "config/fixtures/pr-review-runtime.json").read_text())
     config = parse_config(wire)
-    public = public_config(config, config.engine.env)
+    public = public_config(config)
 
     workspace_ref = "a" * 64
     session_ref = "b" * 64
@@ -1807,7 +1807,7 @@ async def test_same_pod_idle_close_reopen_uses_restore_or_new_sid(tmp_path: Path
         (Path(__file__).parents[1] / "config/fixtures/pr-review-runtime.json").read_text()
     )
     config = parse_config(wire)
-    public = public_config(config, config.engine.env)
+    public = public_config(config)
     key = b"k" * 64
     workspace_name, instance_id = "ws-reopen", "pod-reopen"
 

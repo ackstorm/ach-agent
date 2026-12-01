@@ -68,8 +68,17 @@ def _require_id(value: Any, field: str) -> str:
     return str(parsed)
 
 
+def _project_id(payload: dict[str, Any]) -> str:
+    return _require_id(_get(payload.get("project") or {}, "id", "project.id"), "project.id")
+
+
+def _iid(container: Any, field: str) -> str:
+    return _require_id(_get(container or {}, "iid", field), field)
+
+
 def _event_id(headers: dict[str, str]) -> str:
-    event_id = headers.get("X-Gitlab-Event-UUID") or headers.get("x-gitlab-event-uuid")
+    """`headers` keys are lower case (ASGI)."""
+    event_id = headers.get("x-gitlab-event-uuid")
     if not event_id:
         raise MalformedGitlabEventError("missing X-Gitlab-Event-UUID delivery header")
     return event_id
@@ -110,9 +119,9 @@ def normalize_gitlab(
     kind = payload.get("object_kind") or payload.get("event_name") or ""
 
     if kind == "merge_request" and "merge_request" in allowed:
-        project_id = _require_id(_get(payload.get("project") or {}, "id", "project.id"), "project.id")
+        project_id = _project_id(payload)
         attrs = payload.get("object_attributes") or {}
-        mr_iid = _require_id(_get(attrs, "iid", "object_attributes.iid"), "object_attributes.iid")
+        mr_iid = _iid(attrs, "object_attributes.iid")
         ctx = {"projectId": project_id, "mergeRequestIid": mr_iid, **_project_path_fields(payload)}
         if head_sha := _mr_head_sha(attrs):
             ctx["headSha"] = head_sha
@@ -121,8 +130,8 @@ def normalize_gitlab(
     if kind == "issue" and "issue" in allowed:
         if wh.merge_requests_only:
             return None
-        project_id = _require_id(_get(payload.get("project") or {}, "id", "project.id"), "project.id")
-        issue_iid = _require_id(_get(payload.get("object_attributes") or {}, "iid", "object_attributes.iid"), "object_attributes.iid")
+        project_id = _project_id(payload)
+        issue_iid = _iid(payload.get("object_attributes"), "object_attributes.iid")
         ctx = {"projectId": project_id, "issueIid": issue_iid, **_project_path_fields(payload)}
         return _build(payload, headers, channel, type_="issue", gitlab_context=ctx)
 
@@ -132,9 +141,9 @@ def normalize_gitlab(
             return None  # GitLab-generated system note (label/assignee change)
         noteable = str(attrs.get("noteable_type", "")).lower()
         if noteable == "mergerequest" and "merge_request" in allowed:
-            project_id = _require_id(_get(payload.get("project") or {}, "id", "project.id"), "project.id")
+            project_id = _project_id(payload)
             merge_request = payload.get("merge_request") or {}
-            mr_iid = _require_id(_get(merge_request, "iid", "merge_request.iid"), "merge_request.iid")
+            mr_iid = _iid(merge_request, "merge_request.iid")
             ctx = {"projectId": project_id, "mergeRequestIid": mr_iid, **_project_path_fields(payload)}
             if head_sha := _mr_head_sha(merge_request):
                 ctx["headSha"] = head_sha
@@ -142,8 +151,8 @@ def normalize_gitlab(
         if noteable == "issue" and "issue" in allowed:
             if wh.merge_requests_only:
                 return None
-            project_id = _require_id(_get(payload.get("project") or {}, "id", "project.id"), "project.id")
-            issue_iid = _require_id(_get(payload.get("issue") or {}, "iid", "issue.iid"), "issue.iid")
+            project_id = _project_id(payload)
+            issue_iid = _iid(payload.get("issue"), "issue.iid")
             ctx = {"projectId": project_id, "issueIid": issue_iid, **_project_path_fields(payload)}
             return _build(payload, headers, channel, type_="note", gitlab_context=ctx)
         return None  # comment on commit/snippet, or noteable kind not routed

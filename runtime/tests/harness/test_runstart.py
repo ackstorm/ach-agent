@@ -78,7 +78,7 @@ async def test_a_merge_request_reaches_the_hook_as_clone_variables(tmp_path: Pat
     event = normalize_gitlab({
         "object_kind": "merge_request", "project": {"id": 42, "path_with_namespace": "team/service"},
         "object_attributes": {"iid": 7, "last_commit": {"id": "abc123"}}, "user": {"username": "alice"},
-    }, {"X-Gitlab-Event-UUID": "delivery-7"}, channel)
+    }, {"x-gitlab-event-uuid": "delivery-7"}, channel)
     hook = _hook('printf "%s:%s:%s:%s" "$ACH_EVENT_PROJECT_PATH" "$ACH_EVENT_MR_IID" '
                  '"$ACH_EVENT_HEAD_SHA" "$ACH_EVENT_TARGET_TYPE" > "$ACH_HANDOFF_DIR/clone"')
     _, staging = await _run(hook, tmp_path, routed=RoutedEvent(event, "gitlab:gitlab-mr-review:42", "mr:7"))

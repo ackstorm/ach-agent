@@ -189,11 +189,11 @@ async def call_ach_memory(
 async def fetch_context(
     endpoint: str, headers: dict[str, str], project: str, *, identity: ProcessIdentity,
     auth: httpx.Auth | None = None,
-) -> str:
-    """The ``## Memory`` prompt section, from one ``load_context`` call. The service has
-    already ordered sections, neutralised forged headings and applied every budget; the
-    text is taken VERBATIM. Never raises -- any failure yields the degraded note (legacy
-    `fetch_context`, D-02 fail-open)."""
+) -> tuple[bool, str]:
+    """(available, the ``## Memory`` prompt section), from one ``load_context`` call. The
+    service has already ordered sections, neutralised forged headings and applied every
+    budget; the text is taken VERBATIM. Never raises -- any failure yields the degraded note
+    (legacy `fetch_context`, D-02 fail-open)."""
     try:
         raw = await call_ach_memory(
             endpoint, headers, ACH_MEMORY_LOAD_CONTEXT, {"project_slug": project}, identity=identity,
@@ -202,11 +202,11 @@ async def fetch_context(
         payload = json.loads(raw) if raw else {}
         text = payload.get("text", "") if isinstance(payload, dict) else ""
         if not text:
-            return "## Memory\n\nNo standing context yet."
-        return f"## Memory\n\n{text}"
+            return True, "## Memory\n\nNo standing context yet."
+        return True, f"## Memory\n\n{text}"
     except Exception as exc:
         log.warning("memory: load_context failed -- running degraded (%s)", _describe(exc))
-        return "## Memory\n\nUnavailable (context load failed)."
+        return False, "## Memory\n\nUnavailable (context load failed)."
 
 
 async def prepare_ach_memory(
@@ -218,14 +218,7 @@ async def prepare_ach_memory(
     `load_context` IS the reachability test."""
     if not endpoint:
         return False, "## Memory\n\nUnavailable (no endpoint)."
-    try:
-        section = await fetch_context(endpoint, headers, project, identity=identity, auth=auth)
-        if section.startswith("## Memory\n\nUnavailable"):
-            return False, section
-        return True, section
-    except Exception as exc:
-        log.warning("memory: prepare_ach_memory failed unexpectedly (%s)", _describe(exc))
-        return False, "## Memory\n\nUnavailable (unexpected error)."
+    return await fetch_context(endpoint, headers, project, identity=identity, auth=auth)
 
 
 # Boot-static harness text appended to the system prompt (legacy memory/ach_memory.py;

@@ -146,7 +146,7 @@ def test_duplicate_returns_original_ticket_even_with_full_queue() -> None:
 def test_completed_future_forwards_opaque_runner_result_unchanged() -> None:
     async def scenario() -> None:
         clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
-        raw_result = {"text": '{"action":"a2a_reply","text":"hello"}'}
+        raw_result = {"text": "hello"}
 
         async def runner(_routed_event, ticket):
             ticket.mark_started()

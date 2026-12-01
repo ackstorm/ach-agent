@@ -31,7 +31,7 @@ def _public(*, startup_timeout_seconds: int) -> PublicConfig:
     wire = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     wire["engine"]["startupTimeoutSeconds"] = startup_timeout_seconds
     config = RuntimeConfig.model_validate(wire)
-    return public_config(config, engine_env=config.engine.env)
+    return public_config(config)
 
 
 async def test_native_launch_and_readiness_share_nondefault_startup_bound(

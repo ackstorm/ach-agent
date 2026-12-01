@@ -32,7 +32,7 @@ async def engine(binary):
 
 def _public(*, max_steps: int = 50):
     config = RuntimeConfig.model_validate(json.loads(FIXTURE.read_text(encoding="utf-8")))
-    public = public_config(config, engine_env=config.engine.env)
+    public = public_config(config)
     return public.model_copy(update={
         "model": public.model.model_copy(update={"type": "openai", "params": {}}),
         "limits": public.limits.model_copy(update={"max_steps": max_steps}),

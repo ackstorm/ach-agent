@@ -86,7 +86,7 @@ def public_config_fixture():
 
     wire = json.loads((Path(__file__).parents[1] / "config/fixtures/pr-review-runtime.json").read_text())
     runtime_config = RuntimeConfig.model_validate(wire)
-    return public_config(runtime_config, engine_env=runtime_config.engine.env)
+    return public_config(runtime_config)
 
 
 def make_delivery(handler, public, *, prepare=None, alarm=None, clock=lambda: NOW, manager=None):

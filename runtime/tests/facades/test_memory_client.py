@@ -333,7 +333,8 @@ async def test_fetch_context_wraps_text_verbatim(monkeypatch: pytest.MonkeyPatch
     upstream = RecordingUpstream()
     upstream.responses[ACH_MEMORY_LOAD_CONTEXT] = '{"text": "## project-context\\n\\nStuff."}'
     async with _routed_to(monkeypatch, upstream.app()):
-        section = await fetch_context(UPSTREAM, {}, "acme-agent", identity=IDENTITY)
+        available, section = await fetch_context(UPSTREAM, {}, "acme-agent", identity=IDENTITY)
+    assert available is True
     assert section == "## Memory\n\n## project-context\n\nStuff."
 
 
@@ -343,7 +344,8 @@ async def test_fetch_context_empty_text_reports_no_standing_context(
     upstream = RecordingUpstream()
     upstream.responses[ACH_MEMORY_LOAD_CONTEXT] = '{"text": ""}'
     async with _routed_to(monkeypatch, upstream.app()):
-        section = await fetch_context(UPSTREAM, {}, "acme-agent", identity=IDENTITY)
+        available, section = await fetch_context(UPSTREAM, {}, "acme-agent", identity=IDENTITY)
+    assert available is True
     assert section == "## Memory\n\nNo standing context yet."
 
 
@@ -351,7 +353,8 @@ async def test_fetch_context_degrades_on_upstream_failure(monkeypatch: pytest.Mo
     upstream = RecordingUpstream()
     upstream.raises.add(ACH_MEMORY_LOAD_CONTEXT)
     async with _routed_to(monkeypatch, upstream.app()):
-        section = await fetch_context(UPSTREAM, {}, "acme-agent", identity=IDENTITY)
+        available, section = await fetch_context(UPSTREAM, {}, "acme-agent", identity=IDENTITY)
+    assert available is False
     assert section == "## Memory\n\nUnavailable (context load failed)."
 
 

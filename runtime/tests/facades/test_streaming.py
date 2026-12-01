@@ -162,7 +162,7 @@ def _facade(upstream_port: int, *, client: httpx.AsyncClient | None = None) -> M
         key=KEY,
         owned_workspace=_owned,
         identity=IDENTITY,
-        client=client,
+        client=client or httpx.AsyncClient(),
     )
 
 
@@ -192,7 +192,7 @@ def _mcp_streaming_facade(
         exclude=frozenset(),
         exclude_tools=frozenset(),
         identity=IDENTITY,
-        client=client,
+        client=client or httpx.AsyncClient(),
     )
     return facade, _mcp_scope
 
@@ -412,16 +412,12 @@ async def test_preheader_simultaneous_headers_and_disconnect_closes_response() -
     assert stream.close_count == 1
 
 
-async def test_injected_client_stays_open_after_aclose_internally_owned_client_closes() -> None:
+async def test_injected_client_stays_open_after_aclose() -> None:
     upstream = _RawChunkedUpstream()
     await upstream.start()
     try:
         injected = httpx.AsyncClient()
-        owning_facade = _facade(upstream.port, client=None)
         injected_facade = _facade(upstream.port, client=injected)
-
-        await owning_facade.aclose()
-        assert owning_facade._client.is_closed is True
 
         await injected_facade.aclose()
         assert injected.is_closed is False
@@ -430,31 +426,7 @@ async def test_injected_client_stays_open_after_aclose_internally_owned_client_c
         await upstream.stop()
 
 
-async def test_mcp_facade_also_exposes_aclose_for_its_internally_owned_client() -> None:
-    facade = McpFacade(
-        servers={"m1": "https://ach.example.com/mcp/m1"},
-        server_headers={"m1": {"x-ach-key": "ek-xyz"}},
-        key=KEY,
-        owned_workspace=_owned,
-        exclude=frozenset(),
-        exclude_tools=frozenset(),
-        identity=IDENTITY,
-    )
-    await facade.aclose()
-    assert facade._client.is_closed is True
-
-
 # --- Important2: internal-client timeout policy ---------------------------------
-
-
-def test_model_facade_internal_client_has_no_read_timeout_and_thirty_second_connect_bound() -> None:
-    facade = ModelFacade(
-        endpoint="https://ach.example.com/v1", headers={"x-ach-key": "ek-xyz"}, api="openai", model="test-model",
-        key=KEY, owned_workspace=_owned, identity=IDENTITY
-    )
-    timeout = facade._client.timeout
-    assert timeout.read is None
-    assert timeout.connect == 30.0
 
 
 def test_model_facade_injected_client_timeout_is_preserved() -> None:
@@ -472,21 +444,6 @@ def test_model_facade_injected_client_timeout_is_preserved() -> None:
     assert facade._client.timeout.read == 5.0
 
 
-def test_mcp_facade_internal_client_has_no_read_timeout_and_thirty_second_connect_bound() -> None:
-    facade = McpFacade(
-        servers={"m1": "https://ach.example.com/mcp/m1"},
-        server_headers={"m1": {"x-ach-key": "ek-xyz"}},
-        key=KEY,
-        owned_workspace=_owned,
-        exclude=frozenset(),
-        exclude_tools=frozenset(),
-        identity=IDENTITY,
-    )
-    timeout = facade._client.timeout
-    assert timeout.read is None
-    assert timeout.connect == 30.0
-
-
 def test_mcp_facade_injected_client_timeout_is_preserved() -> None:
     custom = httpx.AsyncClient(timeout=httpx.Timeout(5.0))
     facade = McpFacade(
@@ -502,7 +459,7 @@ def test_mcp_facade_injected_client_timeout_is_preserved() -> None:
     assert facade._client.timeout.read == 5.0
 
 
-async def test_mcp_facade_app_lifespan_shutdown_closes_owned_client() -> None:
+async def test_mcp_facade_app_lifespan_shutdown_leaves_the_injected_client_open() -> None:
     facade = McpFacade(
         servers={"m1": "https://ach.example.com/mcp/m1"},
         server_headers={"m1": {"x-ach-key": "ek-xyz"}},
@@ -511,6 +468,7 @@ async def test_mcp_facade_app_lifespan_shutdown_closes_owned_client() -> None:
         exclude=frozenset(),
         exclude_tools=frozenset(),
         identity=IDENTITY,
+        client=httpx.AsyncClient(),
     )
     app = facade.app()
     lifespan_queue: asyncio.Queue[Message] = asyncio.Queue()
@@ -528,7 +486,7 @@ async def test_mcp_facade_app_lifespan_shutdown_closes_owned_client() -> None:
 
     assert {"type": "lifespan.startup.complete"} in sent
     assert {"type": "lifespan.shutdown.complete"} in sent
-    assert facade._client.is_closed is True
+    assert facade._client.is_closed is False
 
 
 # --- Finding 1: ASGI response-start failure must close upstream immediately ------
@@ -587,8 +545,7 @@ async def test_response_start_failure_closes_upstream_before_body_iteration(make
 @pytest.mark.parametrize("make_facade", [_model_streaming_facade, _mcp_streaming_facade])
 async def test_aclose_attempts_every_response_close_and_propagates_a_real_failure(make_facade: Any) -> None:
     """With two outstanding (never-iterated) responses where one's close raises, `aclose()`
-    must still attempt the other response's close and the owned client's close, and
-    propagate the actual failure rather than silently claiming a clean shutdown."""
+    must still attempt the other response's close and propagate the actual failure rather than silently claiming a clean shutdown."""
     upstream = _RawChunkedUpstream()
     await upstream.start()
     facade, scope = make_facade(upstream.port)
@@ -611,8 +568,8 @@ async def test_aclose_attempts_every_response_close_and_propagates_a_real_failur
 
         assert healthy.is_closed is True
         assert facade._responses == set()
-        assert facade._client.is_closed is True
     finally:
+        await facade._client.aclose()
         await upstream.stop()
 
 
@@ -674,7 +631,7 @@ async def test_aclose_closes_a_response_whose_streaming_body_never_started(make_
 
 
 @pytest.mark.parametrize("make_facade", [_model_streaming_facade, _mcp_streaming_facade])
-async def test_app_lifespan_shutdown_closes_owned_client_and_outstanding_responses(make_facade: Any) -> None:
+async def test_app_lifespan_shutdown_closes_outstanding_responses(make_facade: Any) -> None:
     upstream = _RawChunkedUpstream()
     await upstream.start()
     try:
@@ -701,7 +658,6 @@ async def test_app_lifespan_shutdown_closes_owned_client_and_outstanding_respons
 
         assert {"type": "lifespan.startup.complete"} in sent
         assert {"type": "lifespan.shutdown.complete"} in sent
-        assert facade._client.is_closed is True
         assert tracked.is_closed is True
     finally:
         await upstream.stop()

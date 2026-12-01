@@ -8,15 +8,13 @@ catalog (`StartRequest.inform_user`).
 
 from __future__ import annotations
 
-import contextlib
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 
 from mcp.server.fastmcp import Context, FastMCP
 from starlette.applications import Starlette
-from starlette.routing import Mount
 
-from ach_runtime.facades.memory import _AuthGuard
+from ach_runtime.facades.memory import guarded_mcp_app
 from ach_runtime.harness.tokens import FACADE_TOKEN_HEADER
 
 log = logging.getLogger(__name__)
@@ -72,12 +70,5 @@ class ProgressFacade:
             return "Task marked as failed. Write your report as your final message."
 
     def app(self) -> Starlette:
-        mcp_app = self._mcp.streamable_http_app()
-        guarded = _AuthGuard(mcp_app, key=self._key, owned_workspace=self._owned_workspace)
-
-        @contextlib.asynccontextmanager
-        async def lifespan(app: Starlette) -> AsyncIterator[None]:
-            async with mcp_app.router.lifespan_context(mcp_app):
-                yield
-
-        return Starlette(routes=[Mount("/sessions/{session_ref}", app=guarded)], lifespan=lifespan)
+        return guarded_mcp_app(
+            self._mcp, "/sessions/{session_ref}", key=self._key, owned_workspace=self._owned_workspace)

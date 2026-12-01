@@ -1,23 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """Accepted-event journal: an event admitted by this control is kept in agent storage
 until its run reached a sandbox (an agent event) or finished (a script event), so the next
-control replays what a restart would otherwise lose. Also keeps each cron channel's last
-fired tick for the boot catch-up."""
+control replays what a restart would otherwise lose. Also keeps the result of a run its
+runStart.control ended, for the idempotency window, and each cron channel's last fired tick
+for the boot catch-up."""
 from __future__ import annotations
 
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from urllib.parse import quote
 
 from ach_runtime.channels.event import Event, RoutedEvent
+from ach_runtime.execution.wire import RunStatus
 from ach_runtime.observability import alarm
 from ach_runtime.storage.s3 import S3Storage
 
 log = logging.getLogger(__name__)
 _VERSION = 1
+_SWEEP_EVERY = timedelta(hours=1)
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,8 @@ class EventJournal:
         self._storage = storage
         self._agent = quote(agent, safe="")
         self._dir = f"journal/{self._agent}/"
+        self._results = f"results/{self._agent}/"
+        self._swept_at: datetime | None = None
 
     def _name(self, invocation_id: str) -> str:
         return f"{self._dir}{quote(invocation_id, safe='')}.json"
@@ -64,6 +69,35 @@ class EventJournal:
 
     async def forget(self, invocation_id: str) -> None:
         await self._storage.delete_record(self._name(invocation_id))
+
+    def _result_name(self, invocation_id: str) -> str:
+        return f"{self._results}{quote(invocation_id, safe='')}.json"
+
+    async def record_result(self, invocation_id: str, status: RunStatus, *, expires_at: datetime) -> None:
+        """Keep the result of a run that ended in control until `expires_at`: a replay of its event
+        returns it instead of running the hook again."""
+        body = {"expiresAt": expires_at.isoformat(), "status": status.model_dump(by_alias=True, mode="json")}
+        await self._storage.put_record(self._result_name(invocation_id), json.dumps(body, separators=(",", ":")).encode())
+        now = datetime.now(timezone.utc)
+        if self._swept_at is None or now - self._swept_at >= _SWEEP_EVERY:
+            self._swept_at = now
+            # Every record shares this one's lifetime: one written before `now - lifetime` expired.
+            # ponytail: an hourly listing of results/; an S3 lifecycle rule if it outgrows thousands.
+            cutoff = now - (expires_at - now)
+            for name, modified in await self._storage.list_records(self._results):
+                if modified < cutoff:
+                    await self._storage.delete_record(name)
+
+    async def result(self, invocation_id: str) -> RunStatus | None:
+        name = self._result_name(invocation_id)
+        raw = await self._storage.get_record(name)
+        if raw is None:
+            return None
+        body = json.loads(raw)
+        if datetime.fromisoformat(body["expiresAt"]) <= datetime.now(timezone.utc):
+            await self._storage.delete_record(name)
+            return None
+        return RunStatus.model_validate(body["status"])
 
     async def pending(self) -> list[JournalEntry]:
         names = await self._storage.list_records(self._dir)

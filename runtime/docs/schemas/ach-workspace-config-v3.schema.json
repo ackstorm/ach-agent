@@ -598,26 +598,9 @@
                 }
               },
               "webhook": {
-                "allOf": [
-                  {
-                    "not": {
-                      "type": "null"
-                    }
-                  },
-                  {
-                    "properties": {
-                      "gitlabEvents": {
-                        "items": {
-                          "enum": [
-                            "issue",
-                            "merge_request",
-                            "note"
-                          ]
-                        }
-                      }
-                    }
-                  }
-                ]
+                "not": {
+                  "type": "null"
+                }
               },
               "cron": {
                 "type": "null"
@@ -634,7 +617,44 @@
               "script": {
                 "type": "null"
               }
-            }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "routing"
+                ],
+                "properties": {
+                  "routing": {
+                    "type": "object",
+                    "required": [
+                      "sessionKey"
+                    ],
+                    "properties": {
+                      "sessionKey": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "webhook": {
+                    "properties": {
+                      "gitlabEvents": {
+                        "items": {
+                          "enum": [
+                            "issue",
+                            "merge_request",
+                            "note"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ]
           }
         },
         {

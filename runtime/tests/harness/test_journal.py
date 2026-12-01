@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import asyncio
 
 from fakes import FakeS3Client
 from ach_runtime.storage.s3 import S3Storage
 from ach_runtime.channels.event import Event, RoutedEvent
+from ach_runtime.execution.wire import RunStatus
 from ach_runtime.harness.journal import EventJournal
 
 
@@ -102,4 +103,41 @@ def test_last_tick_round_trip():
         t = datetime(2026, 11, 18, 15, 0, tzinfo=timezone.utc)
         await j.record_tick("tick", t)
         assert await j.last_tick("tick") == t
+    asyncio.run(scenario())
+
+
+def _status(invocation_id: str) -> RunStatus:
+    return RunStatus(
+        invocationId=invocation_id, channel="hook", workspaceRef="w" * 64, sessionRef="s" * 64, runId=None,
+        configVersion="c" * 64, deadlineAt=datetime(2030, 1, 1, tzinfo=timezone.utc), state="completed",
+        result={"text": "registered", "source": "hook"}, observed=True,
+    )
+
+
+def test_a_recorded_result_is_read_back_until_it_expires():
+    async def scenario():
+        storage = S3Storage(bucket="b", prefix="p", client=FakeS3Client())
+        j = EventJournal(storage, agent="rev/iew")
+        assert await j.result("inv1") is None
+        now = datetime.now(timezone.utc)
+        await j.record_result("inv1", _status("inv1"), expires_at=now + timedelta(hours=1))
+        assert await j.result("inv1") == _status("inv1")
+        await j.record_result("inv2", _status("inv2"), expires_at=now - timedelta(seconds=1))
+        assert await j.result("inv2") is None
+        assert await storage.get_record("results/rev%2Fiew/inv2.json") is None
+        assert await j.pending() == []  # a result is not a journal entry
+    asyncio.run(scenario())
+
+
+def test_recording_a_result_deletes_results_older_than_its_lifetime():
+    async def scenario():
+        client = FakeS3Client()
+        storage = S3Storage(bucket="b", prefix="p", client=client)
+        now = datetime.now(timezone.utc)
+        await EventJournal(storage, agent="a").record_result("old", _status("old"), expires_at=now + timedelta(hours=1))
+        for item in client.objects.values():
+            item.last_modified = now - timedelta(hours=2)
+        await EventJournal(storage, agent="a").record_result("new", _status("new"), expires_at=now + timedelta(hours=1))
+        assert await storage.get_record("results/a/old.json") is None
+        assert await storage.get_record("results/a/new.json") is not None
     asyncio.run(scenario())

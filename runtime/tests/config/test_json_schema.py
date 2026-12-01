@@ -121,6 +121,16 @@ def test_non_string_engine_env_value_rejected_by_exported_schema(
     assert list(runtime_validator.iter_errors(wire))
 
 
+def test_webhook_project_events_with_a_session_key_accepted_by_schema(
+    runtime_validator: Draft202012Validator, pr_review_wire: dict[str, Any]
+) -> None:
+    wire = copy.deepcopy(pr_review_wire)
+    wire["channels"][0]["webhook"]["gitlabEvents"] = ["push", "merge_request"]
+    wire["channels"][0]["routing"] = {"sessionKey": "register"}
+    _resign(wire)
+    assert list(runtime_validator.iter_errors(wire)) == []
+
+
 def _resign(wire: dict[str, Any]) -> dict[str, Any]:
     wire["configVersion"] = compute_config_version(wire)
     return wire

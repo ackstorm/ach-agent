@@ -1046,12 +1046,13 @@ class ChannelConfig(BaseModel):
 
         if t in ("webhook", "webhook-script") and self.source is None:
             raise ValueError(f"channel '{self.name}': type='{t}' requires 'source'")
-        if t == "webhook" and self.webhook is not None and self.webhook.gitlab_events:
+        if (t == "webhook" and self.webhook is not None and self.webhook.gitlab_events
+                and (self.routing is None or self.routing.session_key is None)):
             extra = sorted(set(map(str, self.webhook.gitlab_events)) - CONVERSATIONAL_GITLAB_EVENTS)
             if extra:
                 raise ValueError(
-                    f"channel '{self.name}': type='webhook' cannot route {extra} — "
-                    "project/system events require type='webhook-script'"
+                    f"channel '{self.name}': type='webhook' routes {extra} only with routing.sessionKey "
+                    "(project/system events carry no merge request or issue)"
                 )
         needs_session = t == "queue" or (t == "webhook" and self.source == "generic")
         if needs_session and (self.routing is None or self.routing.session_key is None):

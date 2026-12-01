@@ -102,7 +102,8 @@ def _patch_channel_config(defs: dict) -> None:
     """Mirror `ChannelConfig._check_type_block_coherence` (schema.py) in full: required
     transport block per type, every foreign block forced null, `webhook-script`'s nested
     `webhook.gitlabEvents` requirement and its `prompt`/`hooks` prohibition, and `webhook`'s
-    restriction to the conversational GitLab event kinds (`CONVERSATIONAL_GITLAB_EVENTS`).
+    restriction to the conversational GitLab event kinds (`CONVERSATIONAL_GITLAB_EVENTS`) unless
+    `routing.sessionKey` is set.
     """
     channel = defs["ChannelConfig"]
     required_by_type = {
@@ -156,15 +157,22 @@ def _patch_channel_config(defs: dict) -> None:
             then["properties"]["rateLimit"] = {"type": "null"}
             then["properties"]["retryLostRuns"] = {"type": "null"}
         if type_ == "webhook":
-            # If gitlabEvents is present at all, every entry must be a conversational kind —
-            # project/system kinds belong to webhook-script (schema.py's `extra` check).
-            then["properties"]["webhook"] = _merge_webhook_constraint(
+            # Project/system kinds carry no merge request or issue: a webhook channel lists them
+            # only with routing.sessionKey (schema.py's `extra` check); else conversational kinds.
+            then["anyOf"] = [
                 {
-                    "properties": {
+                    "required": ["routing"],
+                    "properties": {"routing": {
+                        "type": "object", "required": ["sessionKey"],
+                        "properties": {"sessionKey": {"type": "string"}},
+                    }},
+                },
+                {
+                    "properties": {"webhook": {"properties": {
                         "gitlabEvents": {"items": {"enum": sorted(CONVERSATIONAL_GITLAB_EVENTS)}}
-                    }
-                }
-            )
+                    }}},
+                },
+            ]
         if type_ == "openai":
             then["properties"]["routing"] = {
                 "anyOf": [

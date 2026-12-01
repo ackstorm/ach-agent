@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from ach_runtime.config.schema import AgentIdentity
-from ach_runtime.storage.refs import FrozenAgentIdentity, StateRef
+from ach_runtime.storage.refs import StateRef
 
 _AGENT = AgentIdentity(name="a", namespace="agents", uid="11111111-1111-1111-1111-111111111111")
 _WS = "a" * 64
@@ -81,45 +81,18 @@ def test_state_ref_is_frozen() -> None:
         ref.workspace_ref = _SESS  # type: ignore[misc]
 
 
-def test_embedded_identity_is_a_genuinely_immutable_snapshot() -> None:
-    """Review: the frozen outer StateRef contained a mutable AgentIdentity — mutating the
-    source identity after construction must never change an already-validated StateRef,
-    and the embedded identity itself must refuse direct mutation."""
+def test_embedded_identity_is_immutable() -> None:
     source = AgentIdentity(name="a", namespace="agents", uid="22222222-2222-2222-2222-222222222222")
     ref = StateRef(agent=source, workspace_ref=_WS, domain="workspace")
 
-    assert isinstance(ref.agent, FrozenAgentIdentity)
-    with pytest.raises(Exception):  # noqa: B017 — dataclasses.FrozenInstanceError
-        ref.agent.uid = "33333333-3333-3333-3333-333333333333"  # type: ignore[misc]
-
-    # Pydantic models are mutable by default; proving StateRef holds a copy, not the live
-    # object, is the actual regression the review named.
-    source.uid = "44444444-4444-4444-4444-444444444444"
-    assert ref.agent.uid == "22222222-2222-2222-2222-222222222222"
-
-
-def test_mutated_shared_agent_identity_is_revalidated_not_trusted() -> None:
-    """`AgentIdentity` has no `validate_assignment` — `.uid = "garbage"` succeeds silently
-    on the source object. `StateRef` must revalidate the CURRENT field values at
-    construction time, not simply copy them (review finding 7)."""
-    source = AgentIdentity(name="a", namespace="agents", uid="22222222-2222-2222-2222-222222222222")
-    source.uid = "not-a-uuid-at-all"  # unvalidated mutation, succeeds on AgentIdentity itself
-
     with pytest.raises(ValidationError):
-        StateRef(agent=source, workspace_ref=_WS, domain="workspace")
+        ref.agent.uid = "33333333-3333-3333-3333-333333333333"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        source.uid = "44444444-4444-4444-4444-444444444444"  # type: ignore[misc]
 
 
-def test_directly_supplied_frozen_identity_with_malformed_uid_rejected() -> None:
-    """A bare `FrozenAgentIdentity` is just a dataclass with no validation of its own —
-    `StateRef` must still run it through canonical-UUID validation, not accept it as-is."""
-    forged = FrozenAgentIdentity(name="a", namespace="agents", uid="not-a-uuid")
+def test_unvalidated_identity_instance_is_revalidated_not_trusted() -> None:
+    """`model_construct()` skips validation; `StateRef` must still reject its malformed uid."""
+    forged = AgentIdentity.model_construct(name="a", namespace="agents", uid="not-a-uuid")
     with pytest.raises(ValidationError):
         StateRef(agent=forged, workspace_ref=_WS, domain="workspace")
-
-
-def test_directly_supplied_frozen_identity_with_valid_uid_accepted() -> None:
-    valid = FrozenAgentIdentity(
-        name="a", namespace="agents", uid="22222222-2222-2222-2222-222222222222"
-    )
-    ref = StateRef(agent=valid, workspace_ref=_WS, domain="workspace")
-    assert ref.agent.uid == "22222222-2222-2222-2222-222222222222"

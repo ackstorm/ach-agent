@@ -122,6 +122,16 @@ async def _run_owned(
     return (None if exc is not None else task.result()), cancelled, exc
 
 
+async def _owned(func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """`_run_owned`, raising: a cancellation seen while draining wins over the worker's error."""
+    result, cancelled, error = await _run_owned(func, *args, **kwargs)
+    if cancelled:
+        raise asyncio.CancelledError()
+    if error is not None:
+        raise error
+    return result
+
+
 async def write_capped(chunks: AsyncIterator[bytes], dest: Path, *, max_bytes: int) -> int:
     """Stream ``chunks`` into ``dest``; remove it and raise past ``max_bytes``.
 

@@ -10,7 +10,6 @@ agent identity, domain and ref carried on this object.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
@@ -23,51 +22,23 @@ DOMAIN_WORKSPACE = "workspace"
 DOMAIN_SESSION = "session"
 
 
-@dataclass(frozen=True, slots=True)
-class FrozenAgentIdentity:
-    """A storage-owned, genuinely immutable snapshot of `config.schema.AgentIdentity`.
-
-    `AgentIdentity` is a plain (non-frozen) pydantic model — `ref.agent.uid = "x"` would
-    silently mutate it even though the outer `StateRef` is frozen, because pydantic's
-    `frozen=True` only blocks reassigning fields ON that model, not fields of a nested
-    mutable object it holds (review: "the frozen outer StateRef contains a mutable
-    AgentIdentity"). Storage never holds onto the shared mutable instance past validation.
-    """
-
-    name: str
-    namespace: str
-    uid: str
-
-
 class StateRef(BaseModel):
     """Agent identity + domain + opaque refs. No arbitrary bucket/key/prefix ever crosses
     this boundary — `Storage` derives every domain key from these fields alone."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    agent: FrozenAgentIdentity
+    agent: AgentIdentity
     workspace_ref: str
     domain: str
     session_ref: str | None = None
 
     @field_validator("agent", mode="before")
     @classmethod
-    def _freeze_identity(cls, v: object) -> FrozenAgentIdentity:
-        """Every accepted input shape — a live `AgentIdentity`, a `FrozenAgentIdentity`
-        already produced by a prior `StateRef`, or a raw dict — is revalidated through
-        `AgentIdentity`'s own canonical-UUID constraint HERE, fresh, reading current field
-        values. A bare `FrozenAgentIdentity` has no validation of its own (it's a plain
-        dataclass), and a shared `AgentIdentity` instance can have its `.uid` mutated after
-        the fact without pydantic re-validating (no `validate_assignment`) — so trusting
-        either input's fields directly would let a malformed/mutated identity through
-        (review: "New frozen identity input bypasses canonical identity validation")."""
-        if isinstance(v, FrozenAgentIdentity):
-            identity = AgentIdentity(name=v.name, namespace=v.namespace, uid=v.uid)
-        elif isinstance(v, AgentIdentity):
-            identity = AgentIdentity(name=v.name, namespace=v.namespace, uid=v.uid)
-        else:
-            identity = AgentIdentity.model_validate(v)
-        return FrozenAgentIdentity(name=identity.name, namespace=identity.namespace, uid=identity.uid)
+    def _revalidate_identity(cls, v: object) -> object:
+        """An `AgentIdentity` instance is revalidated, not trusted: one built with
+        `model_construct()` skipped validation and would reach S3 key derivation as is."""
+        return v.model_dump() if isinstance(v, AgentIdentity) else v
 
     @field_validator("workspace_ref", "session_ref")
     @classmethod

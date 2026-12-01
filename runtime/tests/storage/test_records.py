@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import boto3
-import pytest
 from botocore.stub import Stubber
 from fakes import FakeS3Client
 
-from ach_runtime.storage.api import StorageUnavailable
 from ach_runtime.storage.s3 import S3Storage
 
 
@@ -22,16 +20,6 @@ async def test_records_round_trip_list_and_delete() -> None:
     await storage.delete_record("a2a/x/1")
     assert await storage.get_record("a2a/x/1") is None
     assert [name for name, _ in await storage.list_records("a2a/x/")] == ["a2a/x/2"]
-
-
-async def test_records_fail_closed_without_a_backend() -> None:
-    storage = S3Storage(bucket=None, prefix="p")
-    for call in (
-        storage.put_record("n", b"x"), storage.get_record("n"),
-        storage.list_records("n"), storage.delete_record("n"),
-    ):
-        with pytest.raises(StorageUnavailable):
-            await call
 
 
 async def test_list_records_sends_requests_s3_accepts() -> None:

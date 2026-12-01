@@ -9,7 +9,7 @@ module. Harness depends only on this surface — never on `s3.py`'s client or by
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -102,7 +102,7 @@ class ArtifactReceipt:
 @dataclass(frozen=True, slots=True)
 class ArtifactReadReceipt:
     metadata: ArtifactMetadata
-    open: "ContentOpener"
+    open: Callable[[], AsyncIterator[bytes]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,13 +139,9 @@ class RestoreReceipt:
     checksum: str
     size: int
     version: int
-    open: "ContentOpener"
+    open: Callable[[], AsyncIterator[bytes]]
     committed_at: str | None = None
     expires_at: str | None = None
-
-
-class ContentOpener(Protocol):
-    def __call__(self) -> AsyncIterator[bytes]: ...
 
 
 class Storage(Protocol):

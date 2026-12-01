@@ -167,25 +167,8 @@ async def _run(engine, invocation_id, session_ref, home, scratch, workspace_dir,
     return receipt
 
 
-class _LocalDirTransfer:
-    """Minimal in-process ArchiveTransfer stand-in — Task 6 owns the real one; this proves
-    only that Task 4's snapshot/restore orchestration calls upload/download correctly."""
-
-    def __init__(self) -> None:
-        self.uploaded: Path | None = None
-
-    async def upload(self, path: Path, *, session_ref: str) -> str:
-        self.uploaded = path
-        return f"local://{path}"
-
-    async def download(self, ref: str, *, dest: Path) -> None:
-        assert self.uploaded is not None
-        shutil.copytree(self.uploaded, dest, dirs_exist_ok=True)
-
-
 async def test_full_snapshot_restore_round_trip_same_sid(tmp_path: Path, public) -> None:
-    transfer = _LocalDirTransfer()
-    engine = OpenCodeEngine(transfer=transfer)
+    engine = OpenCodeEngine()
     home = tmp_path / "home"
     scratch = tmp_path / "scratch"
     workspace_dir = tmp_path / "workspace"
@@ -216,11 +199,12 @@ async def test_full_snapshot_restore_round_trip_same_sid(tmp_path: Path, public)
             registry={"workspace_path": str(workspace_dir)},
         )
         assert manifest.native_session_id == receipt.native_session_id
-        assert transfer.uploaded == home
+        staged = tmp_path / "staged-home"
+        shutil.copytree(home, staged)  # the archive's round trip, as the mini API stages it
         assert not (home / ".ach-registry.json").exists() or True  # registry lives in HOME, archived with it
 
         # Restore into a FRESH engine/session, simulating a pod restart.
-        fresh_engine = OpenCodeEngine(transfer=transfer)
+        fresh_engine = OpenCodeEngine()
         fresh_home = tmp_path / "restored-home"
         fresh_scratch = tmp_path / "restored-scratch"
         fresh_engine._session_for("native-session-snap", fresh_home, fresh_scratch)
@@ -237,6 +221,7 @@ async def test_full_snapshot_restore_round_trip_same_sid(tmp_path: Path, public)
             expected=expected,
             public=public,
             engine_env=dict(public.engine.env),
+            restored_home=staged,
         )
         restored_session = fresh_engine._sessions["native-session-snap"]
         assert restored_session.sid == receipt.native_session_id

@@ -32,7 +32,6 @@ from ach_runtime.config.public import PublicConfig
 from ach_runtime.engine.base import (
     CANCEL_KILL_BOUND_SECONDS,
     SNAPSHOT_VERSION,
-    ArchiveTransfer,
     TuiCommand,
     EngineInvocation,
     EngineOutcome,
@@ -45,11 +44,12 @@ from ach_runtime.engine.base import (
     _HaltBudget,
     _kill_process_group,
     _OwnedProcessGroup,
-    check_manifest,
     install_restored_home,
+    restore_target,
+    write_snapshot_manifest,
 )
 from ach_runtime.engine.config import (
-    build_env, managed_content, scrub_engine_global_config, to_fixture, with_session_baggage,
+    MANAGED_AGENT, build_env, managed_content, scrub_engine_global_config, to_fixture, with_session_baggage,
 )
 from ach_runtime.observability.runs import RunUsage, log_step, log_tool
 
@@ -78,6 +78,12 @@ _STDERR_TAIL_MAX_BYTES = 8192
 _READY_EVENTS = frozenset({
     "session.execution.started", "session.inbox.delivered", "session.step.ended",
     "session.step.failed", "session.tool.success", "session.tool.failed",
+})
+# Events of one native session that update its open busy interval; none opens or closes one.
+_PER_SESSION_EVENTS = frozenset({
+    "session.step.started", "session.inbox.delivered", "session.compaction.started",
+    "session.step.ended", "session.step.failed", "session.compaction.ended",
+    "session.compaction.failed", "session.text.ended",
 })
 ENGINE_PACKAGE = "@opencode/cli"
 ENGINE_VERSION = "2.2.5"
@@ -478,44 +484,33 @@ class _NativeSession:
                               "steps": 0},
                 }
             )
-        elif kind == "session.step.started":
+        elif kind in _PER_SESSION_EVENTS:
             if data.get("sessionID") != self.sid:
                 return
             interval = next((item for item in reversed(self._busy) if item["end"] is None), None)
-            assistant_id = data.get("assistantMessageID")
-            if interval is not None and isinstance(assistant_id, str):
-                interval["assistant_id"] = assistant_id
-                interval["texts"] = {}
-                interval["step_starts"].add(assistant_id)
-        elif kind == "session.inbox.delivered":
-            if data.get("sessionID") != self.sid:
+            if interval is None:
                 return
-            interval = next((item for item in reversed(self._busy) if item["end"] is None), None)
-            input_id = data.get("inboxID")
-            if interval is not None and isinstance(input_id, str):
-                interval["delivered"].add(input_id)
-        elif kind == "session.compaction.started":
-            if data.get("sessionID") != self.sid:
-                return
-            interval = next((item for item in reversed(self._busy) if item["end"] is None), None)
-            if interval is not None:
+            if kind == "session.step.started":
+                assistant_id = data.get("assistantMessageID")
+                if isinstance(assistant_id, str):
+                    interval["assistant_id"] = assistant_id
+                    interval["texts"] = {}
+                    interval["step_starts"].add(assistant_id)
+            elif kind == "session.inbox.delivered":
+                input_id = data.get("inboxID")
+                if isinstance(input_id, str):
+                    interval["delivered"].add(input_id)
+            elif kind == "session.compaction.started":
                 input_id = data.get("inputID")
                 interval["compaction_starts"].append(input_id if isinstance(input_id, str) else None)
-        elif kind in ("session.step.ended", "session.step.failed"):
-            if data.get("sessionID") != self.sid:
-                return
-            interval = next((item for item in reversed(self._busy) if item["end"] is None), None)
-            assistant_id = data.get("assistantMessageID")
-            if interval is not None and isinstance(assistant_id, str) and assistant_id in interval["step_starts"]:
-                interval["step_starts"].remove(assistant_id)
-                interval["usage"]["steps"] += 1
-                self._accumulate_usage(interval["usage"], data)
-        elif kind in ("session.compaction.ended", "session.compaction.failed"):
-            if data.get("sessionID") != self.sid:
-                return
-            interval = next((item for item in reversed(self._busy) if item["end"] is None), None)
-            input_id = data.get("inputID")
-            if interval is not None:
+            elif kind in ("session.step.ended", "session.step.failed"):
+                assistant_id = data.get("assistantMessageID")
+                if isinstance(assistant_id, str) and assistant_id in interval["step_starts"]:
+                    interval["step_starts"].remove(assistant_id)
+                    interval["usage"]["steps"] += 1
+                    self._accumulate_usage(interval["usage"], data)
+            elif kind in ("session.compaction.ended", "session.compaction.failed"):
+                input_id = data.get("inputID")
                 starts = interval["compaction_starts"]
                 terminal_input = input_id if isinstance(input_id, str) else None
                 if terminal_input is None:
@@ -530,19 +525,15 @@ class _NativeSession:
                     started_input = starts.pop(match)
                     owner_input = started_input or terminal_input
                     interval["compactions"].append({"input_id": owner_input, "data": dict(data)})
-        elif kind == "session.text.ended":
-            if data.get("sessionID") != self.sid:
-                return
-            interval = next((item for item in reversed(self._busy) if item["end"] is None), None)
-            ordinal = data.get("ordinal")
-            text = data.get("text")
-            if (
-                interval is not None
-                and data.get("assistantMessageID") == interval["assistant_id"]
-                and isinstance(ordinal, int)
-                and isinstance(text, str)
-            ):
-                interval["texts"][ordinal] = text
+            else:  # session.text.ended
+                ordinal = data.get("ordinal")
+                text = data.get("text")
+                if (
+                    data.get("assistantMessageID") == interval["assistant_id"]
+                    and isinstance(ordinal, int)
+                    and isinstance(text, str)
+                ):
+                    interval["texts"][ordinal] = text
         elif kind in (
             "session.execution.succeeded",
             "session.execution.failed",
@@ -710,9 +701,7 @@ class _NativeSession:
                 if _halt_budget.confirmation_deadline is not None:
                     local_timeout = max(0.001, _halt_budget.confirmation_deadline - time.monotonic())
             if self._owned is not None:
-                return await self._owned.kill_and_confirm(
-                    confirm_timeout=local_timeout, force_immediately=True
-                )
+                return await self._owned.kill_and_confirm(confirm_timeout=local_timeout)
             return await _kill_process_group(
                 self._proc.pid, confirm_timeout=local_timeout, force_immediately=True
             )
@@ -1046,9 +1035,8 @@ class OpenCodeEngine:
 
     """The `start/status/cancel/snapshot/restore` protocol fixed by contract §4."""
 
-    def __init__(self, *, transfer: ArchiveTransfer | None = None) -> None:
+    def __init__(self) -> None:
         self._sessions: dict[str, _NativeSession] = {}
-        self._transfer = transfer
 
     def _session_for(self, session_ref: str, home: Path, scratch: Path) -> _NativeSession:
         session = self._sessions.get(session_ref)
@@ -1111,7 +1099,6 @@ class OpenCodeEngine:
         scratch.mkdir(parents=True, exist_ok=True)
         fixture = to_fixture(
             invocation.public,
-            managed_agent=invocation.managed_agent,
             catalog=invocation.catalog,
             resolved_system_prompt=invocation.resolved_system_prompt,
         )
@@ -1173,7 +1160,7 @@ class OpenCodeEngine:
                     _await_native_readiness,
                     session,
                     wid=wid,
-                    managed_agent=invocation.managed_agent,
+                    managed_agent=MANAGED_AGENT,
                     required_mcp=required_mcp,
                     provider_id=provider_id,
                     model_id=model_id,
@@ -1209,7 +1196,7 @@ class OpenCodeEngine:
                     "/api/session",
                     json_body={
                         "title": f"ach-{invocation.invocation_id}",
-                        "agent": invocation.managed_agent,
+                        "agent": MANAGED_AGENT,
                         "model": {"providerID": provider_id, "id": model_id},
                         "location": {"directory": wid},
                     },
@@ -1248,15 +1235,15 @@ class OpenCodeEngine:
                 )
                 if status != 204:
                     raise NativeLaunchFailed(f"native model selection failed: {status} {body!r}")
-            if current_agent != invocation.managed_agent:
+            if current_agent != MANAGED_AGENT:
                 status, body = await setup_request(
                     "POST",
                     f"/api/session/{session.sid}/agent",
-                    json_body={"agent": invocation.managed_agent},
+                    json_body={"agent": MANAGED_AGENT},
                 )
                 if status != 204:
                     raise NativeLaunchFailed(f"native agent selection failed: {status} {body!r}")
-            if current_model != desired_model or current_agent != invocation.managed_agent:
+            if current_model != desired_model or current_agent != MANAGED_AGENT:
                 status, body = await setup_request("GET", f"/api/session/{session.sid}")
                 data = body.get("data") if isinstance(body, dict) else None
                 verified_model = data.get("model") if isinstance(data, dict) else None
@@ -1268,12 +1255,12 @@ class OpenCodeEngine:
                     or data["location"].get("directory") != wid
                     or not isinstance(verified_model, dict)
                     or (verified_model.get("providerID"), verified_model.get("id")) != desired_model
-                    or data.get("agent") != invocation.managed_agent
+                    or data.get("agent") != MANAGED_AGENT
                 ):
                     raise NativeLaunchFailed(f"native selection verification failed: {status} {body!r}")
             session._managed_fingerprint = fingerprint
             session._selected_provider_model = desired_model
-            session._selected_agent = invocation.managed_agent
+            session._selected_agent = MANAGED_AGENT
             session.config_version = invocation.public.config_version
         except BaseException:
             if check is not None:
@@ -1330,61 +1317,50 @@ class OpenCodeEngine:
         session.reconcile_from_baseline(state)
         return EngineReceipt(native_session_id=session.sid, input_id=input_id)
 
-    async def status(self, invocation_id: str) -> EngineOutcome:
+    def _find(self, invocation_id: str) -> tuple[_NativeSession, _InvocationState] | tuple[None, None]:
         for session in self._sessions.values():
-            state = session._invocations.get(invocation_id)
-            if state is not None:
-                return state.outcome
-        return "unknown"
+            if (state := session._invocations.get(invocation_id)) is not None:
+                return session, state
+        return None, None
 
     def last_progress(self, invocation_id: str) -> float | None:
         """Monotonic time of this invocation's last native progress event."""
-        for session in self._sessions.values():
-            state = session._invocations.get(invocation_id)
-            if state is not None:
-                return state.last_progress_at
-        return None
+        _, state = self._find(invocation_id)
+        return state.last_progress_at if state is not None else None
 
     def result(self, invocation_id: str) -> str | None:
         """Return retained text only after this invocation's settlement is confirmed."""
-        for session in self._sessions.values():
-            state = session._invocations.get(invocation_id)
-            if state is not None:
-                if not state.settlement_confirmed or state.outcome != "completed":
-                    return None
-                return state.result
-        return None
+        _, state = self._find(invocation_id)
+        if state is None or not state.settlement_confirmed or state.outcome != "completed":
+            return None
+        return state.result
 
     def error(self, invocation_id: str) -> str | None:
         """Return why a settled invocation did not complete."""
-        for session in self._sessions.values():
-            state = session._invocations.get(invocation_id)
-            if state is not None:
-                if not state.settlement_confirmed or state.outcome == "completed":
-                    return None
-                return state.error
-        return None
+        _, state = self._find(invocation_id)
+        if state is None or not state.settlement_confirmed or state.outcome == "completed":
+            return None
+        return state.error
 
     def usage(self, invocation_id: str) -> RunUsage | None:
         """Return only finite, owned usage after native settlement or a confirmed halt."""
-        for session in self._sessions.values():
-            state = session._invocations.get(invocation_id)
-            if state is None:
-                continue
-            confirmed = state.settlement_confirmed or (
-                session._confirmed_halted and state.outcome == "cancelled"
-            )
-            if not confirmed or state.outcome not in {"completed", "failed", "cancelled"}:
-                return None
-            if state.usage is not None:
-                return state.usage
-            if state.delivered_seq is None:
-                return None
-            for interval in session._busy:
-                if interval["start"] <= state.delivered_seq and (
-                    interval["end"] is None or state.delivered_seq <= interval["end"]
-                ):
-                    return session._usage_record(session._usage_for_interval(state, interval))
+        session, state = self._find(invocation_id)
+        if state is None:
+            return None
+        confirmed = state.settlement_confirmed or (
+            session._confirmed_halted and state.outcome == "cancelled"
+        )
+        if not confirmed or state.outcome not in {"completed", "failed", "cancelled"}:
+            return None
+        if state.usage is not None:
+            return state.usage
+        if state.delivered_seq is None:
+            return None
+        for interval in session._busy:
+            if interval["start"] <= state.delivered_seq and (
+                interval["end"] is None or state.delivered_seq <= interval["end"]
+            ):
+                return session._usage_record(session._usage_for_interval(state, interval))
         return None
 
     async def wait_settled(self, invocation_id: str) -> EngineOutcome:
@@ -1392,21 +1368,20 @@ class OpenCodeEngine:
         session-exclusivity hold (finding #3) waits on this rather than polling. A
         stream-derived candidate alone is not yet a safe settlement (review focus 3):
         `_confirm_settlement` additionally requires native wait204 and inbox absence."""
-        for session in self._sessions.values():
-            state = session._invocations.get(invocation_id)
-            if state is not None:
-                await state.settled.wait()
-                if state.observation_lost:
-                    # Never a safe settlement: the service layer must run its own
-                    # halt-confirming cleanup, not trust an unobserved "unknown".
-                    raise NativeLaunchFailed(
-                        f"event stream lost before invocation {invocation_id} settled",
-                        ambiguous=True,
-                    )
-                await self._confirm_settlement(session, state, invocation_id)
-                state.settlement_confirmed = True
-                return state.outcome
-        return "unknown"
+        session, state = self._find(invocation_id)
+        if state is None:
+            return "unknown"
+        await state.settled.wait()
+        if state.observation_lost:
+            # Never a safe settlement: the service layer must run its own
+            # halt-confirming cleanup, not trust an unobserved "unknown".
+            raise NativeLaunchFailed(
+                f"event stream lost before invocation {invocation_id} settled",
+                ambiguous=True,
+            )
+        await self._confirm_settlement(session, state, invocation_id)
+        state.settlement_confirmed = True
+        return state.outcome
 
     async def _confirm_settlement(
         self, session: _NativeSession, state: _InvocationState, invocation_id: str
@@ -1439,155 +1414,155 @@ class OpenCodeEngine:
             raise NativeLaunchFailed(
                 f"settlement wait did not confirm (status {wstatus})", ambiguous=True
             )
-        try:
-            istatus, ibody = await session.request(
-                "GET", f"/api/session/{session.sid}/inbox", timeout=CANCEL_REQUEST_TIMEOUT_SECONDS
-            )
-        except httpx.HTTPError as exc:
-            raise NativeLaunchFailed(f"settlement inbox check failed: {exc}", ambiguous=True) from exc
-        if istatus != 200:
-            raise NativeLaunchFailed(
-                f"settlement inbox check malformed: {istatus} {ibody!r}", ambiguous=True
-            )
-        ids = _parse_inbox_items(ibody, session_sid=session.sid)
-        if ids is None:
-            raise NativeLaunchFailed(
-                f"settlement inbox check malformed: {istatus} {ibody!r}", ambiguous=True
-            )
-        if state.input_id in ids:
+        if state.input_id in await self._inbox_ids(session):
             raise NativeLaunchFailed(
                 f"input {state.input_id} still pending at settlement", ambiguous=True
             )
 
+    @staticmethod
+    async def _inbox_ids(session: _NativeSession) -> list[str]:
+        """The ids native's inbox still holds. Raises an ambiguous `NativeLaunchFailed` when
+        the inbox cannot be read or is malformed: neither proves the input is gone."""
+        try:
+            status, body = await session.request(
+                "GET", f"/api/session/{session.sid}/inbox", timeout=CANCEL_REQUEST_TIMEOUT_SECONDS
+            )
+        except httpx.HTTPError as exc:
+            raise NativeLaunchFailed(f"settlement inbox check failed: {exc}", ambiguous=True) from exc
+        ids = _parse_inbox_items(body, session_sid=session.sid) if status == 200 else None
+        if ids is None:
+            raise NativeLaunchFailed(
+                f"settlement inbox check malformed: {status} {body!r}", ambiguous=True
+            )
+        return ids
+
     async def cancel(
         self, invocation_id: str, reason: str, *, _halt_budget: _HaltBudget | None = None
     ) -> None:
-        for session in self._sessions.values():
-            state = session._invocations.get(invocation_id)
-            if state is None:
-                continue
-            if state.error is None:
-                state.error = reason
-            # A caller supplying `_halt_budget` owns `cleanup_started_at`/`force_deadline`
-            # (the service's true cleanup-entry timestamp); a direct caller gets the same
-            # shape created fresh here (interfaces: "direct callers create the same budget
-            # at entry").
-            started_at = time.monotonic()
-            budget = _halt_budget or _HaltBudget(
-                cleanup_started_at=started_at, force_deadline=started_at + CANCEL_KILL_BOUND_SECONDS
-            )
-            kill_deadline = budget.force_deadline
-
-            async def _graceful() -> bool:
-                """Every acknowledgement is REQUIRED (R4): an interrupt failure, a
-                non-204 DELETE, or a non-204 wait each stop graceful cancellation right
-                there and fall through to the retained whole-session force halt below —
-                none of them may be silently skipped and treated as if it succeeded."""
-                if state.input_id is None:
-                    # Registered (R2) but never got far enough to have an owned inbox
-                    # item — nothing to interrupt/delete via HTTP; only a confirmed halt
-                    # of the whole session can prove this invocation safe.
-                    return session._confirmed_halted
-                if session.sid is not None and session.alive:
-                    try:
-                        istatus, ibody = await session.request(
-                            "POST",
-                            f"/api/session/{session.sid}/interrupt?resume=false",
-                            timeout=CANCEL_REQUEST_TIMEOUT_SECONDS,
-                        )
-                    except httpx.HTTPError as exc:
-                        state.error = f"interrupt request failed: {exc}"
-                        return False
-                    if istatus != 200 or not (
-                        isinstance(ibody, dict) and ibody.get("interrupted") is True
-                    ):
-                        state.error = f"interrupt not acknowledged: {istatus} {ibody!r}"
-                        return False
-                    if state.input_id is not None:
-                        try:
-                            dstatus, dbody = await session.request(
-                                "DELETE",
-                                f"/api/session/{session.sid}/inbox/{state.input_id}",
-                                timeout=CANCEL_REQUEST_TIMEOUT_SECONDS,
-                            )
-                        except httpx.HTTPError as exc:
-                            state.error = f"inbox delete failed: {exc}"
-                            return False
-                        if dstatus != 204:
-                            state.error = f"inbox delete not acknowledged: {dstatus} {dbody!r}"
-                            return False
-                    try:
-                        wstatus, wbody = await session.request(
-                            "POST",
-                            f"/api/experimental/session/{session.sid}/wait",
-                            timeout=CANCEL_REQUEST_TIMEOUT_SECONDS,
-                        )
-                    except httpx.HTTPError as exc:
-                        state.error = f"cancel wait failed: {exc}"
-                        return False
-                    if wstatus != 204:
-                        state.error = f"cancel wait not acknowledged: {wstatus} {wbody!r}"
-                        return False
-                await state.settled.wait()
-                return await self._confirm_no_pending_input(session, state)
-
-            # The force signal is armed independently of this coroutine's own ability to
-            # cancel `_graceful` (review focus 4: not a `wait_for`-cancellation of a
-            # possibly cancellation-resistant HTTP phase) — it fires on its own schedule
-            # even if `_graceful` never cooperates. Bounded observation uses `asyncio.wait`
-            # (never a `wait_for` that depends on cancelling a resistant coroutine).
-            force_task = session._arm_force(budget=budget)
-            graceful_task = asyncio.ensure_future(_graceful())
-            graceful_task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
-            remaining = max(0.0, kill_deadline - time.monotonic())
-            done, _pending = await asyncio.wait({graceful_task}, timeout=remaining)
-            graceful_finished = graceful_task in done
-            settled_cleanly = (
-                graceful_finished
-                and not graceful_task.cancelled()
-                and graceful_task.exception() is None
-                and graceful_task.result()
-            )
-            if not settled_cleanly:
-                if graceful_finished and session._force_trigger is not None:
-                    # A fast, definitive rejection: force now rather than waiting out the
-                    # rest of the independently-armed schedule.
-                    session._force_trigger.set()
-                confirmed = await force_task
-                if not confirmed:
-                    raise NativeLaunchFailed(
-                        f"owned native process group for {invocation_id} did not confirm exit"
-                    )
-                state.outcome = "cancelled"
-                state.settled.set()
-                # Contract §4: a cancelled process must be relaunched/restored before the
-                # next event, but terminal records remain queryable — `session.alive` is
-                # already False after a confirmed kill, which naturally forces
-                # `ensure_started()` to relaunch on the next Start for this session_ref;
-                # deleting the session object here previously made `status()` return
-                # "unknown" for a cancellation that had just been confirmed.
-            else:
-                if session._halt_task is None:
-                    # I4: the independent force never committed to an actual halt — safe
-                    # to disarm the still-pending timer on this HTTP/terminal evidence.
-                    if not force_task.done():
-                        force_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError, Exception):
-                            await force_task
-                else:
-                    # I4: a halt is already in flight or complete — its retained result is
-                    # the truth; never cancel an executing halt worker on HTTP/terminal
-                    # evidence alone. A confirmed halt means this generation actually was
-                    # force-stopped despite the racing graceful acknowledgement.
-                    confirmed = await session._halt_task
-                    if confirmed:
-                        state.outcome = "cancelled"
-                        state.settled.set()
-                        return
-                if state.outcome not in ("completed", "failed"):
-                    state.outcome = "cancelled"
-                state.settlement_confirmed = True
+        session, state = self._find(invocation_id)
+        if state is None:
             return
+        if state.error is None:
+            state.error = reason
+        # A caller supplying `_halt_budget` owns `cleanup_started_at`/`force_deadline`
+        # (the service's true cleanup-entry timestamp); a direct caller gets the same
+        # shape created fresh here (interfaces: "direct callers create the same budget
+        # at entry").
+        started_at = time.monotonic()
+        budget = _halt_budget or _HaltBudget(
+            cleanup_started_at=started_at, force_deadline=started_at + CANCEL_KILL_BOUND_SECONDS
+        )
+        kill_deadline = budget.force_deadline
+
+        async def _graceful() -> bool:
+            """Every acknowledgement is REQUIRED (R4): an interrupt failure, a
+            non-204 DELETE, or a non-204 wait each stop graceful cancellation right
+            there and fall through to the retained whole-session force halt below —
+            none of them may be silently skipped and treated as if it succeeded."""
+            if state.input_id is None:
+                # Registered (R2) but never got far enough to have an owned inbox
+                # item — nothing to interrupt/delete via HTTP; only a confirmed halt
+                # of the whole session can prove this invocation safe.
+                return session._confirmed_halted
+            if session.sid is not None and session.alive:
+                try:
+                    istatus, ibody = await session.request(
+                        "POST",
+                        f"/api/session/{session.sid}/interrupt?resume=false",
+                        timeout=CANCEL_REQUEST_TIMEOUT_SECONDS,
+                    )
+                except httpx.HTTPError as exc:
+                    state.error = f"interrupt request failed: {exc}"
+                    return False
+                if istatus != 200 or not (
+                    isinstance(ibody, dict) and ibody.get("interrupted") is True
+                ):
+                    state.error = f"interrupt not acknowledged: {istatus} {ibody!r}"
+                    return False
+                if state.input_id is not None:
+                    try:
+                        dstatus, dbody = await session.request(
+                            "DELETE",
+                            f"/api/session/{session.sid}/inbox/{state.input_id}",
+                            timeout=CANCEL_REQUEST_TIMEOUT_SECONDS,
+                        )
+                    except httpx.HTTPError as exc:
+                        state.error = f"inbox delete failed: {exc}"
+                        return False
+                    if dstatus != 204:
+                        state.error = f"inbox delete not acknowledged: {dstatus} {dbody!r}"
+                        return False
+                try:
+                    wstatus, wbody = await session.request(
+                        "POST",
+                        f"/api/experimental/session/{session.sid}/wait",
+                        timeout=CANCEL_REQUEST_TIMEOUT_SECONDS,
+                    )
+                except httpx.HTTPError as exc:
+                    state.error = f"cancel wait failed: {exc}"
+                    return False
+                if wstatus != 204:
+                    state.error = f"cancel wait not acknowledged: {wstatus} {wbody!r}"
+                    return False
+            await state.settled.wait()
+            return await self._confirm_no_pending_input(session, state)
+
+        # The force signal is armed independently of this coroutine's own ability to
+        # cancel `_graceful` (review focus 4: not a `wait_for`-cancellation of a
+        # possibly cancellation-resistant HTTP phase) — it fires on its own schedule
+        # even if `_graceful` never cooperates. Bounded observation uses `asyncio.wait`
+        # (never a `wait_for` that depends on cancelling a resistant coroutine).
+        force_task = session._arm_force(budget=budget)
+        graceful_task = asyncio.ensure_future(_graceful())
+        graceful_task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+        remaining = max(0.0, kill_deadline - time.monotonic())
+        done, _pending = await asyncio.wait({graceful_task}, timeout=remaining)
+        graceful_finished = graceful_task in done
+        settled_cleanly = (
+            graceful_finished
+            and not graceful_task.cancelled()
+            and graceful_task.exception() is None
+            and graceful_task.result()
+        )
+        if not settled_cleanly:
+            if graceful_finished and session._force_trigger is not None:
+                # A fast, definitive rejection: force now rather than waiting out the
+                # rest of the independently-armed schedule.
+                session._force_trigger.set()
+            confirmed = await force_task
+            if not confirmed:
+                raise NativeLaunchFailed(
+                    f"owned native process group for {invocation_id} did not confirm exit"
+                )
+            state.outcome = "cancelled"
+            state.settled.set()
+            # Contract §4: a cancelled process must be relaunched/restored before the
+            # next event, but terminal records remain queryable — `session.alive` is
+            # already False after a confirmed kill, which naturally forces
+            # `ensure_started()` to relaunch on the next Start for this session_ref;
+            # deleting the session object here previously lost the record of a
+            # cancellation that had just been confirmed.
+        else:
+            if session._halt_task is None:
+                # I4: the independent force never committed to an actual halt — safe
+                # to disarm the still-pending timer on this HTTP/terminal evidence.
+                if not force_task.done():
+                    force_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await force_task
+            else:
+                # I4: a halt is already in flight or complete — its retained result is
+                # the truth; never cancel an executing halt worker on HTTP/terminal
+                # evidence alone. A confirmed halt means this generation actually was
+                # force-stopped despite the racing graceful acknowledgement.
+                confirmed = await session._halt_task
+                if confirmed:
+                    state.outcome = "cancelled"
+                    state.settled.set()
+                    return
+            if state.outcome not in ("completed", "failed"):
+                state.outcome = "cancelled"
+            state.settlement_confirmed = True
 
     async def _confirm_no_pending_input(
         self, session: _NativeSession, state: _InvocationState
@@ -1603,53 +1578,21 @@ class OpenCodeEngine:
             # dead leader is not inbox proof unless it was a confirmed halt").
             return session._confirmed_halted
         try:
-            status, body = await session.request(
-                "GET",
-                f"/api/session/{session.sid}/inbox",
-                timeout=CANCEL_REQUEST_TIMEOUT_SECONDS,
-            )
-        except httpx.HTTPError:
-            return False
-        if status != 200:
-            return False
-        ids = _parse_inbox_items(body, session_sid=session.sid)
-        if ids is None:
-            # Malformed item (review focus 3/R5): never silently treated as a safe
+            return state.input_id not in await self._inbox_ids(session)
+        except NativeLaunchFailed:
+            # Unreadable or malformed (review focus 3/R5): never silently treated as a safe
             # non-match — the real endpoint returns the released `{data: [...]}`
             # envelope, not a bare top-level list.
             return False
-        return state.input_id not in ids
 
     async def snapshot(
         self, session_ref: str, *, agent: dict[str, str], workspace_ref: str, registry: dict[str, Any]
     ) -> SnapshotManifest:
-        session = self._sessions.get(session_ref)
-        if session is None or session.sid is None:
-            raise NativeLaunchFailed(f"no native session to snapshot for {session_ref}")
-        if session.alive:
-            raise NativeLaunchFailed(
-                "snapshot requires confirmed clean settlement; call suspend()/stdin-EOF first"
-            )
-        manifest = SnapshotManifest(
-            snapshot_version=SNAPSHOT_VERSION,
-            engine_family=self.family,
-            engine_package=ENGINE_PACKAGE,
-            engine_version=ENGINE_VERSION,
-            agent=agent,
-            workspace_ref=workspace_ref,
-            session_ref=session_ref,
-            native_session_id=session.sid,
-            workspace_path=str(registry.get("workspace_path", "")),
-            registry=registry,
+        return write_snapshot_manifest(
+            self, session_ref, package=ENGINE_PACKAGE, version=ENGINE_VERSION,
+            alive_error="snapshot requires confirmed clean settlement; call suspend()/stdin-EOF first",
+            agent=agent, workspace_ref=workspace_ref, registry=registry,
         )
-        # Registry lives alongside HOME, inside it — never in scratch, which contract §4
-        # explicitly excludes from the snapshot (it is pinned TMPDIR, outside the Workspace
-        # snapshot, and outside this one too).
-        registry_path = session.home / ".ach-registry.json"
-        registry_path.write_text(json.dumps(manifest.to_dict()), encoding="utf-8")
-        if self._transfer is not None:
-            manifest.archive_ref = await self._transfer.upload(session.home, session_ref=session_ref)
-        return manifest
 
     async def suspend(self, session_ref: str) -> bool:
         """Confirmed-clean-exit teardown before a snapshot (contract §6 `sessionSuspend`
@@ -1709,14 +1652,12 @@ class OpenCodeEngine:
         expected: dict[str, str],
         public: PublicConfig,
         engine_env: dict[str, str],
-        managed_agent: str = "build",
         home: Path | None = None,
         scratch: Path | None = None,
         restored_home: Path | None = None,
         in_place: bool = False,
-        deadline_at: datetime | None = None,
     ) -> None:
-        """Validate, download and install the HOME — never adopts archive metadata as
+        """Validate and install the HOME — never adopts archive metadata as
         destination authority (finding #11): every identity field is checked against an
         explicit `expected` destination and the archived payload is required. opencode is not
         launched here: the session's next `start` launches it and checks that it answers
@@ -1726,24 +1667,17 @@ class OpenCodeEngine:
         the running one (2.0.20 → 2.2.5 verified). With `in_place` the session's HOME already holds its state (persistence type
         volume): nothing is downloaded or staged.
         """
-        check_manifest(manifest, expected)
-        session = self._sessions.get(session_ref)
-        if session is None:
-            if home is None or scratch is None:
-                raise RestoreMismatch(f"no reserved session state to restore into for {session_ref}")
-            session = self._session_for(session_ref, home, scratch)
-        elif home is not None and session.home != home:
+        session = restore_target(self, session_ref, manifest, expected, home, scratch)
+        if home is not None and session.home != home:
             raise RestoreMismatch("reserved HOME path does not match the SessionRegistry")
         if session.alive:
             # A live process would keep its old HOME open and answer the sid probe itself;
             # the caller must stop/retire it first.
             raise RestoreMismatch(f"restore requires a stopped native process for {session_ref}")
-        if restored_home is None and manifest.archive_ref is None and not in_place:
+        if restored_home is None and not in_place:
             raise RestoreMismatch("restore requires an archived payload; no bare metadata adoption")
         if restored_home is not None and not restored_home.is_dir():
             raise RestoreMismatch("staged HOME payload does not exist")
-        if restored_home is None and self._transfer is not None and not in_place:
-            await self._transfer.download(manifest.archive_ref, dest=session.home)
 
         previous_home = install_restored_home(session.home, restored_home) if restored_home is not None else None
         if previous_home is not None:

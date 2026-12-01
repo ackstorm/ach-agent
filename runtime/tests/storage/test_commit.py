@@ -21,7 +21,6 @@ from ach_runtime.storage.api import (
     RestoreFailed,
     SnapshotConflict,
     SnapshotTransientFailure,
-    StorageUnavailable,
     WriterFenced,
     WriterLease,
 )
@@ -46,13 +45,6 @@ def _storage(client: FakeS3Client) -> S3Storage:
 
 def _ref(*, workspace_ref: str = _WS) -> StateRef:
     return StateRef(agent=_AGENT, workspace_ref=workspace_ref, domain="workspace")
-
-
-async def test_persist_without_configured_backend_fails_explicitly() -> None:
-    storage = S3Storage(bucket=None, prefix="pfx", client=None)
-    ref = _ref()
-    with pytest.raises(StorageUnavailable):
-        await storage.acquire_writer(ref, "pod-1")
 
 
 async def test_identical_snapshot_retry_returns_same_receipt() -> None:

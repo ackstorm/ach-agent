@@ -175,7 +175,7 @@ catalog = {
     "mcp": {},
     "memoryToolsSpec": "use memory",
 }
-print(json.dumps(to_fixture(public, managed_agent="build", catalog=catalog)))
+print(json.dumps(to_fixture(public, catalog=catalog)))
 `
   const python = process.env.PYTHON ?? "python3"
   const fixture = JSON.parse(execFileSync(python, ["-c", script], {

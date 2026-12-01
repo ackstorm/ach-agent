@@ -281,11 +281,9 @@ async def test_direct_kill_caps_confirm_timeout_at_five_seconds(tmp_path: Path, 
     captured: list[float] = []
     original = _OwnedProcessGroup.kill_and_confirm
 
-    async def _spy(self, *, confirm_timeout: float, force_immediately: bool = False) -> bool:
+    async def _spy(self, *, confirm_timeout: float) -> bool:
         captured.append(confirm_timeout)
-        return await original(
-            self, confirm_timeout=confirm_timeout, force_immediately=force_immediately
-        )
+        return await original(self, confirm_timeout=confirm_timeout)
 
     monkeypatch.setattr(_OwnedProcessGroup, "kill_and_confirm", _spy)
     confirmed = await asyncio.wait_for(session._kill(confirm_timeout=1000.0), timeout=10.0)

@@ -470,8 +470,8 @@ The callback continues the session that started the job only if both runs use th
 session key (`routing.workspaceKey` and `routing.sessionKey` on both channels), and only while the
 session is open (`workspace.session.idleTimeoutSeconds`) or, with `persistence: s3` or `volume`, saved.
 
-A cron tick checks. A `cron` channel plus a `hooks.sessionStart` script that checks the job: exit 78 skips
-the tick with no model call, exit 0 runs the agent with the script's stdout appended to the prompt. Every
+A cron tick checks. A `cron` channel plus a `hooks.sessionStart` script that checks the job: exit 78 with
+no output skips the tick with no model call (with output, that output is the run's answer), exit 0 runs the agent with the script's stdout appended to the prompt. Every
 cron tick is a new session, so the hook runs on each one. Hooks are per Agent, so the script must exit 0
 for the other channels (`$ACH_CHANNEL` names the channel). It runs in the sandbox with no Secret
 (`engine.forwardEnv` takes literal values only), so it fits a status the job publishes without a

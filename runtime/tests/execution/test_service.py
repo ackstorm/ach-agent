@@ -385,6 +385,26 @@ async def test_session_start_exit_78_skips_the_engine(tmp_path, public_config_fi
     assert not service._sessions.get_or_create("se" * 16).started
 
 
+async def test_session_start_exit_78_with_stdout_answers_without_the_engine(tmp_path, public_config_fixture):
+    service, engine = _service(tmp_path, public_config_fixture)
+    service.configure(_with_session_start(public_config_fixture, "echo '  the answer  '; exit 78"))
+    await service.start(_request(public_config_fixture.config_version))
+    status = await service.status("inv-1")
+    assert status.state == "completed"
+    assert status.result["text"] == "the answer"
+    assert status.result["reporting"]["duration_ms"] >= 0
+    assert engine.start_calls == []
+
+
+async def test_session_start_reads_the_prompt_on_stdin(tmp_path, public_config_fixture):
+    service, _ = _service(tmp_path, public_config_fixture)
+    service.configure(_with_session_start(public_config_fixture, 'printf "drew: "; cat; exit 78'))
+    await service.start(_request(public_config_fixture.config_version))
+    status = await service.status("inv-1")
+    assert status.state == "completed"
+    assert status.result["text"] == "drew: do the thing"
+
+
 async def test_session_start_stdout_is_appended_to_the_prompt(tmp_path, public_config_fixture):
     prompts: list[str] = []
 
@@ -430,7 +450,11 @@ async def test_session_start_env_and_cwd(tmp_path, public_config_fixture):
     script = 'env > "$ACH_WORKSPACE/env.txt"; pwd > "$ACH_WORKSPACE/cwd.txt"'
     service.configure(
         _with_session_start(public_config_fixture, script),
-        catalog={"mcp": {"mcp-k8sgpt-ro": {"url": "http://facade/mcp/x", "headers": {"x-ach-facade-token": "tok"}}}},
+        catalog={
+            "mcp": {"mcp-k8sgpt-ro": {"url": "http://facade/mcp/x", "headers": {"x-ach-facade-token": "tok"}}},
+            "providers": {public_config_fixture.model.type: {
+                "baseURL": "http://facade/model/v1", "headers": {"x-ach-facade-token": "tok"}}},
+        },
     )
     await service.start(_request(public_config_fixture.config_version))
     env = dict(
@@ -444,6 +468,9 @@ async def test_session_start_env_and_cwd(tmp_path, public_config_fixture):
     assert env["ACH_SESSION_KEY"] == "sk"
     assert json.loads(env["ACH_MCP_URLS"]) == {"mcp-k8sgpt-ro": "http://facade/mcp/x"}
     assert json.loads(env["ACH_MCP_HEADERS"]) == {"mcp-k8sgpt-ro": {"x-ach-facade-token": "tok"}}
+    assert env["ACH_MODEL_URL"] == "http://facade/model/v1"
+    assert json.loads(env["ACH_MODEL_HEADERS"]) == {"x-ach-facade-token": "tok"}
+    assert env["ACH_MODEL_NAME"] == public_config_fixture.model.name
     session_home = service._sessions.get_or_create("se" * 16).home
     assert (workspace / "cwd.txt").read_text().strip() == str(session_home)
 
@@ -646,7 +673,7 @@ async def test_cancel_stops_preparing_owner_before_prompt_submission(
         )
         service.configure(public)
 
-        async def _blocking_hook(hook, *, cwd, env, timeout_seconds=None):
+        async def _blocking_hook(hook, *, cwd, env, timeout_seconds=None, stdin=None):
             entered.set()
             try:
                 await permit.wait()
@@ -1718,7 +1745,7 @@ async def test_original_watchdog_claims_cleanup_despite_cancellation_resistant_o
 
         resisted_once = False
 
-        async def _resistant_hook(hook, *, cwd, env, timeout_seconds=None):
+        async def _resistant_hook(hook, *, cwd, env, timeout_seconds=None, stdin=None):
             nonlocal resisted_once
             if resisted_once:
                 return
@@ -1804,7 +1831,7 @@ async def test_release_waits_for_owner_join_not_just_engine_cancel(
 
     resisted_once = False
 
-    async def _resistant_hook(hook, *, cwd, env, timeout_seconds=None):
+    async def _resistant_hook(hook, *, cwd, env, timeout_seconds=None, stdin=None):
         nonlocal resisted_once
         if resisted_once:
             return

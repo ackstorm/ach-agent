@@ -413,6 +413,7 @@ class ExecutionService:
                 gate = await run_gate_hook(
                     hook, cwd=session.home, env=env,
                     timeout_seconds=min(float(hook.timeout_seconds), _remaining_seconds(deadline)),
+                    stdin=request.prompt.encode(),
                 )
         except SessionHookFailed as exc:
             self._finish_without_engine(inv, "failed", f"sessionStart {exc}")
@@ -441,7 +442,11 @@ class ExecutionService:
         send_request = request
         if gate is not None:
             if gate.returncode == SKIP_EXIT_CODE:
-                self._finish_without_engine(inv, "skipped", None)
+                # What the gate printed is the run's answer: it completes without the engine.
+                answer = gate.stdout.strip()
+                if answer:
+                    inv.result = {"text": answer}
+                self._finish_without_engine(inv, "completed" if answer else "skipped", None)
                 return
             if gate.returncode != 0:
                 self._finish_without_engine(
@@ -568,11 +573,13 @@ class ExecutionService:
         self, public: PublicConfig, catalog: dict[str, Any] | None, extra: dict[str, str]
     ) -> dict[str, str]:
         """Environment for lifecycle hook scripts: the approved engine env plus what a
-        deterministic step needs — the workspace path and this pod's MCP facade URLs and
-        headers (`ach-mcp`). The headers carry the workspace facade token, the same
+        deterministic step needs — the workspace path, this pod's MCP facade URLs and
+        headers (`ach-mcp`), and the model facade (`ACH_MODEL_URL`, `ACH_MODEL_HEADERS`,
+        `ACH_MODEL_NAME`). The headers carry the workspace facade token, the same
         credential the engine already holds; hook errors are redacted with
         `redact_facade_tokens`."""
         mcp = (catalog or {}).get("mcp") or {}
+        provider = ((catalog or {}).get("providers") or {}).get(public.model.type) or {}
         servers = {
             name: entry
             for name, entry in mcp.items()
@@ -586,6 +593,9 @@ class ExecutionService:
         env["ACH_MCP_HEADERS"] = json.dumps(
             {n: e.get("headers") or {} for n, e in servers.items()}, sort_keys=True
         )
+        env["ACH_MODEL_URL"] = provider.get("baseURL") or ""
+        env["ACH_MODEL_HEADERS"] = json.dumps(provider.get("headers") or {}, sort_keys=True)
+        env["ACH_MODEL_NAME"] = public.model.name
         env.update(extra)
         return env
 

@@ -428,9 +428,10 @@ type HooksSpec struct {
 	// raises the alarm workspace_stop_failed. Requires ach-runtime >= 0.1.13.
 	// +optional
 	WorkspaceStop *HookSpec `json:"workspaceStop,omitempty"`
-	// SessionStart runs once per new session, after the handoff and before the first turn.
-	// It is a run gate: exit 0 appends its stdout to the prompt, exit 78 skips the run
-	// without an engine call, and any other non-zero exit fails the invocation.
+	// SessionStart runs once per new session, after the handoff and before the first turn,
+	// with the invocation's rendered prompt on stdin. It is a run gate: exit 0 appends its stdout to the prompt, exit 78 ends the run
+	// without an engine call (its stdout, when any, is the run's answer), and any other
+	// non-zero exit fails the invocation.
 	// +optional
 	SessionStart *HookSpec `json:"sessionStart,omitempty"`
 	// SessionRestore runs once each time a session is restored from a snapshot (contract §6).

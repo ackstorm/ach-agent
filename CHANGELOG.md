@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Hook scripts get the model facade: `ACH_MODEL_URL`, `ACH_MODEL_HEADERS` and `ACH_MODEL_NAME`, beside `ACH_MCP_URLS`
+  and `ACH_MCP_HEADERS`. A hook can call the Agent's model as the agent, with no credential of its own.
+- A `sessionStart` hook that exits 78 and prints something answers the run with that output: the run ends
+  `completed` without an engine call. With no output it is still `skipped`.
+- `sessionStart` reads the invocation's rendered prompt (the channel's prompt template applied) on stdin, as
+  `webhook-script` reads its payload. A hook that does not read stdin is unaffected.
+
 ## [0.8.16] - 2026-11-30
 
 ### Fixed

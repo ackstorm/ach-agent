@@ -206,7 +206,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish-chart:
-    needs: [parse-release, runtime-ci, operator-ci, claim-tag]
+    # After the images: Flux tracks 0.8.x and rolls a published chart within minutes, so a chart
+    # published first points the cluster at images that do not exist yet (ImagePullBackOff).
+    needs: [parse-release, runtime-ci, operator-ci, claim-tag, publish-images]
     runs-on: ubuntu-latest
     permissions:
       contents: read

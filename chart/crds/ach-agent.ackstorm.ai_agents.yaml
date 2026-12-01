@@ -331,10 +331,8 @@ spec:
                       type: object
                     handoff:
                       description: |-
-                        Handoff runs in the harness, in an empty directory; its output wholesale-replaces the
-                        session workspace's handoff/ (content-agnostic — a repo clone, a DB extract, arbitrary
-                        files). It runs every invocation; for per-session files set
-                        routing.workspaceKey: session. Valid for every channel type.
+                        Handoff is the old form: refused by the operator (reason RemovedFields), deleted in the
+                        next release. Use hooks.runStart.control with files: handoff.
                       properties:
                         destination:
                           description: |-
@@ -355,9 +353,7 @@ spec:
                           type: array
                           x-kubernetes-list-type: set
                         script:
-                          description: |-
-                            Script is the static /bin/sh program. Lifecycle hooks feed it to `sh -eu -s`;
-                            webhook-script uses `sh -eu -c` so stdin remains available for webhook JSON.
+                          description: Script is the static /bin/sh program.
                           minLength: 1
                           type: string
                         timeoutSeconds:
@@ -600,9 +596,9 @@ spec:
                       type: object
                     script:
                       description: |-
-                        Script is the deterministic handler for type=webhook-script. The normalized webhook
-                        JSON is passed on stdin; the harness never invokes the agent engine. Its workspace is
-                        temporary and removed after each event.
+                        Script is the old type=webhook-script handler: refused by the operator (reason
+                        RemovedFields), deleted in the next release. Use type webhook with
+                        hooks.runStart.control.
                       properties:
                         forwardEnv:
                           description: |-
@@ -615,9 +611,7 @@ spec:
                           type: array
                           x-kubernetes-list-type: set
                         script:
-                          description: |-
-                            Script is the static /bin/sh program. Lifecycle hooks feed it to `sh -eu -s`;
-                            webhook-script uses `sh -eu -c` so stdin remains available for webhook JSON.
+                          description: Script is the static /bin/sh program.
                           minLength: 1
                           type: string
                         timeoutSeconds:
@@ -638,6 +632,8 @@ spec:
                       - generic
                       type: string
                     type:
+                      description: 'Type webhook-script is the old form: refused by
+                        the operator (reason RemovedFields).'
                       enum:
                       - webhook
                       - webhook-script
@@ -647,8 +643,7 @@ spec:
                       - openai
                       type: string
                     webhook:
-                      description: WebhookSpec configures webhook ingress for model
-                        and deterministic-script channels.
+                      description: WebhookSpec configures webhook ingress.
                       properties:
                         auth:
                           description: 'WebhookAuthSpec configures webhook auth (config:
@@ -719,7 +714,7 @@ spec:
                           description: |-
                             TriggerUsers is an actor allowlist: only these GitLab usernames may trigger
                             the handler. Omit → any author triggers. System events without a username are
-                            rejected when this list is set, so webhook-script registrars should omit it.
+                            rejected when this list is set, so a channel taking project events should omit it.
                             GitLab source only; ignored for github/generic.
                           items:
                             type: string
@@ -801,10 +796,8 @@ spec:
                     x-kubernetes-list-type: set
                   forwardEnv:
                     description: |-
-                      ForwardEnv selects literal-valued names from the merged env to the engine subprocess
-                      (contract §5). Only literal values are permitted — a name resolving to a secretKeyRef,
-                      a reserved name or a name absent from the merged env is a configuration error
-                      (agentrender.Render), not a silent drop.
+                      ForwardEnv is the old form: refused by the operator (reason RemovedFields), deleted in
+                      the next release. Use sandbox.forwardEnv.
                     items:
                       type: string
                     type: array
@@ -1081,7 +1074,8 @@ spec:
               hooks:
                 description: |-
                   Hooks are agent-level workspace and session lifecycle hooks, run inside the sandbox
-                  with only engine.forwardEnv variables.
+                  with only sandbox.forwardEnv variables and the facades. Per-event hooks live on the
+                  channel: channels[].hooks.runStart.
                 properties:
                   sessionRestore:
                     description: |-
@@ -1124,9 +1118,8 @@ spec:
                       rule: has(self.script) != has(self.sandbox)
                   sessionStart:
                     description: |-
-                      SessionStart runs once per new session, after the handoff and before the first turn,
-                      with the invocation's rendered prompt on stdin. It is a run gate: exit 0 appends its stdout to the prompt, exit 78 ends the run
-                      without an engine call (its stdout, when any, is the run's answer), and any other
+                      SessionStart runs once per new session, after the handoff files are installed and
+                      before runStart.sandbox. It reads an empty stdin, its stdout is only logged, and a
                       non-zero exit fails the invocation.
                     properties:
                       sandbox:
@@ -1797,7 +1790,7 @@ spec:
                     description: |-
                       MaxConcurrentSessions bounds the live sessions in a Workspace: running ones and idle
                       ones whose engine is still up. A session that needs room closes the longest-idle one.
-                      A handoff with a shared destination requires this to be 1 (contract §6).
+                      A channel with hooks.runStart.control.files: handoff requires this to be 1.
                     format: int64
                     minimum: 1
                     type: integer
@@ -1863,8 +1856,8 @@ spec:
                       idleTimeoutSeconds:
                         description: |-
                           IdleTimeoutSeconds saves and closes a session this long after its last run; 0 does it
-                          as soon as the run ends. Unset, it depends on the channel of that run: 0 for cron and
-                          webhook-script, 60 for the others.
+                          as soon as the run ends. Unset, it depends on the channel of that run: 0 for cron, 60
+                          for the others.
                         format: int64
                         minimum: 0
                         type: integer

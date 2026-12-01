@@ -53,9 +53,10 @@ removed container, so the next `ach-agent run` starts a new one.
 ## One request
 
 `ach-agent run --event "<request>"` (or `--event @request.txt`) sends one request in place of the warm-up turn,
-prints the agent's final reply on stdout and exits: 0 when the run completes, 1 when it fails or the agent
-cannot start (the error and the log tail go to stderr), 2 on a usage error. No TUI opens and no TTY is
-needed. The request reaches the agent as a webhook message, not through an A2A channel. `limits` apply.
+prints the agent's final reply on stdout and exits. It exits 0 when the run completes, and also when a
+`runStart` hook skips the request (nothing printed). It exits 1 when the run fails or the agent cannot start
+(the error and the log tail go to stderr), and 2 on a usage error. No TUI opens and no TTY is needed. The
+request reaches the agent as a webhook message, not through an A2A channel. `limits` apply.
 
 ## Promote
 
@@ -81,7 +82,8 @@ spec:                                  # any Agent CR spec field
 under `spec.ach` and `capabilityServer: ach` set. A manifest with no `ach:` gets `model`, `mcpServers` and `skills`
 under `spec.standalone` and `capabilityServer: standalone`, and needs no `spec.ach` in `deploy.yaml`. It
 drops `ach.profile`, turns each `{env: NAME}` header into a `secretKeyRef`, and inlines a `prompt.system`
-file as text. A field set in both files is an error. No environment variable is read, so no secret value
+file as text. It copies the lifecycle moments of `hooks` to `spec.hooks` and leaves `hooks.runStart` out: in
+the CR it belongs on a channel, so set it on the channel in `deploy.yaml`. A field set in both files is an error. No environment variable is read, so no secret value
 is printed. Validate the result with `kubectl apply --dry-run=server -f -`, or without a cluster as
 [install.md](install.md#6-a-standalone-agent) shows.
 
@@ -114,6 +116,10 @@ filter:                        # optional
     mcpServers: [mcp-slack]
     tools: [zoho_desk_delete_ticket]
 engine: {type: opencode, denyTools: [question]}   # optional
+hooks:                         # optional: the Agent CR's hooks, plus runStart for run's own channel
+  workspaceStart: {sandbox: {script: "npm ci"}}
+  runStart:
+    sandbox: {script: ./precheck.sh, stdout: prompt, "on": {"0": continue, "78": skip}}
 ```
 
 Without `ach:` the agent is standalone: it calls the model endpoint directly and has only the
@@ -224,6 +230,13 @@ internal defaults of `run`. `limits.maxSteps` caps the engine steps of one turn:
 disables tools and the turn ends without a reply (pi: see Engines), so a long task (a report, a multi-deck edit) needs
 a higher value, e.g. `limits: {maxSteps: 400, maxInvocationSeconds: 3600}`. There are no channels:
 paste what a channel would send into the TUI.
+
+`hooks` takes the lifecycle moments of the Agent CR and `runStart: {control, sandbox}`. That runStart
+applies to `run`'s own channel: the warm-up turn, `--event`, and nothing typed in the TUI. Each field
+works as in [install.md](install.md#hooks). Both places run in the one container. A `control` hook gets
+only the runtime's `ACH_*` variables: the manifest has no `env` and no `sandbox.forwardEnv`. Integer
+`"on"` keys are read as strings, and a bare `on:` is read as `"on"`. A warm-up turn that a hook answers
+or skips leaves no session, so `run` prints that and exits 0 without a TUI.
 
 ## Engines
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 import base64
 from collections.abc import AsyncIterator, Awaitable, Callable
 from copy import deepcopy
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import BlobResourceContents, EmbeddedResource
@@ -23,11 +23,13 @@ from ach_runtime.storage.api import (
     ArtifactProducer,
     ArtifactReadReceipt,
     ArtifactReceipt,
-    Storage,
     StorageUnavailable,
 )
 from ach_runtime.storage.refs import StateRef
 from ach_runtime.facades.memory import guarded_mcp_app
+
+if TYPE_CHECKING:
+    from ach_runtime.storage.s3 import S3Storage
 
 
 class ArtifactOperations:
@@ -36,7 +38,7 @@ class ArtifactOperations:
     def __init__(
         self,
         *,
-        storage: Storage | None,
+        storage: S3Storage | None,
         owner: StateRef,
         producer: ArtifactProducer,
         policy: ArtifactsBlock,
@@ -59,7 +61,7 @@ class ArtifactOperations:
         if claim != self._workspace_name:
             raise WorkspaceAuthenticationFailed(claim)
 
-    def _require_enabled_storage(self) -> Storage:
+    def _require_enabled_storage(self) -> S3Storage:
         if not self._policy.enabled:
             raise ArtifactDisabled("artifact operations are disabled")
         if self._storage is None:

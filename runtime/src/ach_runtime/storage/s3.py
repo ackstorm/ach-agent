@@ -122,12 +122,9 @@ def _is_snapshot_transient(exc: BaseException) -> bool:
     )
 
 
-def _hash_file(path: Path, *, block_size: int = _DOWNLOAD_CHUNK_BYTES) -> str:
-    digest = hashlib.sha256()
+def _hash_file(path: Path) -> str:
     with path.open("rb") as fh:
-        while chunk := fh.read(block_size):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def _new_staging_path() -> Path:

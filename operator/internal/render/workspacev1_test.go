@@ -75,11 +75,11 @@ func gitlabPRReviewerAgent() (filter *v1.FilterSpec, engine *v1.EngineSpec, limi
 	}}
 	env = []corev1.EnvVar{{Name: "OPENCODE_ENABLE_EXA", Value: "true"}}
 	engine = &v1.EngineSpec{
-		ForwardEnv: []string{"OPENCODE_ENABLE_EXA"}, StartupTimeoutSeconds: ptr(int64(60)),
-		Compaction: &v1.CompactionSpec{Auto: ptr(true), Keep: &v1.CompactionKeepSpec{Tokens: ptr(int64(8000))}, Buffer: ptr(int64(20000))},
+		StartupTimeoutSeconds: ptr(int64(60)),
+		Compaction:            &v1.CompactionSpec{Auto: ptr(true), Keep: &v1.CompactionKeepSpec{Tokens: ptr(int64(8000))}, Buffer: ptr(int64(20000))},
 	}
 	limits = &v1.LimitsSpec{
-		MaxActiveWorkspaces: ptr(int64(4)), MaxConcurrentInvocations: ptr(int64(4)), MaxConcurrentScripts: ptr(int64(2)),
+		MaxActiveWorkspaces: ptr(int64(4)), MaxConcurrentInvocations: ptr(int64(4)),
 		MaxInvocationSeconds: ptr(int64(900)), MaxQueuedTotal: ptr(int64(100)), IdempotencyWindowSeconds: ptr(int64(3600)), MaxSteps: ptr(int64(30)),
 	}
 	workspace = &v1.WorkspaceSpec{
@@ -111,28 +111,22 @@ func gitlabPRReviewerAgent() (filter *v1.FilterSpec, engine *v1.EngineSpec, limi
 func TestWorkspaceV1_EngineBlockMatchesFixture(t *testing.T) {
 	_, engine, _, _, _, env, _ := gitlabPRReviewerAgent()
 	// The fixture's agent-level literal env is GITLAB_REPO_BASEURL, not forwarded;
-	// only OPENCODE_ENABLE_EXA is in forwardEnv (matching the binding example).
-	env = append(env, corev1.EnvVar{Name: "GITLAB_REPO_BASEURL", Value: "https://git.ackstorm.com"})
-	got, err := RenderEngineV1(engine, env)
+	// only OPENCODE_ENABLE_EXA is in sandbox.forwardEnv (matching the binding example).
+	profile, agent := minimalFixture()
+	profile.Spec.Sandbox.ForwardEnv = []string{"OPENCODE_ENABLE_EXA"}
+	agent.Spec.Engine = engine
+	agent.Spec.Env = append(env, corev1.EnvVar{Name: "GITLAB_REPO_BASEURL", Value: "https://git.ackstorm.com"})
+	cfg, _, err := Render(ResolveProfile(profile, agent))
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertJSONEqual(t, got, "engine")
-}
-
-func TestWorkspaceV1_EngineBlock_RejectsSecretForwardEnv(t *testing.T) {
-	_, engine, _, _, _, _, _ := gitlabPRReviewerAgent()
-	engine.ForwardEnv = []string{"SECRET_VAR"}
-	env := []corev1.EnvVar{{Name: "SECRET_VAR", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s"}, Key: "k"}}}}
-	if _, err := RenderEngineV1(engine, env); err == nil {
-		t.Fatal("expected rejection of a secretKeyRef-sourced engine.forwardEnv name")
-	}
+	assertJSONEqual(t, cfg.Engine, "engine")
 }
 
 func TestWorkspaceV1_EngineBlock_RequiresCompaction(t *testing.T) {
-	_, engine, _, _, _, env, _ := gitlabPRReviewerAgent()
+	_, engine, _, _, _, _, _ := gitlabPRReviewerAgent()
 	engine.Compaction = nil
-	if _, err := RenderEngineV1(engine, env); err == nil {
+	if _, err := RenderEngineV1(engine); err == nil {
 		t.Fatal("expected rejection: compaction is required on the wire with no harness default published")
 	}
 }
@@ -146,8 +140,7 @@ func TestWorkspaceV1_LimitsBlockMatchesFixture(t *testing.T) {
 	assertJSONEqual(t, got, "limits")
 }
 
-// TestWorkspaceV1_LimitsBlock_NilBlockRejected: the wire-required subfields (all but
-// maxConcurrentScripts) are CRD-required non-pointer fields now — admission, not this
+// TestWorkspaceV1_LimitsBlock_NilBlockRejected: the wire-required subfields are CRD-required non-pointer fields now — admission, not this
 // function, rejects a LimitsSpec missing one. Only "no block at all" remains for
 // RenderLimitsV1 itself to catch.
 func TestWorkspaceV1_LimitsBlock_NilBlockRejected(t *testing.T) {
@@ -305,14 +298,6 @@ func TestRenderFilterV1_InstructionsRenderOnlyWhenSet(t *testing.T) {
 	}
 }
 
-// TestRenderScriptV1_MissingForwardEnvNameErrors is the script-channel counterpart.
-func TestRenderScriptV1_MissingForwardEnvNameErrors(t *testing.T) {
-	ch := &v1.ChannelSpec{Name: "c", Script: &v1.PrepareSpec{Script: "true", ForwardEnv: []string{"MISSING"}}}
-	if _, err := RenderScriptV1(ch, nil); err == nil {
-		t.Fatal("expected rejection of a forwardEnv name absent from the merged environment")
-	}
-}
-
 func TestWorkspaceV1_HooksBlock_AllThreeKeysAlwaysPresent(t *testing.T) {
 	got := RenderHooksV1(nil)
 	b, err := json.Marshal(got)
@@ -343,7 +328,6 @@ func TestWorkspaceV1_PartialOverrides(t *testing.T) {
 	t.Run("maxSteps override inherits the other finite limits", testPartialLimits)
 	t.Run("persistence block replaces the profile's whole", testPartialPersistence)
 	t.Run("enabled false inherits retentionDays (artifacts)", testPartialArtifacts)
-	t.Run("empty forwardEnv selection clears inherited exposure", testPartialForwardEnv)
 	t.Run("session override preserves workspace and session siblings", testPartialSession)
 	t.Run("per-name whole-EnvVar replacement", testPartialEnvIdentity)
 }
@@ -386,31 +370,12 @@ func testPartialArtifacts(t *testing.T) {
 	}
 }
 
-func testPartialForwardEnv(t *testing.T) {
-	profile := &v1.EngineSpec{
-		ForwardEnv: []string{"HTTPS_PROXY"},
-		Compaction: &v1.CompactionSpec{Auto: ptr(true), Keep: &v1.CompactionKeepSpec{Tokens: ptr(int64(8000))}, Buffer: ptr(int64(20000))},
-	}
-	agent := &v1.EngineSpec{ForwardEnv: []string{}}
-	resolved := ResolveEngine(agent, profile)
-	if len(resolved.ForwardEnv) != 0 {
-		t.Fatalf("ForwardEnv = %v, want explicit empty override to clear the inherited HTTPS_PROXY selection", resolved.ForwardEnv)
-	}
-	got, err := RenderEngineV1(resolved, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Env) != 0 {
-		t.Fatalf("engine.env = %v, want empty — nothing forwarded", got.Env)
-	}
-}
-
 func TestWorkspaceV1_EngineBlock_DenyTools(t *testing.T) {
 	engine := &v1.EngineSpec{
 		Compaction: &v1.CompactionSpec{Auto: ptr(true), Keep: &v1.CompactionKeepSpec{Tokens: ptr(int64(8000))}, Buffer: ptr(int64(20000))},
 	}
 	render := func() string {
-		b, err := RenderEngineV1(engine, nil)
+		b, err := RenderEngineV1(engine)
 		if err != nil {
 			t.Fatal(err)
 		}

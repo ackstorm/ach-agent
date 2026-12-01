@@ -372,7 +372,7 @@ The schema is the v1 `workspace-v1` schema, with these changes:
 | `infrastructure.execution.facadeEndpoint` | Moves to `infrastructure.facadeEndpoint`. Required for `control`; optional for `agent`, where it defaults to loopback. |
 | `agent.namespace`, `agent.uid` | Same shape, host-neutral meaning (3.1). The rule that the execution service account equals `ach-execution-<uid>` is dropped. |
 | Bootstrap document | Becomes `bootstrapVersion: "workspace-v3"`, and `controlEndpoint` is removed. The runtime produces it inside `launch.env` as `ACH_BOOTSTRAP_JSON` (5.5); the host no longer renders it. |
-| `channels[].retryLostRuns` | Optional boolean, default `true`, forbidden on `webhook-script`. `false` turns off the retry or resume of a run lost with its sandbox or broken by a control restart (v1 §3). |
+| `channels[].retryLostRuns` | Optional boolean, default `true`. `false` turns off the retry or resume of a run lost with its sandbox or broken by a control restart (v1 §3). |
 | `workspace.readyTimeoutSeconds` | New, optional, default 30. How long a new execution unit has to become ready (placement, health probe) before activation fails; also bounds adoption and recovery starts. Hosts with slow starts (sandboxes that pull images) raise it. |
 
 These changes ship as `schemaVersion: "workspace-v3"`.

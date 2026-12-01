@@ -47,13 +47,6 @@ def _routed(event_id: str, *, channel: str = "ch", workspace_key: str = "ws1", s
     )
 
 
-def _script_event(event_id: str, *, channel: str = "script", project_id: str = "42") -> Event:
-    return Event(
-        event_id=event_id, channel=channel, type="merge_request", source="gitlab",
-        context={"gitlab": {"projectId": project_id, "mergeRequestIid": "7"}},
-    )
-
-
 class FakeClock:
     def __init__(self, start: datetime) -> None:
         self.now = start
@@ -105,14 +98,10 @@ def _admission(
     max_invocation_seconds: int = 600,
     workspace_max_concurrent_sessions: int = 10,
     channel_concurrency: dict[str, int] | None = None,
-    max_concurrent_scripts: int | None = None,
     rate_limits: dict[str, ChannelRateLimit] | None = None,
     control_hook_channels: set[str] | None = None,
     alarm=None,
 ) -> Admission:
-    options = {}
-    if max_concurrent_scripts is not None:
-        options["max_concurrent_scripts"] = max_concurrent_scripts
     return Admission(
         namespace=namespace,
         agent_uid=agent_uid,
@@ -128,7 +117,6 @@ def _admission(
         runner=runner,
         alarm=alarm,
         permit_poll_seconds=POLL,
-        **options,
     )
 
 
@@ -195,262 +183,6 @@ def test_new_event_rejected_when_queue_full_and_not_dedup_marked() -> None:
         await _wait_until(lambda: "evt-2" in runner.calls)
         runner.release("evt-2")
         await second.completed
-
-    asyncio.run(scenario())
-
-
-def test_script_capacity_rejection_is_counted_after_dedup() -> None:
-    async def scenario() -> None:
-        runner = GatedRunner()
-        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
-        alarms = []
-        admission = _admission(runner, clock=clock, max_queued_total=1,
-                               alarm=lambda reason, ticket: alarms.append((reason, ticket)))
-        first = admission.admit(_routed("occupied"))
-        await _wait_until(lambda: "occupied" in runner.calls)
-        script = _script_event("script-overflow")
-        with pytest.raises(AdmissionQueueFullError):
-            admission.admit_script(script)
-        assert alarms == [("admission queue capacity rejected", None)]
-        runner.release("occupied")
-        await first.completed
-
-    asyncio.run(scenario())
-
-
-def test_script_started_at_spawn_duplicate_retains_ticket_after_caller_cancellation() -> None:
-    async def scenario() -> None:
-        entered = asyncio.Event()
-        allow_start = asyncio.Event()
-        finish = asyncio.Event()
-        calls: list[str] = []
-
-        async def runner(event, ticket) -> None:
-            calls.append(event.event_id)
-            entered.set()
-            await allow_start.wait()
-            ticket.mark_started()
-            await finish.wait()
-
-        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
-        admission = _admission(runner, clock=clock)
-        first = admission.admit_script(_script_event("script-1"))
-        async def wait_started() -> None:
-            await asyncio.shield(first.started)
-
-        caller = asyncio.create_task(wait_started())
-        await entered.wait()
-        caller.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await caller
-        assert not first.started.cancelled()
-        assert type(first).__name__ == "ScriptAdmissionTicket"
-        assert not hasattr(first, "workspace_ref")
-        assert not hasattr(first, "session_ref")
-        assert not hasattr(first, "routed_event")
-        assert not admission.has_work("w" * 64)
-        original_deadline = first.deadline_at
-        duplicate = admission.admit_script(_script_event("script-1"))
-        assert duplicate is first
-        assert duplicate.deadline_at is original_deadline
-        assert calls.count("script-1") == 1
-        allow_start.set()
-        await first.started
-        finish.set()
-        await first.completed
-        await admission.close()
-
-    asyncio.run(scenario())
-
-
-def test_script_lane_is_fifo_per_project_and_queue_is_shared() -> None:
-    async def scenario() -> None:
-        runner = GatedRunner()
-        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
-        admission = _admission(runner, clock=clock, max_queued_total=2)
-        first = admission.admit_script(_script_event("script-1", project_id="42"))
-        await _wait_until(lambda: "script-1" in runner.calls)
-        second = admission.admit_script(_script_event("script-2", project_id="42"))
-        with pytest.raises(AdmissionQueueFullError):
-            admission.admit_script(_script_event("script-3", project_id="77"))
-        assert admission.queued_total == 2
-        await asyncio.sleep(POLL * 3)
-        assert runner.calls == ["script-1"]
-        runner.release("script-1")
-        await first.completed
-        await _wait_until(lambda: "script-2" in runner.calls)
-        runner.release("script-2")
-        await second.completed
-
-        agent = admission.admit(_routed("agent-queue"))
-        await _wait_until(lambda: "agent-queue" in runner.calls)
-        mixed_script = admission.admit_script(_script_event("script-with-agent"))
-        with pytest.raises(AdmissionQueueFullError):
-            admission.admit_script(_script_event("script-over-total-capacity"))
-        assert admission.queued_total == 2
-        runner.release("agent-queue")
-        runner.release("script-with-agent")
-        await mixed_script.completed
-        await agent.completed
-        await admission.close()
-
-    asyncio.run(scenario())
-
-
-def test_script_explicit_pool_progresses_while_agent_uses_global_pool() -> None:
-    async def scenario() -> None:
-        runner = GatedRunner()
-        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
-        admission = _admission(
-            runner, clock=clock, max_concurrent_invocations=1, max_concurrent_scripts=1,
-        )
-        agent = admission.admit(_routed("agent-1"))
-        await _wait_until(lambda: "agent-1" in runner.calls)
-        script = admission.admit_script(_script_event("script-1"))
-        await _wait_until(lambda: "script-1" in runner.calls)
-        assert script.started.done()
-        runner.release("script-1")
-        runner.release("agent-1")
-        await asyncio.gather(agent.completed, script.completed)
-        await admission.close()
-
-    asyncio.run(scenario())
-
-
-def test_explicit_script_pool_ignores_recovered_engine_global_occupancy() -> None:
-    async def scenario() -> None:
-        runner = GatedRunner()
-        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
-        admission = _admission(
-            runner, clock=clock, max_concurrent_invocations=1, max_concurrent_scripts=1,
-        )
-        workspace = compute_workspace_ref(NAMESPACE, AGENT_UID, "recovered-ws")
-        session = compute_session_ref(workspace, "recovered-session")
-        recovered_gate = asyncio.Event()
-        admission.recover(
-            invocation_id="recovered-run", channel="engine", workspace_ref=workspace,
-            session_ref=session, config_version="v1", deadline_at=clock.now + timedelta(minutes=5),
-            instance_id="pod-1", run_id="run-1", observer=recovered_gate.wait,
-        )
-        script = admission.admit_script(_script_event("script-independent"))
-        await _wait_until(lambda: "script-independent" in runner.calls)
-        runner.release("script-independent")
-        await script.completed
-        recovered_gate.set()
-        await admission.close()
-
-    asyncio.run(scenario())
-
-
-def test_script_default_pool_shares_global_capacity() -> None:
-    """M2: an isolated oracle for the default (unnamed) script pool sharing the SAME
-    global concurrency slot as an ordinary agent invocation -- capacity=1 overall means
-    a script cannot start while the agent occupies the only slot, independent of any
-    per-channel cap."""
-    async def scenario() -> None:
-        runner = GatedRunner()
-        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
-        admission = _admission(runner, clock=clock, max_concurrent_invocations=1)
-        agent = admission.admit(_routed("agent-1"))
-        await _wait_until(lambda: "agent-1" in runner.calls)
-        script = admission.admit_script(_script_event("script-1"))
-        await asyncio.sleep(POLL * 3)
-        assert "script-1" not in runner.calls
-        runner.release("agent-1")
-        await agent.completed
-        await _wait_until(lambda: "script-1" in runner.calls)
-        runner.release("script-1")
-        await script.completed
-        await admission.close()
-
-    asyncio.run(scenario())
-
-
-def test_script_channel_limit_with_spare_global_and_script_capacity() -> None:
-    """M2: an isolated oracle for the per-channel cap alone -- global (3) and the script
-    pool (3) both have spare capacity throughout, across two distinct project lanes, so
-    the second script can only be blocked by `channel_concurrency["script"]=1`, never by
-    exhausting either pool. Releasing the first admits the second."""
-    async def scenario() -> None:
-        runner = GatedRunner()
-        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
-        admission = _admission(
-            runner, clock=clock, max_concurrent_invocations=3, max_concurrent_scripts=3,
-            channel_concurrency={"script": 1},
-        )
-        first = admission.admit_script(_script_event("script-2", project_id="42"))
-        await _wait_until(lambda: "script-2" in runner.calls)
-        second = admission.admit_script(_script_event("script-3", project_id="77"))
-        await asyncio.sleep(POLL * 3)
-        assert "script-3" not in runner.calls
-        runner.release("script-2")
-        await first.completed
-        await _wait_until(lambda: "script-3" in runner.calls)
-        runner.release("script-3")
-        await second.completed
-        await admission.close()
-
-    asyncio.run(scenario())
-
-
-def test_admission_close_cancels_and_retires_active_script_ticket() -> None:
-    async def scenario() -> None:
-        runner = GatedRunner()
-        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
-        admission = _admission(runner, clock=clock)
-        ticket = admission.admit_script(_script_event("script-close"))
-        await _wait_until(lambda: "script-close" in runner.calls)
-        await admission.close()
-        with pytest.raises(asyncio.CancelledError):
-            await ticket.completed
-        assert admission.queued_total == 0
-        assert not admission._lanes
-        assert not admission._monitors
-
-    asyncio.run(scenario())
-
-
-def test_script_admission_expiration_fails_started_before_runner() -> None:
-    async def scenario() -> None:
-        runner = GatedRunner()
-        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
-        admission = _admission(runner, clock=clock, max_invocation_seconds=1)
-        ticket = admission.admit_script(_script_event("expired-script"))
-        deadline = ticket.deadline_at
-        duplicate = admission.admit_script(_script_event("expired-script"))
-        assert duplicate is ticket
-        assert duplicate.deadline_at is deadline
-        clock.advance(2)
-        await _wait_until(lambda: ticket.started.done())
-        assert isinstance(ticket.started.exception(), TimeoutError)
-        assert runner.calls == []
-        with pytest.raises(TimeoutError):
-            await ticket.completed
-        await admission.close()
-
-    asyncio.run(scenario())
-
-
-def test_script_post_spawn_failure_keeps_started_and_emits_alarm() -> None:
-    async def scenario() -> None:
-        alarmed: list[tuple[str, object]] = []
-
-        async def runner(event, ticket) -> None:
-            ticket.mark_started()
-            raise RuntimeError("script exit failure")
-
-        clock = FakeClock(datetime(2026, 10, 1, tzinfo=UTC))
-        admission = _admission(
-            runner, clock=clock, alarm=lambda reason, ticket: alarmed.append((reason, ticket)),
-        )
-        ticket = admission.admit_script(_script_event("failed-script"))
-        await ticket.started
-        with pytest.raises(RuntimeError, match="script exit failure"):
-            await ticket.completed
-        assert ticket.started.exception() is None
-        assert alarmed == [("webhook script runner failed", ticket)]
-        assert admission.admit_script(_script_event("failed-script")) is ticket
-        await admission.close()
 
     asyncio.run(scenario())
 
@@ -2063,17 +1795,17 @@ def test_adopting_a_run_after_restart_raises_no_alarm(caplog: pytest.LogCaptureF
 
 class RecordingJournal:
     def __init__(self, fail: bool = False, record_gate: asyncio.Event | None = None) -> None:
-        self.records: list[tuple[str, str]] = []
+        self.records: list[str] = []
         self.forgotten: list[str] = []
         self.ops: list[str] = []
         self.fail, self.record_gate = fail, record_gate
 
-    async def record(self, invocation_id, *, kind, event, routed, accepted_at=None) -> None:
+    async def record(self, invocation_id, *, event, routed, accepted_at=None) -> None:
         if self.fail:
             raise OSError("s3 down")
         if self.record_gate is not None:
             await self.record_gate.wait()
-        self.records.append((invocation_id, kind))
+        self.records.append(invocation_id)
         self.ops.append("record")
 
     async def forget(self, invocation_id) -> None:
@@ -2089,7 +1821,7 @@ def test_accept_journals_a_new_ticket_once() -> None:
         ticket = await admission.accept(_routed("evt-1"))
         again = await admission.accept(_routed("evt-1"))
         assert again is ticket
-        assert journal.records == [(ticket.invocation_id, "agent")]
+        assert journal.records == [ticket.invocation_id]
         runner.release("evt-1")
         await admission.close()
 
@@ -2148,15 +1880,15 @@ def test_close_keeps_the_entries_of_queued_tickets() -> None:
     asyncio.run(scenario())
 
 
-def test_a_finished_script_is_forgotten_only_after_it_was_recorded() -> None:
+def test_a_finished_run_is_forgotten_only_after_it_was_recorded() -> None:
     async def scenario() -> None:
-        async def runner(event, ticket):
+        async def runner(routed_event, ticket):
             ticket.mark_started()
 
         admission = _admission(runner, clock=FakeClock(datetime(2026, 10, 1, tzinfo=UTC)))
         gate = asyncio.Event()
         admission.journal = journal = RecordingJournal(record_gate=gate)
-        accepting = asyncio.create_task(admission.accept_script(_script_event("script-1")))
+        accepting = asyncio.create_task(admission.accept(_routed("evt-1")))
         await _wait_until(lambda: bool(admission._tickets))
         ticket = next(iter(admission._tickets.values()))
         await ticket.completed
@@ -2165,7 +1897,7 @@ def test_a_finished_script_is_forgotten_only_after_it_was_recorded() -> None:
         gate.set()
         assert await accepting is ticket
         await _wait_until(lambda: journal.ops == ["record", "forget"])
-        assert journal.records == [(ticket.invocation_id, "script")]
+        assert journal.records == [ticket.invocation_id]
         await admission.close()
 
     asyncio.run(scenario())

@@ -46,7 +46,6 @@ _DEFAULTS: dict[str, Any] = {
     "limits": {
         "maxActiveWorkspaces": 1,
         "maxConcurrentInvocations": 1,
-        "maxConcurrentScripts": 1,
         "maxInvocationSeconds": 600,
         "maxQueuedTotal": 5,
         "idempotencyWindowSeconds": 3600,

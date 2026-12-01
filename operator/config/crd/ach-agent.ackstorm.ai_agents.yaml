@@ -329,45 +329,6 @@ spec:
                       required:
                       - url
                       type: object
-                    handoff:
-                      description: |-
-                        Handoff is the old form: refused by the operator (reason RemovedFields), deleted in the
-                        next release. Use hooks.runStart.control with files: handoff.
-                      properties:
-                        destination:
-                          description: |-
-                            Destination is the relative path inside the Workspace the handoff's output replaces
-                            (contract §6). Required, non-empty. Path-escape rejection (no .. segments, no leading
-                            /) happens at runtime (Harness) — a CEL equivalent here is prohibitively expensive
-                            against the per-channel listType=map cost multiplier.
-                          minLength: 1
-                          type: string
-                        forwardEnv:
-                          description: |-
-                            ForwardEnv selects names from the merged AgentProfile.spec.control.env + Agent.spec.env.
-                            Literal values become the hook's env; secretKeyRef values become its secretEnv via
-                            generated Pod aliases. Unknown names are ignored and remain unset.
-                          items:
-                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
-                            type: string
-                          type: array
-                          x-kubernetes-list-type: set
-                        script:
-                          description: Script is the static /bin/sh program.
-                          minLength: 1
-                          type: string
-                        timeoutSeconds:
-                          description: |-
-                            TimeoutSeconds bounds the hook script; on expiry the harness SIGKILLs its process
-                            group. Harness default is 120 when omitted.
-                          format: int64
-                          maximum: 3600
-                          minimum: 1
-                          type: integer
-                      required:
-                      - destination
-                      - script
-                      type: object
                     hooks:
                       description: |-
                         Hooks run for each event this channel receives: runStart.control in the control role, then
@@ -584,37 +545,6 @@ spec:
                           minLength: 1
                           type: string
                       type: object
-                    script:
-                      description: |-
-                        Script is the old type=webhook-script handler: refused by the operator (reason
-                        RemovedFields), deleted in the next release. Use type webhook with
-                        hooks.runStart.control.
-                      properties:
-                        forwardEnv:
-                          description: |-
-                            ForwardEnv selects names from the merged AgentProfile.spec.control.env + Agent.spec.env.
-                            Literal values become the hook's env; secretKeyRef values become its secretEnv via
-                            generated Pod aliases. Unknown names are ignored and remain unset.
-                          items:
-                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
-                            type: string
-                          type: array
-                          x-kubernetes-list-type: set
-                        script:
-                          description: Script is the static /bin/sh program.
-                          minLength: 1
-                          type: string
-                        timeoutSeconds:
-                          description: |-
-                            TimeoutSeconds bounds the hook script; on expiry the harness SIGKILLs its process
-                            group. Harness default is 120 when omitted.
-                          format: int64
-                          maximum: 3600
-                          minimum: 1
-                          type: integer
-                      required:
-                      - script
-                      type: object
                     source:
                       enum:
                       - gitlab
@@ -622,11 +552,8 @@ spec:
                       - generic
                       type: string
                     type:
-                      description: 'Type webhook-script is the old form: refused by
-                        the operator (reason RemovedFields).'
                       enum:
                       - webhook
-                      - webhook-script
                       - cron
                       - queue
                       - a2a
@@ -718,20 +645,12 @@ spec:
                   type: object
                   x-kubernetes-validations:
                   - message: 'channels: the block matching type is required'
-                    rule: ((self.type=='webhook' || self.type=='webhook-script') &&
-                      has(self.webhook)) || (self.type=='cron' && has(self.cron))
-                      || (self.type=='queue' && has(self.queue)) || (self.type=='a2a'
-                      && has(self.a2a)) || (self.type=='openai' && has(self.openai))
+                    rule: (self.type=='webhook' && has(self.webhook)) || (self.type=='cron'
+                      && has(self.cron)) || (self.type=='queue' && has(self.queue))
+                      || (self.type=='a2a' && has(self.a2a)) || (self.type=='openai'
+                      && has(self.openai))
                   - message: channels.source is only valid for webhook channels
-                    rule: self.type=='webhook' || self.type=='webhook-script' || !has(self.source)
-                  - message: channels.script is required only for webhook-script
-                    rule: 'self.type==''webhook-script'' ? has(self.script) : !has(self.script)'
-                  - message: webhook-script forbids prompt and handoff
-                    rule: self.type!='webhook-script' || (!has(self.prompt) && !has(self.handoff))
-                  - message: webhook-script forbids rateLimit
-                    rule: self.type!='webhook-script' || !has(self.rateLimit)
-                  - message: webhook-script forbids retryLostRuns
-                    rule: self.type!='webhook-script' || !has(self.retryLostRuns)
+                    rule: self.type=='webhook' || !has(self.source)
                   - message: generic webhook and queue channels require routing.sessionKey
                     rule: '!(self.type==''queue'' || (self.type==''webhook'' && has(self.source)
                       && self.source==''generic'')) || (has(self.routing) && has(self.routing.sessionKey))'
@@ -784,13 +703,6 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
-                  forwardEnv:
-                    description: |-
-                      ForwardEnv is the old form: refused by the operator (reason RemovedFields), deleted in
-                      the next release. Use sandbox.forwardEnv.
-                    items:
-                      type: string
-                    type: array
                   startupTimeoutSeconds:
                     format: int64
                     minimum: 1
@@ -1092,20 +1004,9 @@ spec:
                         required:
                         - script
                         type: object
-                      script:
-                        description: Old form; use sandbox.script.
-                        minLength: 1
-                        type: string
-                      timeoutSeconds:
-                        description: Old form; use sandbox.timeoutSeconds.
-                        format: int64
-                        maximum: 3600
-                        minimum: 1
-                        type: integer
+                    required:
+                    - sandbox
                     type: object
-                    x-kubernetes-validations:
-                    - message: 'hooks: set exactly one of sandbox or the old script'
-                      rule: has(self.script) != has(self.sandbox)
                   sessionStart:
                     description: |-
                       SessionStart runs once per new session, after the handoff files are installed and
@@ -1131,20 +1032,9 @@ spec:
                         required:
                         - script
                         type: object
-                      script:
-                        description: Old form; use sandbox.script.
-                        minLength: 1
-                        type: string
-                      timeoutSeconds:
-                        description: Old form; use sandbox.timeoutSeconds.
-                        format: int64
-                        maximum: 3600
-                        minimum: 1
-                        type: integer
+                    required:
+                    - sandbox
                     type: object
-                    x-kubernetes-validations:
-                    - message: 'hooks: set exactly one of sandbox or the old script'
-                      rule: has(self.script) != has(self.sandbox)
                   sessionSuspend:
                     description: |-
                       SessionSuspend runs every time the session's engine stops (idle, shutdown, sandbox
@@ -1169,20 +1059,9 @@ spec:
                         required:
                         - script
                         type: object
-                      script:
-                        description: Old form; use sandbox.script.
-                        minLength: 1
-                        type: string
-                      timeoutSeconds:
-                        description: Old form; use sandbox.timeoutSeconds.
-                        format: int64
-                        maximum: 3600
-                        minimum: 1
-                        type: integer
+                    required:
+                    - sandbox
                     type: object
-                    x-kubernetes-validations:
-                    - message: 'hooks: set exactly one of sandbox or the old script'
-                      rule: has(self.script) != has(self.sandbox)
                   workspaceStart:
                     description: |-
                       WorkspaceStart runs once in the execution pod after the workspace is restored (or
@@ -1208,20 +1087,9 @@ spec:
                         required:
                         - script
                         type: object
-                      script:
-                        description: Old form; use sandbox.script.
-                        minLength: 1
-                        type: string
-                      timeoutSeconds:
-                        description: Old form; use sandbox.timeoutSeconds.
-                        format: int64
-                        maximum: 3600
-                        minimum: 1
-                        type: integer
+                    required:
+                    - sandbox
                     type: object
-                    x-kubernetes-validations:
-                    - message: 'hooks: set exactly one of sandbox or the old script'
-                      rule: has(self.script) != has(self.sandbox)
                   workspaceStop:
                     description: |-
                       WorkspaceStop runs once before the workspace snapshot/close. Best-effort: a failure
@@ -1246,27 +1114,16 @@ spec:
                         required:
                         - script
                         type: object
-                      script:
-                        description: Old form; use sandbox.script.
-                        minLength: 1
-                        type: string
-                      timeoutSeconds:
-                        description: Old form; use sandbox.timeoutSeconds.
-                        format: int64
-                        maximum: 3600
-                        minimum: 1
-                        type: integer
+                    required:
+                    - sandbox
                     type: object
-                    x-kubernetes-validations:
-                    - message: 'hooks: set exactly one of sandbox or the old script'
-                      rule: has(self.script) != has(self.sandbox)
                 type: object
               limits:
                 description: |-
                   LimitsSpec bounds invocations (config: limits.*, contract §3). Fields stay POINTERS
                   (except MaxSteps, below) so an agent can override one limit without restating the rest —
-                  per-field merge via ResolveLimits. The wire schema requires every field but
-                  maxConcurrentScripts unconditionally, but that completeness is checked on the RESOLVED
+                  per-field merge via ResolveLimits. The wire schema requires every field
+                  unconditionally, but that completeness is checked on the RESOLVED
                   result (RenderLimitsV1), not by forcing the type non-pointer.
                 properties:
                   idempotencyWindowSeconds:
@@ -1278,10 +1135,6 @@ spec:
                     minimum: 1
                     type: integer
                   maxConcurrentInvocations:
-                    format: int64
-                    minimum: 1
-                    type: integer
-                  maxConcurrentScripts:
                     format: int64
                     minimum: 1
                     type: integer

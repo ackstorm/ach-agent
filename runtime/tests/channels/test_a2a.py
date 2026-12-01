@@ -1105,17 +1105,17 @@ class _Journal:
 
     def __init__(self) -> None:
         self.entries: list = []
-        self.records: list[tuple[str, str]] = []
+        self.records: list[str] = []
 
     async def pending(self):
         return list(self.entries)
 
-    async def record(self, invocation_id, *, kind, event, routed, accepted_at=None) -> None:
+    async def record(self, invocation_id, *, event, routed, accepted_at=None) -> None:
         from ach_runtime.harness.journal import JournalEntry
 
-        self.records.append((invocation_id, kind))
+        self.records.append(invocation_id)
         self.entries.append(JournalEntry(
-            invocation_id=invocation_id, accepted_at=accepted_at or datetime.now(UTC), kind=kind, event=event,
+            invocation_id=invocation_id, accepted_at=accepted_at or datetime.now(UTC), event=event,
             workspace_key=routed.workspace_key, session_key=routed.session_key, rate_keys=routed.rate_keys,
         ))
 
@@ -1140,7 +1140,7 @@ def test_execute_accepts_through_the_journal(monkeypatch) -> None:
         return journal.records, stamped.metadata["invocationId"]
 
     records, invocation_id = asyncio.run(scenario())
-    assert records == [(invocation_id, "agent")]
+    assert records == [invocation_id]
 
 
 def test_a_replayed_request_is_finished_by_task_recovery(monkeypatch) -> None:

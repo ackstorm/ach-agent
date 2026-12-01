@@ -230,8 +230,3 @@ def test_promote_copies_lifecycle_hooks_and_leaves_run_start_to_the_channels(tmp
     text = promote(config, deploy, name="finops")
     assert yaml.safe_load(text)["spec"]["hooks"] == {"workspaceStart": {"sandbox": {"script": "make deps"}}}
     assert "runStart" not in text
-
-
-def test_deploy_skeleton_names_no_removed_channel_type(tmp_path) -> None:
-    config, _ = _files(tmp_path)
-    assert "webhook-script" not in deploy_skeleton(config)

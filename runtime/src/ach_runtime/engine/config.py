@@ -5,7 +5,7 @@ Reuses the clean-slate-env discipline from old-ach-agent/src/ach_agent/engine/li
 `_OPENCODE_ENV_ALLOWLIST`/`build_opencode_env`: the engine does NOT inherit the mini-harness
 environment. It receives only a benign CLI-basics allowlist plus the producer-approved
 literal names/values already validated by `ach_runtime.config.public.public_config`
-(contract §5: "en v1 solo valores literales pueden llegar por engine.forwardEnv") — the real
+(contract §5: "en v1 solo valores literales pueden llegar por sandbox.forwardEnv") — the real
 ek_ never reaches this map because the model/MCP endpoints here are harness-hosted facade
 URLs, not provider URLs needing a credential.
 """
@@ -31,7 +31,7 @@ MANAGED_CONFIG_PLUGIN_DIR = Path(
 )
 
 
-# OpenCode built-in plugins a managed agent runs without, unless engine.forwardEnv passes the
+# OpenCode built-in plugins a managed agent runs without, unless sandbox.forwardEnv passes the
 # flag. opencode.browser drives the desktop app, which no managed agent attaches to.
 # opencode.tools manages sessions and worktrees, and denying `execute` would hand those to the
 # model as direct tools.
@@ -40,7 +40,7 @@ _OPTIONAL_PLUGINS = {
     "OPENCODE_ENABLE_MANAGEMENT_TOOLS": "opencode.tools",
 }
 
-# `execute` (Code Mode) is denied unless engine.forwardEnv passes this flag. Its catalog holds
+# `execute` (Code Mode) is denied unless sandbox.forwardEnv passes this flag. Its catalog holds
 # only OpenCode's own tools, never the MCPs: weak models searched it, found no MCP tool and
 # reported having no access.
 _CODE_MODE_FLAG = "OPENCODE_ENABLE_CODE_MODE"

@@ -348,7 +348,6 @@ spec:
   limits:
     maxActiveWorkspaces: 4
     maxConcurrentInvocations: 4
-    maxConcurrentScripts: 2
     maxInvocationSeconds: 300
     maxQueuedTotal: 100
     idempotencyWindowSeconds: 3600
@@ -517,12 +516,12 @@ whole visible conversation instead. A queue message is acknowledged whatever the
 
 #### From 0.8.17
 
-The operator refuses an Agent that still sets `channels[].handoff`, `channels[].script`, type `webhook-script`,
-`spec.hooks.<moment>.script` or `engine.forwardEnv` (on the Agent or its profile):
-- The Agent shows `WorkloadApplied=False`, reason `RemovedFields`, with a message naming each field and its
-  replacement.
-- The running workload stays as it was.
-- `operator validate` refuses the Agent too.
+These fields are gone from the CRDs: `channels[].handoff`, `channels[].script`, channel type `webhook-script`,
+`spec.hooks.<moment>.script` and `.timeoutSeconds`, `engine.forwardEnv` (on the Agent and its profile) and
+`limits.maxConcurrentScripts`. Migrate on 0.8.18 first:
+- 0.8.18 refuses an Agent that still sets one: `WorkloadApplied=False`, reason `RemovedFields`, with a message
+  naming each field and its replacement. Its running workload stays as it was.
+- Upgrade once no Agent shows `RemovedFields` and no AgentProfile sets `limits.maxConcurrentScripts`.
 
 | Before | After |
 |---|---|

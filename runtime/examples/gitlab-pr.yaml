@@ -55,7 +55,6 @@ spec:
   limits:
     maxActiveWorkspaces: 4
     maxConcurrentInvocations: 4
-    maxConcurrentScripts: 2
     maxInvocationSeconds: 900
     maxSteps: 30
     maxQueuedTotal: 100

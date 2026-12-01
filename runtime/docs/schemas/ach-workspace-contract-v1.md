@@ -95,7 +95,6 @@ Dos eventos de un Workspace inactivo comparten una única activación. El primer
 | `limits.maxStallSeconds` | Opcional (300 por defecto). Una ejecución sin progreso del motor (ninguna parte de mensaje ni cambio de estado de herramienta nuevos) durante este tiempo se cancela como `failed` con motivo `stalled`. |
 | `limits.maxSteps` | Pasos OpenCode por entrada; entero positivo, sin valor ilimitado. |
 | `limits.idempotencyWindowSeconds` | Retención mínima del registro de entregas terminadas; no expira una entrega en curso. |
-| `limits.maxConcurrentScripts` | Kept only for the refused `webhook-script`; removed in the next release. |
 
 Webhook HTTP ACK is returned after validation, deduplication and successful admission to the Harness's existing in-memory queue. It does not wait for `runStart` hooks, Workspace activation, mini-harness Started or an execution result. A full or closed admission queue returns HTTP 503; invalid input/authentication remains 4xx, and filtered events remain HTTP 200.
 

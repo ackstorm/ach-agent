@@ -268,43 +268,6 @@ type RoutingSpec struct {
 	SessionKey *string `json:"sessionKey,omitempty"`
 }
 
-// PrepareSpec is the script block of the old forms channels[].script (webhook-script) and
-// channels[].handoff: still declared, refused by the operator (reason RemovedFields), deleted
-// in the next release. Use channels[].hooks.runStart.
-type PrepareSpec struct {
-	// Script is the static /bin/sh program.
-	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:MinLength=1
-	Script string `json:"script"`
-	// ForwardEnv selects names from the merged AgentProfile.spec.control.env + Agent.spec.env.
-	// Literal values become the hook's env; secretKeyRef values become its secretEnv via
-	// generated Pod aliases. Unknown names are ignored and remain unset.
-	// +optional
-	// +listType=set
-	// +kubebuilder:validation:items:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
-	ForwardEnv []string `json:"forwardEnv,omitempty"`
-	// TimeoutSeconds bounds the hook script; on expiry the harness SIGKILLs its process
-	// group. Harness default is 120 when omitted.
-	// +optional
-	// +kubebuilder:validation:Minimum=1
-	// +kubebuilder:validation:Maximum=3600
-	TimeoutSeconds *int64 `json:"timeoutSeconds,omitempty"`
-}
-
-// HandoffSpec is the old form channels[].handoff: still declared, refused by the operator
-// (reason RemovedFields), deleted in the next release. Use
-// channels[].hooks.runStart.control with files: handoff.
-type HandoffSpec struct {
-	PrepareSpec `json:",inline"`
-	// Destination is the relative path inside the Workspace the handoff's output replaces
-	// (contract §6). Required, non-empty. Path-escape rejection (no .. segments, no leading
-	// /) happens at runtime (Harness) — a CEL equivalent here is prohibitively expensive
-	// against the per-channel listType=map cost multiplier.
-	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:MinLength=1
-	Destination string `json:"destination"`
-}
-
 // RateLimitSpec is channels[].rateLimit. Every limit is optional and counted on its own.
 type RateLimitSpec struct {
 	// MaxPerHour caps the invocations the whole channel admits per sliding hour.
@@ -419,12 +382,8 @@ type ChannelHooks struct {
 }
 
 // ChannelSpec is one inbound channel (config: channels[]).
-// +kubebuilder:validation:XValidation:rule="((self.type=='webhook' || self.type=='webhook-script') && has(self.webhook)) || (self.type=='cron' && has(self.cron)) || (self.type=='queue' && has(self.queue)) || (self.type=='a2a' && has(self.a2a)) || (self.type=='openai' && has(self.openai))",message="channels: the block matching type is required"
-// +kubebuilder:validation:XValidation:rule="self.type=='webhook' || self.type=='webhook-script' || !has(self.source)",message="channels.source is only valid for webhook channels"
-// +kubebuilder:validation:XValidation:rule="self.type=='webhook-script' ? has(self.script) : !has(self.script)",message="channels.script is required only for webhook-script"
-// +kubebuilder:validation:XValidation:rule="self.type!='webhook-script' || (!has(self.prompt) && !has(self.handoff))",message="webhook-script forbids prompt and handoff"
-// +kubebuilder:validation:XValidation:rule="self.type!='webhook-script' || !has(self.rateLimit)",message="webhook-script forbids rateLimit"
-// +kubebuilder:validation:XValidation:rule="self.type!='webhook-script' || !has(self.retryLostRuns)",message="webhook-script forbids retryLostRuns"
+// +kubebuilder:validation:XValidation:rule="(self.type=='webhook' && has(self.webhook)) || (self.type=='cron' && has(self.cron)) || (self.type=='queue' && has(self.queue)) || (self.type=='a2a' && has(self.a2a)) || (self.type=='openai' && has(self.openai))",message="channels: the block matching type is required"
+// +kubebuilder:validation:XValidation:rule="self.type=='webhook' || !has(self.source)",message="channels.source is only valid for webhook channels"
 // +kubebuilder:validation:XValidation:rule="!(self.type=='queue' || (self.type=='webhook' && has(self.source) && self.source=='generic')) || (has(self.routing) && has(self.routing.sessionKey))",message="generic webhook and queue channels require routing.sessionKey"
 // +kubebuilder:validation:XValidation:rule="self.type!='openai' || !has(self.routing) || !has(self.routing.sessionKey)",message="openai channels take the session from the conversation: routing.sessionKey is not allowed"
 // +kubebuilder:validation:XValidation:rule="!has(self.delivery) || self.type in ['webhook','cron','queue']",message="channels.delivery is only valid for webhook, cron and queue channels"
@@ -432,9 +391,8 @@ type ChannelSpec struct {
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
-	// Type webhook-script is the old form: refused by the operator (reason RemovedFields).
 	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:Enum=webhook;webhook-script;cron;queue;a2a;openai
+	// +kubebuilder:validation:Enum=webhook;cron;queue;a2a;openai
 	Type string `json:"type"`
 	// +optional
 	// +kubebuilder:validation:Enum=gitlab;github;generic
@@ -466,15 +424,6 @@ type ChannelSpec struct {
 	A2A *A2ASpec `json:"a2a,omitempty"`
 	// +optional
 	OpenAI *OpenAISpec `json:"openai,omitempty"`
-	// Handoff is the old form: refused by the operator (reason RemovedFields), deleted in the
-	// next release. Use hooks.runStart.control with files: handoff.
-	// +optional
-	Handoff *HandoffSpec `json:"handoff,omitempty"`
-	// Script is the old type=webhook-script handler: refused by the operator (reason
-	// RemovedFields), deleted in the next release. Use type webhook with
-	// hooks.runStart.control.
-	// +optional
-	Script *PrepareSpec `json:"script,omitempty"`
 	// Hooks run for each event this channel receives: runStart.control in the control role, then
 	// runStart.sandbox in the sandbox before the prompt reaches the engine.
 	// +optional
@@ -498,21 +447,10 @@ type LifecycleScript struct {
 }
 
 // HookSpec is one lifecycle hook, by place: sandbox runs it in the execution role with
-// sandbox.forwardEnv and the facades. Script and TimeoutSeconds are the old form: still
-// declared, refused by the operator (reason RemovedFields), deleted in the next release.
-// +kubebuilder:validation:XValidation:rule="has(self.script) != has(self.sandbox)",message="hooks: set exactly one of sandbox or the old script"
+// sandbox.forwardEnv and the facades.
 type HookSpec struct {
-	// Old form; use sandbox.script.
-	// +optional
-	// +kubebuilder:validation:MinLength=1
-	Script string `json:"script,omitempty"`
-	// Old form; use sandbox.timeoutSeconds.
-	// +optional
-	// +kubebuilder:validation:Minimum=1
-	// +kubebuilder:validation:Maximum=3600
-	TimeoutSeconds *int64 `json:"timeoutSeconds,omitempty"`
-	// +optional
-	Sandbox *LifecycleScript `json:"sandbox,omitempty"`
+	// +kubebuilder:validation:Required
+	Sandbox *LifecycleScript `json:"sandbox"`
 }
 
 // HooksSpec configures the agent's workspace and session lifecycle hooks. Agent-level

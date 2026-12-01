@@ -167,8 +167,8 @@ def test_session_idle_timeout_defaults_by_channel_type_unless_configured(
     del pr_review_wire["workspace"]["session"]["idleTimeoutSeconds"]
     _resign(pr_review_wire)
     workspace = parse_config(pr_review_wire).workspace
-    assert [session_idle_timeout(workspace, t) for t in ("cron", "webhook-script", "a2a", "webhook", None)] == [
-        0, 0, 60, 60, 60,
+    assert [session_idle_timeout(workspace, t) for t in ("cron", "a2a", "webhook", None)] == [
+        0, 60, 60, 60,
     ]
     pr_review_wire["workspace"]["session"]["idleTimeoutSeconds"] = 900
     _resign(pr_review_wire)
@@ -359,14 +359,6 @@ def test_channel_handoff_is_no_longer_accepted(pr_review_wire: dict[str, Any]) -
         parse_config(_resign(pr_review_wire))
 
 
-def test_hooks_forbidden_on_webhook_script(pr_review_wire: dict[str, Any]) -> None:
-    pr_review_wire["channels"][0].update(
-        type="webhook-script", prompt=None,
-        script={"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10})
-    with pytest.raises(ConfigError, match="webhook-script forbids 'hooks'"):
-        parse_config(_resign(pr_review_wire))
-
-
 def test_control_env_secret_clashing_with_env_rejected(pr_review_wire: dict[str, Any]) -> None:
     pr_review_wire["controlEnv"]["secretEnv"]["GITLAB_REPO_BASEURL"] = {"env": "ACH_SECRET_CLASH"}
     with pytest.raises(ConfigError):
@@ -426,16 +418,6 @@ def test_rate_limit_parsed(pr_review_wire: dict[str, Any]) -> None:
     assert [(k.key, k.max_per_hour) for k in limit.per_key] == [("{{ payload.ticket_id }}", 3)]
 
 
-def test_rate_limit_forbidden_on_webhook_script(pr_review_wire: dict[str, Any]) -> None:
-    channel = pr_review_wire["channels"][0]
-    channel.pop("hooks")
-    channel.update(type="webhook-script", prompt=None, rateLimit={"maxPerHour": 5},
-                   script={"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10})
-    _resign(pr_review_wire)
-    with pytest.raises(ConfigError, match="webhook-script forbids 'rateLimit'"):
-        parse_config(pr_review_wire)
-
-
 def test_retry_lost_runs_defaults_to_true(pr_review_wire: dict[str, Any]) -> None:
     config = parse_config(pr_review_wire)
     assert config.channels[0].retry_lost_runs is None
@@ -446,16 +428,6 @@ def test_retry_lost_runs_false_is_kept(pr_review_wire: dict[str, Any]) -> None:
     pr_review_wire["channels"][0]["retryLostRuns"] = False
     _resign(pr_review_wire)
     assert parse_config(pr_review_wire).channels[0].retries_lost_runs is False
-
-
-def test_retry_lost_runs_forbidden_on_webhook_script(pr_review_wire: dict[str, Any]) -> None:
-    channel = pr_review_wire["channels"][0]
-    channel.pop("hooks")
-    channel.update(type="webhook-script", prompt=None, retryLostRuns=True,
-                   script={"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10})
-    _resign(pr_review_wire)
-    with pytest.raises(ConfigError, match="webhook-script forbids 'retryLostRuns'"):
-        parse_config(pr_review_wire)
 
 
 @pytest.mark.parametrize("rate_limit", [

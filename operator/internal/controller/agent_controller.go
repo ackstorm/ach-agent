@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -227,9 +226,6 @@ func checkGracePeriod(p *achv1alpha1.AgentProfile, a *achv1alpha1.Agent) error {
 // Validate runs the checks of Reconcile that need only the two objects.
 func Validate(p achv1alpha1.AgentProfile, a achv1alpha1.Agent) error {
 	p, a = render.ResolveProfile(p, a)
-	if removed := render.RemovedFields(a); len(removed) > 0 {
-		return errors.New(strings.Join(removed, "; "))
-	}
 	if _, _, err := render.Render(p, a); err != nil {
 		return err
 	}
@@ -285,14 +281,6 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 	}
 	setCond(&conds, condProfileResolved, metav1.ConditionTrue, "ProfileFound", "", agent.Generation)
-
-	// 1c. Fields release A declares but no longer runs: refused before anything is applied, so the
-	// running workload keeps its last config until the Agent (or its profile) is migrated.
-	if removed := render.RemovedFields(ra); len(removed) > 0 {
-		setCond(&conds, condWorkloadApplied, metav1.ConditionFalse, "RemovedFields",
-			strings.Join(removed, "; ")+". The running workload is unchanged.", agent.Generation)
-		return r.finish(ctx, &agent, conds)
-	}
 
 	// 2. Render (workspace-v3).
 	cfg, bindings, err := render.Render(profile, ra)

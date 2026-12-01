@@ -88,7 +88,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from ach_runtime.channels.event import Event, RoutedEvent
+from ach_runtime.channels.event import RoutedEvent
 from ach_runtime.harness.refs import invocation_digest
 from ach_runtime.harness.refs import session_ref as compute_session_ref
 from ach_runtime.harness.refs import workspace_ref as compute_workspace_ref
@@ -128,22 +128,7 @@ class AdmissionTicket:
             await self._enter(self)
 
 
-@dataclass(frozen=True)
-class ScriptAdmissionTicket:
-    invocation_id: str
-    namespace: str
-    agent_uid: str
-    event: Event
-    deadline_at: datetime
-    started: asyncio.Future[None]
-    completed: asyncio.Future[Any]
-
-    def mark_started(self) -> None:
-        if not self.started.done():
-            self.started.set_result(None)
-
-
-Runner = Callable[[RoutedEvent | Event, AdmissionTicket | ScriptAdmissionTicket], Awaitable[Any]]
+Runner = Callable[[RoutedEvent, AdmissionTicket], Awaitable[Any]]
 
 
 @dataclass(frozen=True)
@@ -166,7 +151,7 @@ class RecoveredRun:
     completed: asyncio.Future[Any]
 
 
-Alarm = Callable[[str, AdmissionTicket | ScriptAdmissionTicket | RecoveredRun | None], None]
+Alarm = Callable[[str, AdmissionTicket | RecoveredRun | None], None]
 
 _RATE_WINDOW = timedelta(hours=1)
 
@@ -212,7 +197,6 @@ class Admission:
         max_invocation_seconds: int,
         workspace_max_concurrent_sessions: int,
         channel_concurrency: dict[str, int] | None,
-        max_concurrent_scripts: int | None = None,
         rate_limits: dict[str, ChannelRateLimit] | None = None,
         control_hook_channels: Iterable[str] | None = None,
         clock: Clock,
@@ -242,16 +226,11 @@ class Admission:
         self._permit_poll_seconds = permit_poll_seconds
 
         self._global_sem = asyncio.Semaphore(max_concurrent_invocations)
-        self._script_sem = (
-            self._global_sem
-            if max_concurrent_scripts is None
-            else asyncio.Semaphore(max_concurrent_scripts)
-        )
         self._channel_sems: dict[str, tuple[asyncio.Semaphore, int]] = {}
         self._workspace_sems: dict[str, tuple[asyncio.Semaphore, int]] = {}
 
         self._queued_total = 0
-        self._tickets: dict[str, AdmissionTicket | ScriptAdmissionTicket] = {}
+        self._tickets: dict[str, AdmissionTicket] = {}
         self._recovered: dict[str, RecoveredRun] = {}
         self._recovery_tasks: dict[str, asyncio.Task[None]] = {}
         self._completed_at: dict[str, datetime] = {}
@@ -385,39 +364,6 @@ class Admission:
             self._alarm(reason, ticket)
         raise TimeoutError(f"admission deadline_at exceeded: {reason}")
 
-    async def _acquire_script(
-        self,
-        global_sem: asyncio.Semaphore,
-        channel_sem: asyncio.Semaphore,
-        script_sem: asyncio.Semaphore,
-        ticket: ScriptAdmissionTicket,
-    ) -> bool:
-        """Acquire either the shared global or explicit script pool plus channel capacity."""
-        while True:
-            if self._clock() >= ticket.deadline_at:
-                return False
-            shared_pool = script_sem is global_sem
-            if shared_pool:
-                if self._recovered_count() >= global_sem._value:
-                    await asyncio.sleep(self._permit_poll_seconds)
-                    continue
-            elif script_sem._value <= 0:
-                await asyncio.sleep(self._permit_poll_seconds)
-                continue
-            if self._recovered_count(channel=ticket.event.channel) >= channel_sem._value:
-                await asyncio.sleep(self._permit_poll_seconds)
-                continue
-            if shared_pool:
-                await global_sem.acquire()
-            await channel_sem.acquire()
-            if not shared_pool:
-                if script_sem._value <= 0:
-                    channel_sem.release()
-                    await asyncio.sleep(self._permit_poll_seconds)
-                    continue
-                await script_sem.acquire()
-            return True
-
     # -- dedup / GC — keyed on OUR OWN `_released` bookkeeping, never on the
     # externally-exposed `ticket.completed` Future's `.done()` state (round-2 finding N2:
     # a caller cancelling that Future must never make Admission forget an active record).
@@ -427,8 +373,8 @@ class Admission:
     def _dedup_key(agent_uid: str, routed_event: RoutedEvent) -> str:
         return invocation_digest(agent_uid, routed_event.channel, routed_event.event_id)
 
-    def _existing_ticket(self, dedup_key: str) -> AdmissionTicket | ScriptAdmissionTicket | RecoveredRun | None:
-        record: AdmissionTicket | ScriptAdmissionTicket | RecoveredRun | None = self._tickets.get(dedup_key)
+    def _existing_ticket(self, dedup_key: str) -> AdmissionTicket | RecoveredRun | None:
+        record: AdmissionTicket | RecoveredRun | None = self._tickets.get(dedup_key)
         if record is None:
             record = self._recovered.get(dedup_key)
         if record is None:
@@ -572,48 +518,6 @@ class Admission:
             windows.append(admits)
         return windows
 
-    def admit_script(self, event: Event) -> ScriptAdmissionTicket:
-        """Deduplicate and enqueue a deterministic script without deriving Workspace identity."""
-        if self._closed:
-            raise AdmissionClosedError("admission is closed")
-        self._sweep_expired()
-        dedup_key = invocation_digest(self._agent_uid, event.channel, event.event_id)
-        existing = self._existing_ticket(dedup_key)
-        if existing is not None:
-            if isinstance(existing, RecoveredRun):
-                self._alarm_recovered("recovered Started outcome is unknown", existing)
-            if not isinstance(existing, ScriptAdmissionTicket):
-                raise ValueError("conflicting agent and script delivery ownership")
-            return existing
-        if self._queued_total >= self._max_queued_total:
-            if self._alarm is not None:
-                self._alarm("admission queue capacity rejected", None)
-            raise AdmissionQueueFullError(f"limits.maxQueuedTotal ({self._max_queued_total}) reached")
-
-        loop = asyncio.get_running_loop()
-        ticket = ScriptAdmissionTicket(
-            invocation_id=dedup_key,
-            namespace=self._namespace,
-            agent_uid=self._agent_uid,
-            event=event,
-            deadline_at=self._clock() + timedelta(seconds=self._max_invocation_seconds),
-            started=loop.create_future(),
-            completed=loop.create_future(),
-        )
-        self._tickets[dedup_key] = ticket
-        self._queued_total += 1
-        self._monitors[dedup_key] = loop.create_task(self._monitor_deadline(dedup_key, ticket))
-
-        context = event.context.get("gitlab") if isinstance(event.context, dict) else None
-        project_id = context.get("projectId", "") if isinstance(context, dict) else ""
-        lane_key = "script:" + invocation_digest(self._agent_uid, event.channel, str(project_id))
-        lane = self._lanes.get(lane_key)
-        if lane is None:
-            lane = _Lane(admission=weakref.ref(self), lane_key=lane_key)
-            self._lanes[lane_key] = lane
-        lane.put(dedup_key, ticket)
-        return ticket
-
     # -- accepted-event journal ------------------------------------------------
 
     async def accept(self, routed_event: RoutedEvent, *, rate_limited: bool = True,
@@ -622,20 +526,11 @@ class Admission:
         before = self._tickets.get(self._dedup_key(self._agent_uid, routed_event))
         ticket = self.admit(routed_event, rate_limited=rate_limited)
         if isinstance(ticket, AdmissionTicket) and ticket is not before:
-            await self._journal_record(ticket, "agent", routed_event.event, routed_event, accepted_at)
-        return ticket
-
-    async def accept_script(self, event: Event, *, accepted_at: datetime | None = None) -> ScriptAdmissionTicket:
-        """`admit_script`, then journal a ticket this call created."""
-        before = self._tickets.get(invocation_digest(self._agent_uid, event.channel, event.event_id))
-        ticket = self.admit_script(event)
-        if ticket is not before:
-            await self._journal_record(ticket, "script", event, None, accepted_at)
+            await self._journal_record(ticket, routed_event, accepted_at)
         return ticket
 
     async def _journal_record(
-        self, ticket: AdmissionTicket | ScriptAdmissionTicket, kind: str, event: Event,
-        routed: RoutedEvent | None, accepted_at: datetime | None,
+        self, ticket: AdmissionTicket, routed: RoutedEvent, accepted_at: datetime | None,
     ) -> None:
         journal = self.journal
         if journal is None:
@@ -645,7 +540,7 @@ class Admission:
         ticket.completed.add_done_callback(lambda _: self.forget(invocation_id))
         write = asyncio.ensure_future(_journal_call(
             "record", invocation_id,
-            journal.record(invocation_id, kind=kind, event=event, routed=routed, accepted_at=accepted_at)))
+            journal.record(invocation_id, event=routed.event, routed=routed, accepted_at=accepted_at)))
         self._journal_writes[invocation_id] = write
         write.add_done_callback(lambda _: self._journal_writes.pop(invocation_id, None))
         # Shielded: a caller that goes away does not cancel the write.
@@ -792,13 +687,13 @@ class Admission:
             if self._recovery_tasks.get(invocation_id) is current:
                 self._recovery_tasks.pop(invocation_id, None)
 
-    def _fail(self, ticket: AdmissionTicket | ScriptAdmissionTicket, exc: BaseException) -> None:
+    def _fail(self, ticket: AdmissionTicket, exc: BaseException) -> None:
         if not ticket.started.done():
             ticket.started.set_exception(exc)
         if not ticket.completed.done():
             ticket.completed.set_exception(exc)
 
-    def _expire(self, ticket: AdmissionTicket | ScriptAdmissionTicket, reason: str) -> None:
+    def _expire(self, ticket: AdmissionTicket, reason: str) -> None:
         self._fail(ticket, TimeoutError(f"admission deadline_at exceeded: {reason}"))
         if self._alarm is not None:
             self._alarm(reason, ticket)
@@ -814,7 +709,7 @@ class Admission:
         self._queued_total -= 1
         self._completed_at[dedup_key] = self._clock()
 
-    def _cancel_monitor(self, dedup_key: str, ticket: AdmissionTicket | ScriptAdmissionTicket) -> bool:
+    def _cancel_monitor(self, dedup_key: str, ticket: AdmissionTicket) -> bool:
         """Cancels and forgets `ticket`'s own deadline-monitor task, and clears any
         `_monitor_expired` marker it left — but ONLY while `ticket` is still the current
         occupant of `dedup_key` in `_tickets` (round-4 finding N5's ownership rule: never
@@ -830,7 +725,7 @@ class Admission:
         self._monitor_expired.discard(dedup_key)
         return was_monitor_expired
 
-    def _retire(self, dedup_key: str, ticket: AdmissionTicket | ScriptAdmissionTicket) -> None:
+    def _retire(self, dedup_key: str, ticket: AdmissionTicket) -> None:
         """The one retirement rule for an actual FIFO entry (round-4 finding N5): ordinary
         dequeue (`_run_ticket`), cancellation drain (`_Lane._consume`), `close()` and GC
         (`_forget`) all funnel a ticket through this — its owned monitor task and any
@@ -839,7 +734,7 @@ class Admission:
         self._release_capacity_once(dedup_key)
 
     async def _monitor_deadline(
-        self, dedup_key: str, ticket: AdmissionTicket | ScriptAdmissionTicket
+        self, dedup_key: str, ticket: AdmissionTicket
     ) -> None:
         """Expires a ticket still sitting in its lane's queue once its deadline passes —
         `_run_ticket`'s own deadline checks only run once the lane actually dequeues the
@@ -871,43 +766,8 @@ class Admission:
             if self._monitors.get(dedup_key) is asyncio.current_task():
                 self._monitors.pop(dedup_key, None)
 
-    async def _run_script_ticket(self, ticket: ScriptAdmissionTicket) -> None:
-        if self._clock() >= ticket.deadline_at:
-            self._expire(ticket, "deadline exceeded before permit wait")
-            return
-        global_sem = self._global_sem
-        channel_sem = self._channel_sem(ticket.event.channel)
-        script_sem = self._script_sem
-        acquired = await self._acquire_script(global_sem, channel_sem, script_sem, ticket)
-        if not acquired:
-            self._expire(ticket, "deadline exceeded while waiting for script permits")
-            return
-        try:
-            if self._clock() >= ticket.deadline_at:
-                self._expire(ticket, "deadline exceeded immediately before script spawn")
-                return
-            try:
-                await self._runner(ticket.event, ticket)
-            except Exception as exc:  # noqa: BLE001 - resolve every future after Started too
-                self._fail(ticket, exc)
-                if self._alarm is not None:
-                    self._alarm("webhook script runner failed", ticket)
-                return
-            if not ticket.started.done():
-                ticket.started.set_exception(
-                    RuntimeError("script runner completed without signalling Started")
-                )
-            if not ticket.completed.done():
-                ticket.completed.set_result(None)
-        finally:
-            channel_sem.release()
-            if script_sem is global_sem:
-                global_sem.release()
-            else:
-                script_sem.release()
-
     async def _run_ticket(
-        self, dedup_key: str, ticket: AdmissionTicket | ScriptAdmissionTicket
+        self, dedup_key: str, ticket: AdmissionTicket
     ) -> None:
         """Processes exactly one physical FIFO entry. Because `_existing_ticket` never
         creates a second generation for `dedup_key` while the current one is unretired
@@ -920,9 +780,6 @@ class Admission:
             if already_monitor_expired:
                 # Already failed + alarmed by the deadline monitor while this was still
                 # queued — nothing left to do but retire it (the `finally` below).
-                return
-            if isinstance(ticket, ScriptAdmissionTicket):
-                await self._run_script_ticket(ticket)
                 return
             if self._clock() >= ticket.deadline_at:
                 self._expire(ticket, "deadline exceeded before permit wait")
@@ -1029,10 +886,10 @@ class _Lane:
     def __init__(self, admission: weakref.ref[Admission], lane_key: str) -> None:
         self._admission_ref = admission
         self._lane_key = lane_key
-        self._queue: asyncio.Queue[tuple[str, AdmissionTicket | ScriptAdmissionTicket]] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[str, AdmissionTicket]] = asyncio.Queue()
         self._task = asyncio.get_running_loop().create_task(self._consume())
 
-    def put(self, dedup_key: str, ticket: AdmissionTicket | ScriptAdmissionTicket) -> None:
+    def put(self, dedup_key: str, ticket: AdmissionTicket) -> None:
         self._queue.put_nowait((dedup_key, ticket))
 
     def is_empty(self) -> bool:

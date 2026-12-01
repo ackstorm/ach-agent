@@ -35,8 +35,8 @@ SCHEMA_PATH = (
 # constants/sets the runtime validator uses (no second hand-written list to drift), not a
 # parallel schema authored independently of the model.
 #
-# Round-2 correctness re-check #1: channel type/block coherence, the webhook-script nested
-# gitlabEvents requirement, and the webhook conversational-events restriction ARE
+# Round-2 correctness re-check #1: channel type/block coherence and the webhook
+# conversational-events restriction ARE
 # representable (if/then/properties/not/enum) and ARE patched below (`_patch_channel_config`).
 #
 # Round-2 correctness re-check #2 (ACH's task-2-ach-report.md, confirmed against
@@ -95,39 +95,29 @@ def _not_null() -> dict:
     return {"not": {"type": "null"}}
 
 
-_ALL_CHANNEL_BLOCKS = ("webhook", "cron", "queue", "a2a", "openai", "script")
+_ALL_CHANNEL_BLOCKS = ("webhook", "cron", "queue", "a2a", "openai")
 
 
 def _patch_channel_config(defs: dict) -> None:
     """Mirror `ChannelConfig._check_type_block_coherence` (schema.py) in full: required
-    transport block per type, every foreign block forced null, `webhook-script`'s nested
-    `webhook.gitlabEvents` requirement and its `prompt`/`hooks` prohibition, and `webhook`'s
+    transport block per type, every foreign block forced null, and `webhook`'s
     restriction to the conversational GitLab event kinds (`CONVERSATIONAL_GITLAB_EVENTS`) unless
     `routing.sessionKey` is set.
     """
     channel = defs["ChannelConfig"]
     required_by_type = {
         "webhook": ["source", "webhook"],
-        "webhook-script": ["source", "webhook", "script"],
         "cron": ["cron"],
         "queue": ["queue"],
         "a2a": ["a2a"],
         "openai": ["openai"],
     }
-    # "webhook-script" is the one type allowed to carry BOTH its own block and "webhook"
-    # (ScriptBlock.check_type_block_coherence's one exception); every other foreign block
-    # must be null for every type, mirroring the Python `for foreign in (...)` loop exactly.
+    # Every foreign block must be null for every type, mirroring the Python
+    # `for foreign in (...)` loop exactly.
     foreign_null_by_type = {
         type_: [b for b in _ALL_CHANNEL_BLOCKS if b not in fields]
         for type_, fields in required_by_type.items()
     }
-
-    def _merge_webhook_constraint(extra: dict) -> dict:
-        # "properties"/"required" are no-ops against a null instance in Draft 2020-12 (they
-        # only constrain objects) — so a nested enrichment must be AND-ed with the "not
-        # null" base via allOf, never substituted for it, or a null `webhook` would silently
-        # satisfy the nested requirement instead of being rejected.
-        return {"allOf": [_not_null(), extra]}
 
     allOf = []
     for type_, fields in required_by_type.items():
@@ -137,25 +127,6 @@ def _patch_channel_config(defs: dict) -> None:
         }
         for foreign in foreign_null_by_type[type_]:
             then["properties"].setdefault(foreign, {"type": "null"})
-        if type_ == "webhook-script":
-            # fix-2 gap A: webhook-script requires source == "gitlab" specifically (schema.py:
-            # "if self.source != 'gitlab': raise") — plain "webhook" only requires source
-            # non-null (gitlab/github/generic all valid there), so this is NOT shared with the
-            # generic non-null `source` constraint the fields loop above already set.
-            then["properties"]["source"] = {"const": "gitlab"}
-            # The required "webhook" block must itself carry gitlabEvents; webhook-script
-            # forbids prompt/hooks (routed project/system events have no conversational
-            # target for those to apply to).
-            then["properties"]["webhook"] = _merge_webhook_constraint(
-                {
-                    "required": ["gitlabEvents"],
-                    "properties": {"gitlabEvents": {"not": {"type": "null"}}},
-                }
-            )
-            then["properties"]["prompt"] = {"type": "null"}
-            then["properties"]["hooks"] = {"type": "null"}
-            then["properties"]["rateLimit"] = {"type": "null"}
-            then["properties"]["retryLostRuns"] = {"type": "null"}
         if type_ == "webhook":
             # Project/system kinds carry no merge request or issue: a webhook channel lists them
             # only with routing.sessionKey (schema.py's `extra` check); else conversational kinds.

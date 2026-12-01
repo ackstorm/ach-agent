@@ -72,17 +72,6 @@ func RenderOpenAIV1(ch *v1.ChannelSpec) *WSOpenAIBlock {
 	return &WSOpenAIBlock{Auth: WSOpenAIAuthBlock{Env: channelSecretEnvName(ch)}}
 }
 
-// RenderScriptV1 maps channels[].script (schema ScriptBlock — shape-compatible with the
-// existing PrepareBlock: script/env/secretEnv/timeoutSeconds, no scope or destination).
-// Strict (renderHookV1): a forwardEnv name absent from the merged environment errors
-// rather than silently vanishing from the rendered script block.
-func RenderScriptV1(ch *v1.ChannelSpec, resolvedEnv []corev1.EnvVar) (*PrepareBlock, error) {
-	if ch.Script == nil {
-		return nil, nil
-	}
-	return renderPrepareV1(ch, ch.Script, resolvedEnv, "SCRIPT")
-}
-
 // WSChannelBlock is one channels[] entry (schema ChannelConfig — name/type required;
 // routing is always present, explicit null when there is no override).
 type WSChannelBlock struct {
@@ -96,7 +85,6 @@ type WSChannelBlock struct {
 	Prompt        string            `json:"prompt,omitempty"`
 	Webhook       *WSWebhookBlock   `json:"webhook,omitempty"`
 	Hooks         *v1.ChannelHooks  `json:"hooks,omitempty"`
-	Script        *PrepareBlock     `json:"script,omitempty"`
 	Cron          *CronBlock        `json:"cron,omitempty"`
 	Queue         *WSQueueBlock     `json:"queue,omitempty"`
 	A2A           *WSA2ABlock       `json:"a2a,omitempty"`
@@ -138,21 +126,17 @@ func checkExitCodes(ch *v1.ChannelSpec) error {
 }
 
 // RenderChannelV1 maps one ChannelSpec to the wire shape, reusing the legacy CronBlock
-// (unchanged), the webhook/routing/script mappers above and the channel's hooks verbatim, plus
+// (unchanged), the webhook/routing mappers above and the channel's hooks verbatim, plus
 // the env bindings of its delivery headers.
 func RenderChannelV1(ch *v1.ChannelSpec, resolvedEnv []corev1.EnvVar) (WSChannelBlock, []EnvBinding, error) {
-	script, err := RenderScriptV1(ch, resolvedEnv)
-	if err != nil {
-		return WSChannelBlock{}, nil, err
-	}
 	if err := checkExitCodes(ch); err != nil {
 		return WSChannelBlock{}, nil, err
 	}
 	cb := WSChannelBlock{
 		Name: ch.Name, Type: ch.Type, Concurrency: ch.Concurrency, RateLimit: ch.RateLimit, RetryLostRuns: ch.RetryLostRuns, Source: ch.Source,
 		Routing: RenderRoutingV1(ch.Routing), Prompt: ch.Prompt, Hooks: ch.Hooks,
-		Webhook: RenderWebhookV1(ch), Script: script,
-		Queue: RenderQueueV1(ch.Queue), A2A: RenderA2AV1(ch), OpenAI: RenderOpenAIV1(ch),
+		Webhook: RenderWebhookV1(ch),
+		Queue:   RenderQueueV1(ch.Queue), A2A: RenderA2AV1(ch), OpenAI: RenderOpenAIV1(ch),
 	}
 	if ch.Cron != nil {
 		cb.Cron = &CronBlock{Schedule: ch.Cron.Schedule, Timezone: ch.Cron.Timezone}
@@ -545,12 +529,11 @@ func Render(p v1.AgentProfile, a v1.Agent) (WSConfig, []EnvBinding, error) {
 		return WSConfig{}, nil, err
 	}
 	resolvedEnv := ResolveEnv(a.Spec.Env, p.Spec.Control.Env)
-	engine, err := RenderEngineV1(a.Spec.Engine, resolvedEnv)
+	engine, err := RenderEngineV1(a.Spec.Engine)
 	if err != nil {
 		return WSConfig{}, nil, err
 	}
-	// engine.env carries the resolved spec.sandbox.forwardEnv; the old engine.forwardEnv is
-	// refused before Render (RemovedFields).
+	// engine.env carries the resolved spec.sandbox.forwardEnv.
 	if fe := p.Spec.Sandbox.ForwardEnv; len(fe) > 0 {
 		if err := validateForwardEnv("sandbox.forwardEnv", fe, resolvedEnv); err != nil {
 			return WSConfig{}, nil, err

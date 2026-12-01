@@ -12,11 +12,11 @@ import pytest
 
 from ach_runtime.config.canonical import compute_config_version
 from ach_runtime.config.public import PublicConfig
-from ach_runtime.config.schema import ScriptBlock, parse_config
+from ach_runtime.config.schema import parse_config
 from ach_runtime.execution.wire import RunStatus, StartRequest, Started
 from ach_runtime.channels.event import Event, RoutedEvent
 from ach_runtime.channels.routing import route
-from ach_runtime.harness.admission import AdmissionTicket, ScriptAdmissionTicket
+from ach_runtime.harness.admission import AdmissionTicket
 from ach_runtime import __version__
 from ach_runtime.harness.control import Control, _render_prompt, assemble
 from ach_runtime.harness.delivery import Delivery
@@ -2502,37 +2502,6 @@ async def test_control_close_joins_lifecycle_before_clients() -> None:
     assert closed.index("lifecycle") < min(closed.index("delivery"), closed.index("mini"), closed.index("facade"))
 
 
-async def test_control_runs_script_ticket_without_workspace_assembly(tmp_path: Path) -> None:
-    output = tmp_path / "control-script"
-    script = ScriptBlock.model_validate({
-        "script": 'printf "%s|%s|%s" "$ACH_EVENT_ID" "${ACH_SESSION_KEY-unset}" "$GITLAB_TOKEN" > "$OUT"',
-        "env": {"OUT": str(output)},
-        "secretEnv": {"GITLAB_TOKEN": {"env": "SCRIPT_TOKEN"}},
-    })
-    event = Event(
-        "control-delivery", "gitlab-register-hook", "merge_request", "gitlab",
-        context={"gitlab": {
-            "projectId": "42", "projectPath": "team/service", "mergeRequestIid": "7",
-        }},
-    )
-    ticket = ScriptAdmissionTicket(
-        "inv-script", "ach", "3fa0b3b2-9c7a-4e1d-8a2f-6d1c0e9b4a77", event,
-        datetime.now(timezone.utc) + timedelta(seconds=10),
-        asyncio.get_running_loop().create_future(), asyncio.get_running_loop().create_future(),
-    )
-    control = type("ScriptControlFixture", (), {})()
-    control.config = type("Config", (), {
-        "channels": [type("Channel", (), {"name": event.channel, "type": "webhook-script", "script": script})()],
-    })()
-    control._private_env = {"PATH": "/bin:/usr/bin", "SCRIPT_TOKEN": "selected-token"}
-
-    result = await Control.run(control, event, ticket)
-
-    assert result is None
-    assert ticket.started.done() and ticket.started.exception() is None
-    assert output.read_text() == "control-delivery|unset|selected-token"
-
-
 def _memory_ticket(config, invocation_id: str, *, session_ref: str = "b" * 64) -> AdmissionTicket:
     routed = RoutedEvent(
         Event(invocation_id, "gitlab-mr-review", "merge_request", "gitlab", payload={"title": "fix"}),
@@ -4115,7 +4084,7 @@ class _Journal:
     def __init__(self, entries=(), *, fail: bool = False, calls: list | None = None,
                  results: dict | None = None) -> None:
         self.entries, self.fail, self.calls = list(entries), fail, calls if calls is not None else []
-        self.records: list[tuple[str, str]] = []
+        self.records: list[str] = []
         self.accepted: dict[str, datetime | None] = {}
         self.forgotten: list[str] = []
         self.results: dict[str, RunStatus] = dict(results or {})
@@ -4127,8 +4096,8 @@ class _Journal:
             raise OSError("s3 down")
         return list(self.entries)
 
-    async def record(self, invocation_id, *, kind, event, routed, accepted_at=None) -> None:
-        self.records.append((invocation_id, kind))
+    async def record(self, invocation_id, *, event, routed, accepted_at=None) -> None:
+        self.records.append(invocation_id)
         self.accepted[invocation_id] = accepted_at
         self.order.append("record")
 
@@ -4153,7 +4122,7 @@ def _journaled(control, journal: _Journal, *, hold: bool = True) -> None:
         control.admission._runner = held
 
 
-def _entry(control, event_id: str, *, age: float = 0.0, kind: str = "agent", channel: str = "gitlab-mr-review",
+def _entry(control, event_id: str, *, age: float = 0.0, channel: str = "gitlab-mr-review",
            event_type: str = "merge_request", context: dict | None = None,
            workspace_key: str = "w", session_key: str = "s"):
     from ach_runtime.harness.journal import JournalEntry
@@ -4162,7 +4131,7 @@ def _entry(control, event_id: str, *, age: float = 0.0, kind: str = "agent", cha
     event = Event(event_id, channel, event_type, "gitlab", payload={"title": "fix"}, context=context or {})
     return JournalEntry(
         invocation_id=invocation_digest(control.config.agent.uid, event.channel, event_id),
-        accepted_at=datetime.now(timezone.utc) - timedelta(seconds=age), kind=kind, event=event,
+        accepted_at=datetime.now(timezone.utc) - timedelta(seconds=age), event=event,
         workspace_key=workspace_key, session_key=session_key, rate_keys=(),
     )
 
@@ -4271,43 +4240,6 @@ async def test_replay_of_an_empty_journal_does_not_wait_for_deferred_adoptions(m
     monkeypatch.setattr(control.manager, "wait_deferred_adoptions", never)
     try:
         await asyncio.wait_for(control.replay_journal(), 1)
-    finally:
-        await control.close()
-
-
-async def test_replay_routes_old_script_entries_with_the_channel_s_routing_keeping_identity_and_order(
-    monkeypatch,
-) -> None:
-    control = await _control(_registrar_config())
-    older, newer = (
-        _entry(control, event_id, age=age, kind="script", channel="gitlab-register-hook", event_type="push",
-               context=_PROJECT_42, workspace_key="", session_key="")
-        for event_id, age in (("evt-a", 20), ("evt-b", 10))
-    )
-    journal = _Journal([older, newer])
-    _journaled(control, journal, hold=False)
-    calls: list[str] = []
-
-    async def held(routed, _ticket):
-        calls.append(routed.event_id)
-        await asyncio.Event().wait()
-
-    control.admission._runner = held
-    monkeypatch.setattr(control.manager, "wait_deferred_adoptions", _at_once)
-    try:
-        await control.replay_journal()
-        ticket = control.admission._tickets[older.invocation_id]
-        assert isinstance(ticket, AdmissionTicket)
-        assert (ticket.routed_event.workspace_key, ticket.routed_event.session_key) == (
-            "gitlab:gitlab-register-hook:42", "register")
-        assert journal.records == [(older.invocation_id, "agent"), (newer.invocation_id, "agent")]
-        assert journal.accepted == {older.invocation_id: older.accepted_at, newer.invocation_id: newer.accepted_at}
-        for _ in range(100):
-            if calls:
-                break
-            await asyncio.sleep(0.01)
-        await asyncio.sleep(0.05)
-        assert calls == ["evt-a"]  # evt-b waits behind it in the project's lane
     finally:
         await control.close()
 

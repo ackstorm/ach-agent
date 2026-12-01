@@ -20,7 +20,6 @@
   "limits": {
     "maxActiveWorkspaces": 2,
     "maxConcurrentInvocations": 2,
-    "maxConcurrentScripts": 1,
     "maxInvocationSeconds": 600,
     "maxQueuedTotal": 20,
     "idempotencyWindowSeconds": 3600,

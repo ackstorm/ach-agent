@@ -149,8 +149,8 @@ def normalize_gitlab(
         return None  # comment on commit/snippet, or noteable kind not routed
 
     if wh.gitlab_events is not None and kind in allowed:
-        # Project/system kinds (push, project_*): listed only by a webhook-script channel or by a
-        # webhook channel with routing.sessionKey (ChannelConfig checks it); keyed by project.
+        # Project/system kinds (push, project_*): listed only by a webhook channel with
+        # routing.sessionKey (ChannelConfig checks it); keyed by project.
         project = payload.get("project") or {}
         raw_project_id = project.get("id") or payload.get("project_id")
         project_id = _require_id(raw_project_id, "project.id or project_id")

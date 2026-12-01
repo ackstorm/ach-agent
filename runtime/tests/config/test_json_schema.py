@@ -174,14 +174,6 @@ def _mutation_cron_type_missing_cron_block(w: dict[str, Any]) -> None:
     w["channels"][0]["webhook"] = None
 
 
-def _mutation_webhook_script_missing_nested_gitlab_events(w: dict[str, Any]) -> None:
-    w["channels"][0]["type"] = "webhook-script"
-    w["channels"][0]["script"] = {"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10}
-    w["channels"][0]["webhook"]["gitlabEvents"] = None
-    w["channels"][0]["prompt"] = None
-    w["channels"][0].pop("hooks")
-
-
 def _mutation_webhook_routing_nonconversational_event(w: dict[str, Any]) -> None:
     w["channels"][0]["webhook"]["gitlabEvents"] = ["push"]
 
@@ -190,43 +182,9 @@ def _mutation_webhook_with_foreign_cron_block(w: dict[str, Any]) -> None:
     w["channels"][0]["cron"] = {"schedule": "* * * * *", "timezone": "UTC"}
 
 
-def _mutation_webhook_script_keeps_forbidden_prompt(w: dict[str, Any]) -> None:
-    w["channels"][0]["type"] = "webhook-script"
-    w["channels"][0]["script"] = {"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10}
-    # prompt stays non-null (webhook-script forbids it) — hooks removed so only prompt is under test.
-    w["channels"][0].pop("hooks")
-
-
-def _mutation_webhook_script_with_rate_limit(w: dict[str, Any]) -> None:
-    w["channels"][0]["type"] = "webhook-script"
-    w["channels"][0]["script"] = {"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10}
-    w["channels"][0]["prompt"] = None
-    w["channels"][0].pop("hooks")
-    w["channels"][0]["rateLimit"] = {"maxPerHour": 5}
-
-
-def _mutation_webhook_script_with_retry_lost_runs(w: dict[str, Any]) -> None:
-    _mutation_webhook_script_with_rate_limit(w)
-    channel = w["channels"][0]
-    channel.pop("rateLimit", None)
-    channel["retryLostRuns"] = True
-
-
 # review I5 follow-up: endpoint/image/quantity leaves, exported alongside the same I2 patch.
 def _mutation_facade_endpoint_missing_scheme(w: dict[str, Any]) -> None:
     w["infrastructure"]["facadeEndpoint"] = "ach-control.ach.svc:8081"
-
-
-# fix-2 gap A: webhook-script requires source == "gitlab" specifically — plain "webhook"
-# accepts github/generic too, so this must be its own case, not folded into the generic
-# "source missing" mutation already covered by _mutation_cron_type_missing_cron_block-style
-# non-null checks.
-def _mutation_webhook_script_source_not_gitlab(w: dict[str, Any]) -> None:
-    w["channels"][0]["type"] = "webhook-script"
-    w["channels"][0]["source"] = "generic"
-    w["channels"][0]["script"] = {"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10}
-    w["channels"][0]["prompt"] = None
-    w["channels"][0].pop("hooks")
 
 
 def _mutation_persistence_volume_without_retention(w: dict[str, Any]) -> None:
@@ -257,12 +215,6 @@ def _mutation_flat_lifecycle_hook(w: dict[str, Any]) -> None:
     w["hooks"]["sessionStart"] = {"script": "true"}
 
 
-def _mutation_webhook_script_with_hooks(w: dict[str, Any]) -> None:
-    w["channels"][0]["type"] = "webhook-script"
-    w["channels"][0]["script"] = {"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10}
-    w["channels"][0]["prompt"] = None
-
-
 # The review's own six reproduction cases (task-2-schema-review.md I2 evidence) plus the
 # broader channel-coherence/whitespace/snake_case cases its own pre-commit re-check asked
 # for, plus I5's endpoint/image/quantity/fixed-path leaves — not just the reviewer's repro
@@ -277,14 +229,9 @@ NEGATIVE_MUTATIONS = {
     "webhook_channel_missing_webhook_block": _mutation_webhook_channel_missing_webhook_block,
     "snake_case_max_steps": _mutation_snake_case_max_steps,
     "cron_type_missing_cron_block": _mutation_cron_type_missing_cron_block,
-    "webhook_script_missing_nested_gitlab_events": _mutation_webhook_script_missing_nested_gitlab_events,
     "webhook_routing_nonconversational_event": _mutation_webhook_routing_nonconversational_event,
     "webhook_with_foreign_cron_block": _mutation_webhook_with_foreign_cron_block,
-    "webhook_script_keeps_forbidden_prompt": _mutation_webhook_script_keeps_forbidden_prompt,
-    "webhook_script_with_rate_limit": _mutation_webhook_script_with_rate_limit,
-    "webhook_script_with_retry_lost_runs": _mutation_webhook_script_with_retry_lost_runs,
     "facade_endpoint_missing_scheme": _mutation_facade_endpoint_missing_scheme,
-    "webhook_script_source_not_gitlab": _mutation_webhook_script_source_not_gitlab,
     "persistence_volume_without_retention": _mutation_persistence_volume_without_retention,
     "persistence_none_with_retention": _mutation_persistence_none_with_retention,
     "persistence_s3_without_retention": _mutation_persistence_s3_without_retention,
@@ -292,7 +239,6 @@ NEGATIVE_MUTATIONS = {
     "run_start_on_unknown_action": _mutation_run_start_on_unknown_action,
     "removed_channel_handoff": _mutation_removed_channel_handoff,
     "flat_lifecycle_hook": _mutation_flat_lifecycle_hook,
-    "webhook_script_with_hooks": _mutation_webhook_script_with_hooks,
 }
 
 
@@ -328,20 +274,6 @@ def test_persistence_volume_accepted_by_schema(
 ) -> None:
     wire = copy.deepcopy(pr_review_wire)
     wire["workspace"]["persistence"] = {"type": "volume", "retentionDays": 30}
-    _resign(wire)
-    assert list(runtime_validator.iter_errors(wire)) == []
-
-
-def test_webhook_script_with_source_gitlab_accepted_by_schema(
-    runtime_validator: Draft202012Validator, pr_review_wire: dict[str, Any]
-) -> None:
-    """fix-2 gap A positive: source == "gitlab" (the only value Python accepts for
-    webhook-script) must still validate once the const constraint is in place."""
-    wire = copy.deepcopy(pr_review_wire)
-    wire["channels"][0]["type"] = "webhook-script"
-    wire["channels"][0]["script"] = {"script": "x", "env": {}, "secretEnv": {}, "timeoutSeconds": 10}
-    wire["channels"][0]["prompt"] = None
-    wire["channels"][0].pop("hooks")
     _resign(wire)
     assert list(runtime_validator.iter_errors(wire)) == []
 

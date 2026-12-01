@@ -51,10 +51,6 @@ type EngineSpec struct {
 	// +optional
 	// +kubebuilder:validation:Enum=opencode;pi
 	Type *string `json:"type,omitempty"`
-	// ForwardEnv is the old form: refused by the operator (reason RemovedFields), deleted in
-	// the next release. Use sandbox.forwardEnv.
-	// +optional
-	ForwardEnv []string `json:"forwardEnv,omitempty"`
 	// DenyTools names native engine tools (e.g. question, execute, websearch, webfetch)
 	// hidden from the managed agent's model. MCP tools are governed by
 	// ach.capability.filter.exclude.tools; a dotted name is MCP syntax and is rejected.
@@ -100,8 +96,8 @@ type CompactionKeepSpec struct {
 
 // LimitsSpec bounds invocations (config: limits.*, contract §3). Fields stay POINTERS
 // (except MaxSteps, below) so an agent can override one limit without restating the rest —
-// per-field merge via ResolveLimits. The wire schema requires every field but
-// maxConcurrentScripts unconditionally, but that completeness is checked on the RESOLVED
+// per-field merge via ResolveLimits. The wire schema requires every field
+// unconditionally, but that completeness is checked on the RESOLVED
 // result (RenderLimitsV1), not by forcing the type non-pointer.
 type LimitsSpec struct {
 	// +optional
@@ -110,9 +106,6 @@ type LimitsSpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	MaxConcurrentInvocations *int64 `json:"maxConcurrentInvocations,omitempty"`
-	// +optional
-	// +kubebuilder:validation:Minimum=1
-	MaxConcurrentScripts *int64 `json:"maxConcurrentScripts,omitempty"`
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	MaxInvocationSeconds *int64 `json:"maxInvocationSeconds,omitempty"`

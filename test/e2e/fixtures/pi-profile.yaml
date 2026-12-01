@@ -13,7 +13,6 @@ spec:
   limits:
     maxActiveWorkspaces: 4
     maxConcurrentInvocations: 4
-    maxConcurrentScripts: 2
     maxInvocationSeconds: 300
     maxQueuedTotal: 100
     idempotencyWindowSeconds: 3600

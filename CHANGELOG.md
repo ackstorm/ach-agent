@@ -5,6 +5,26 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Removed
+
+- Breaking: the fields 0.8.18 refused. `channels[].handoff`, `channels[].script`, channel type `webhook-script`,
+  `spec.hooks.<moment>.script` and `.timeoutSeconds` (a lifecycle hook takes only `sandbox`), and
+  `engine.forwardEnv` on Agent and AgentProfile.
+- Breaking: `limits.maxConcurrentScripts` on Agent and AgentProfile, and in the workspace config.
+- The `RemovedFields` refusal, in the operator and in `operator validate`: the fields no longer exist.
+- The `webhook-script` runner and its capacity pool. The control no longer replays a journaled `webhook-script`
+  event of 0.8.18: it drops it as unreadable (`journal_unavailable`).
+- The metrics `ach_agent_webhook_script_runs_total` and `ach_agent_webhook_script_failures_total`, and their
+  dashboard panels.
+
+### Upgrade
+
+- Before rolling the operator: no AgentProfile sets `limits.maxConcurrentScripts`, and no Agent sets a field
+  0.8.18 refused (none shows `WorkloadApplied=False`, reason `RemovedFields`). Migration: docs/install.md,
+  "From 0.8.17".
+
 ## [0.8.18] - 2026-12-01
 
 ### Added

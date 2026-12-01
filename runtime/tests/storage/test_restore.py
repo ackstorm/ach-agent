@@ -286,13 +286,13 @@ async def test_restore_staging_phase_cancellation_drains_worker(  # noqa: ANN001
         worker_finished.set()
         return p
 
-    def _holding_hash(path, *, block_size=1024 * 1024):  # noqa: ANN001
+    def _holding_hash(path):  # noqa: ANN001
         if held_phase != "hash":
-            return real_hash(path, block_size=block_size)
+            return real_hash(path)
         io_thread_ids.append(threading.get_ident())
         hold.set()
         assert release.wait(timeout=5), "watchdog: hash was never released"
-        result = real_hash(path, block_size=block_size)
+        result = real_hash(path)
         worker_finished.set()
         return result
 

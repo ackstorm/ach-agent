@@ -100,12 +100,17 @@ log = logging.getLogger(__name__)
 
 
 async def _cancel_all(tasks: list[asyncio.Task[Any]], kind: str) -> None:
-    """Cancel and await every task; an error other than the cancellation is logged, not raised."""
+    """Cancel and await every task; an error other than the cancellation is logged, not raised.
+    A cancellation of the caller is absorbed too, so `close` still fails every ticket."""
     for task in tasks:
         task.cancel()
-    for result in await asyncio.gather(*tasks, return_exceptions=True):
-        if isinstance(result, Exception):
-            log.warning("admission close: a %s failed", kind, exc_info=result)
+    for task in tasks:
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            log.warning("admission close: a %s failed", kind, exc_info=True)
 
 
 Clock = Callable[[], datetime]

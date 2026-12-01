@@ -994,11 +994,11 @@ async def test_receive_hash_cancellation_drains_worker(tmp_path, monkeypatch) ->
     worker_finished = threading.Event()
     io_thread_ids: list[int] = []
 
-    def _holding_hash(path, *, block_size=1024 * 1024):  # noqa: ANN001
+    def _holding_hash(path):  # noqa: ANN001
         io_thread_ids.append(threading.get_ident())
         hold.set()
         assert release.wait(timeout=5), "watchdog: hash was never released"
-        result = real_hash(path, block_size=block_size)
+        result = real_hash(path)
         worker_finished.set()
         return result
 

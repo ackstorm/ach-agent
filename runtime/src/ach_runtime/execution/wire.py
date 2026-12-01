@@ -162,6 +162,12 @@ class RunStatus(_WireModel):
     _deadline_aware = field_validator("deadline_at")(_tz_aware_utc)
 
 
+def ended_by_hook(status: RunStatus) -> bool:
+    """A runStart hook ended the run (`answer` or `skip`): no engine turn holds its reply."""
+    return status.state == "skipped" or (
+        isinstance(status.result, dict) and status.result.get("source") == "hook")
+
+
 class CancelRequest(_WireModel):
     invocation_id: str = Field(min_length=1, alias="invocationId")
     reason: str = Field(min_length=1)

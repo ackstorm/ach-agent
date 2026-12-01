@@ -154,3 +154,34 @@ async def test_queue_start_uses_legacy_group_consumer_and_redis_url(monkeypatch:
     await consumer.stop()
     assert seen == ["redis://localhost:6379"]
     assert client.groups == [("ach:jobs", "ach-jobs", "0", True)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [
+    {"state": "completed", "result": {"text": "Project hook registered", "source": "hook"}},
+    {"state": "skipped"},
+    {"state": "failed", "error": "exited 1: GitLab API 500"},
+], ids=["answer", "skip", "fail"])
+async def test_a_run_a_control_hook_ended_is_acked(fields) -> None:
+    from ach_runtime.channels.queue import QueueConsumer
+    from ach_runtime.execution.wire import RunStatus
+    from ach_runtime.harness.admission import Admission
+
+    async def finish_in_control(routed, ticket):
+        # Control._finish_in_control: Started settles successfully, then the outcome; no sandbox.
+        ticket.mark_started()
+        return RunStatus(
+            invocationId=ticket.invocation_id, channel=routed.channel, workspaceRef=ticket.workspace_ref,
+            sessionRef=ticket.session_ref, runId=None, configVersion="a" * 64,
+            deadlineAt=ticket.deadline_at, **fields,
+        )
+
+    admission = Admission(
+        namespace="ach", agent_uid="agent", max_concurrent_invocations=1, max_queued_total=10,
+        idempotency_window_seconds=60, max_invocation_seconds=60, workspace_max_concurrent_sessions=1,
+        channel_concurrency=None, clock=lambda: datetime.now(UTC), runner=finish_in_control,
+    )
+    redis = FakeRedis()
+    await QueueConsumer(_channel(), SimpleNamespace(admission=admission), redis)._handle_message("7-0", {"task": "x"})
+    assert redis.acked == ["7-0"]  # a hook-declared failure is still acked: nothing to redeliver
+    await admission.close()

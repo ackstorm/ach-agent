@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 
 from ach_runtime.channels.event import Event, RoutedEvent
+from ach_runtime.execution.wire import RunStatus, ended_by_hook
 from ach_runtime.harness.agent import AGENT_FACADE_PORT, SINGLE_UNIT_WARNING, make_agent_assembly
 from ach_runtime.harness.app import _retrieve_outcome
 from ach_runtime.harness.boot import run_control
@@ -98,6 +99,8 @@ async def _reply(ticket: Any, control: asyncio.Task[None], stdout: int) -> int:
         control.result()  # re-raises the control failure
         raise RunError("the agent stopped before the run finished")
     status = None if outcome.cancelled() or outcome.exception() is not None else outcome.result()
+    if getattr(status, "state", None) == "skipped":
+        return 0  # a runStart hook skipped the request: nothing to print
     if getattr(status, "state", None) != "completed":
         raise RunError(f"the run failed: {_outcome_error(outcome)}")
     text = status.result.get("text") if isinstance(status.result, dict) else None
@@ -190,11 +193,20 @@ async def run_local(
                 engine = source.engine(unit)
                 if engine is not None and (found := await engine.tui_command(sref)) is not None:
                     return found
-            if ticket.completed.done():  # the warm-up run ended with no session to attach to
-                raise RunError(f"the warm-up run failed: {_outcome_error(ticket.completed)}")
+            done = ticket.completed
+            if done.done():  # the warm-up run ended with no session to attach to
+                status = None if done.cancelled() or done.exception() is not None else done.result()
+                if isinstance(status, RunStatus) and ended_by_hook(status):
+                    return status
+                raise RunError(f"the warm-up run failed: {_outcome_error(done)}")
             return None
 
         command = await _wait(target, "the TUI session to start", task, deadline)
+        if isinstance(command, RunStatus):  # a runStart hook ended the warm-up: no engine session
+            reply = command.result.get("text") if isinstance(command.result, dict) else None
+            say(f"a runStart hook ended the warm-up run ({command.state}){f': {reply}' if reply else ''}; "
+                "no session to attach")
+            return 0
         if (expires := token_expiry(os.environ.get(KEY_ENV, ""))) is not None:
             minutes = int((expires - datetime.now(UTC)).total_seconds() // 60)
             say(f"warning: the ACH session token expires at {expires:%H:%M} UTC (in {minutes} min); "

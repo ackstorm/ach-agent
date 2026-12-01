@@ -121,6 +121,9 @@ def promote(config: Path, deploy: Path, *, name: str) -> str:
         capability["skills"] = skills
     spec: dict[str, Any] = {"capabilityServer": server, server: capability}
     spec.update({key: written[key] for key in _COPIED if key in written})
+    # `hooks.runStart` belongs to `run`'s own channel; in the CR it goes on a channel of deploy.yaml.
+    if lifecycle := {moment: hook for moment, hook in written.get("hooks", {}).items() if moment != "runStart"}:
+        spec["hooks"] = lifecycle
     if manifest.prompt is not None and manifest.prompt.system.type == "file":
         try:
             spec["prompt"]["system"] = _system_prompt(manifest.prompt.system, config.parent)
@@ -166,7 +169,7 @@ def deploy_skeleton(config: Path, *, base_url: str | None = None) -> str:
         "    # - name: tick",
         "    #   type: cron",
         '    #   cron: {schedule: "*/15 * * * *"}',
-        "    # - name: hook   # also webhook, webhook-script, queue, a2a: see docs/install.md",
+        "    # - name: hook   # also webhook, queue, a2a: see docs/install.md",
         "    #   type: webhook",
         "    #   source: generic",
         "    #   webhook: {auth: {type: header_token, header: X-Token, secretRef: {name: hook, key: token}}}",

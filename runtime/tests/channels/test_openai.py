@@ -193,6 +193,7 @@ def test_run_outcome() -> None:
     assert run_outcome(_status("completed", {"text": "answer"})) == (True, "answer")
     assert run_outcome(_status("completed", {"text": "  "})) == (False, "the agent returned no text")
     assert run_outcome(_status("failed", error="boom")) == (False, "boom")
+    assert run_outcome(_status("skipped")) == (True, "")
     assert run_outcome(object()) == (False, "Invocation failed")
 
 
@@ -476,3 +477,130 @@ async def test_stream_disconnect_leaves_the_run_running(monkeypatch) -> None:
         status = await asyncio.wait_for(ticket.completed, 1)
     assert not ticket.completed.cancelled() and status.state == "completed"
     assert control.progress == {}
+
+
+HOOK_TEXT = "from the hook"
+
+
+def _hook_end(ticket, action: str) -> RunStatus:
+    """What the control-side terminal path settles for a runStart hook result."""
+    ticket.mark_started()
+    fields = {
+        "answer": {"state": "completed", "result": {"text": HOOK_TEXT, "source": "hook"}},
+        "skip": {"state": "skipped"},
+        "fail": {"state": "failed", "error": "exited 1: no such project"},
+    }[action]
+    return RunStatus(
+        invocationId=ticket.invocation_id, channel="chat", workspaceRef=ticket.workspace_ref,
+        sessionRef=ticket.session_ref, runId=None, configVersion="a" * 64,
+        deadlineAt=ticket.deadline_at, **fields,
+    )
+
+
+def _data(response) -> list[str]:
+    return [line[len("data: "):] for line in response.text.split("\n\n") if line.startswith("data: ")]
+
+
+async def test_hook_results_reach_a_json_caller(monkeypatch) -> None:
+    async def runner(control, routed, ticket):
+        return _hook_end(ticket, routed.event.payload["text"])
+
+    client, _ = _client(runner, monkeypatch=monkeypatch)
+    async with client:
+        replies = {action: await client.post("/openai/chat/v1/chat/completions", headers=AUTH,
+                                             json={"messages": [_user(action)]})
+                   for action in ("answer", "skip", "fail")}
+    assert replies["answer"].status_code == 200
+    assert replies["answer"].json()["choices"][0]["message"]["content"] == HOOK_TEXT
+    assert replies["skip"].status_code == 200
+    assert replies["skip"].json()["choices"] == [
+        {"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}]
+    assert replies["fail"].status_code == 500
+    assert replies["fail"].json()["error"]["message"] == "exited 1: no such project"
+
+
+async def test_hook_results_reach_a_streaming_caller(monkeypatch) -> None:
+    async def runner(control, routed, ticket):
+        return _hook_end(ticket, routed.event.payload["text"])
+
+    client, _ = _client(runner, monkeypatch=monkeypatch)
+    async with client:
+        replies = {action: await client.post("/openai/chat/v1/chat/completions", headers=AUTH,
+                                             json={"stream": True, "messages": [_user(action)]})
+                   for action in ("answer", "skip", "fail")}
+    answer = _data(replies["answer"])
+    assert answer[-1] == "[DONE]"
+    assert [json.loads(e)["choices"][0]["delta"] for e in answer[:-1]][-2:] == [{"content": HOOK_TEXT}, {}]
+    skip = _data(replies["skip"])
+    # The role chunk, the stop chunk and [DONE]: no content chunk.
+    assert skip[-1] == "[DONE]"
+    assert [json.loads(e)["choices"][0] for e in skip[:-1]] == [
+        {"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None},
+        {"index": 0, "delta": {}, "finish_reason": "stop"},
+    ]
+    fail = replies["fail"].text
+    assert '"exited 1: no such project"' in fail and "[DONE]" not in fail
+
+
+@pytest.mark.parametrize("action", ["answer", "skip"])
+async def test_a_hook_ended_turn_records_no_continuation(action, monkeypatch) -> None:
+    seen = []
+
+    async def runner(control, routed, ticket):
+        seen.append((routed.session_key, routed.event.payload["text"]))
+        if len(seen) == 1:
+            return _hook_end(ticket, action)
+        ticket.mark_started()
+        return _done(ticket, "engine reply")
+
+    client, control = _client(runner, monkeypatch=monkeypatch)
+    reply = HOOK_TEXT if action == "answer" else ""
+    async with client:
+        first = await client.post("/openai/chat/v1/chat/completions", headers=AUTH,
+                                  json={"messages": [_user("one")]})
+        await client.post("/openai/chat/v1/chat/completions", headers=AUTH, json={"messages": [
+            _user("one"), {"role": "assistant", "content": reply}, _user("two")]})
+    assert first.status_code == 200
+    assert control.session_lookups == []  # nothing was remembered, so no session was looked up
+    assert seen[1][0] != seen[0][0]
+    assert seen[1][1].startswith("The conversation so far:")
+
+
+async def test_a_retry_after_a_disconnect_runs_the_hook_again_and_replays_history(monkeypatch) -> None:
+    runs = []
+    release = asyncio.Event()
+
+    async def runner(control, routed, ticket):
+        runs.append(routed.event.payload["text"])
+        if len(runs) == 1:
+            await release.wait()
+        return _hook_end(ticket, "answer")
+
+    client, control = _client(runner, monkeypatch=monkeypatch)
+    async with client:
+        ticket = control.admission.admit(route(Event(
+            event_id="openai:1", channel="chat", type="openai", source="openai", payload={"text": "draw"},
+            context={"openai": {"conversation": "c1", "stream": True}}), control.config.channels[0]))
+
+        async def answered(text: str) -> None:
+            raise AssertionError("nobody is listening")
+
+        stream = _stream(control, ticket, "chatcmpl-1", "m", answered)
+        await anext(stream)  # the role chunk
+        reading = asyncio.ensure_future(anext(stream))
+        await asyncio.sleep(0.01)
+        reading.cancel()  # the client disconnects
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+        release.set()
+        await asyncio.wait_for(ticket.completed, 1)
+        retry = await client.post("/openai/chat/v1/chat/completions", headers=AUTH,
+                                  json={"messages": [_user("draw")]})
+        follow = await client.post("/openai/chat/v1/chat/completions", headers=AUTH, json={"messages": [
+            _user("draw"), {"role": "assistant", "content": HOOK_TEXT}, _user("again")]})
+    assert retry.status_code == 200
+    assert retry.json()["choices"][0]["message"]["content"] == HOOK_TEXT
+    assert follow.status_code == 200
+    assert runs[:2] == ["draw", "draw"]  # the retry ran the hook again
+    assert runs[2].startswith("The conversation so far:")  # no continuation: history replayed
+    assert control.session_lookups == []

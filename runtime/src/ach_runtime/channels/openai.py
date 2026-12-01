@@ -36,7 +36,7 @@ from ach_runtime.channels.event import Event
 from ach_runtime.channels.metrics import CHANNEL_INBOUND
 from ach_runtime.channels.routing import RoutingError, route
 from ach_runtime.config.schema import ChannelConfig
-from ach_runtime.execution.wire import RunStatus
+from ach_runtime.execution.wire import RunStatus, ended_by_hook
 from ach_runtime.harness.admission import (
     AdmissionClosedError,
     AdmissionQueueFullError,
@@ -281,9 +281,11 @@ def prompt_text(request: ChatRequest, *, continued: bool) -> str:
 
 
 def run_outcome(result: Any) -> tuple[bool, str]:
-    """(answered, the answer or the error message) of a finished run."""
+    """(answered, the answer or the error message) of a finished run; a skipped run answers ""."""
     if not isinstance(result, RunStatus):
         return False, "Invocation failed"
+    if result.state == "skipped":
+        return True, ""
     if result.state != "completed":
         return False, result.error or f"the run ended {result.state}"
     text = result.result.get("text") if isinstance(result.result, dict) else None
@@ -409,7 +411,8 @@ async def _stream(
             yield sse(error_body(text, 500))
             return
         await answered(text)
-        yield sse(chunk(request_id, model, {"content": text}))
+        if text:  # a skipped run streams only the role chunk, the stop chunk and [DONE]
+            yield sse(chunk(request_id, model, {"content": text}))
         yield sse(chunk(request_id, model, {}, "stop"))
         yield sse("[DONE]")
     finally:
@@ -486,6 +489,8 @@ def build_openai_app(
         model = parsed.model or agent_name
 
         async def answered(text: str) -> None:
+            if ended_by_hook(ticket.completed.result()):
+                return  # no session holds this turn: the next request replays the conversation
             endpoint = _endpoint(control, ticket.workspace_ref)
             await store.remember(parsed.messages, text, Continuation(
                 session_key, ticket.workspace_ref, endpoint.instance_id if endpoint is not None else ""))

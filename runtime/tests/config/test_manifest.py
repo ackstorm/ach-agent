@@ -275,3 +275,38 @@ def test_prompt_compose_reaches_the_config(tmp_path) -> None:
 def test_an_ach_prompt_passes_through_with_its_file(tmp_path) -> None:
     config = parse_config(_wire(tmp_path, MINIMAL + "prompt: {system: {type: ach, ach: finops, achFile: main.md}}\n"))
     assert (config.prompt.system.type, config.prompt.system.ach, config.prompt.system.file) == ("ach", "finops", "main.md")
+
+
+HOOKS = MINIMAL + """\
+hooks:
+  sessionStart:
+    sandbox: {script: echo ready}
+  runStart:
+    control: {script: exit 0, on: {0: answer}}
+    sandbox:
+      script: cat
+      stdin: prompt
+      stdout: prompt
+      "on": {0: continue, 78: skip}
+"""
+
+
+def test_hooks_reach_the_config_and_run_start_the_tui_channel(tmp_path) -> None:
+    wire = _wire(tmp_path, HOOKS)
+    assert wire["hooks"] == {"sessionStart": {"sandbox": {"script": "echo ready"}}}
+    assert wire["channels"][0]["hooks"] == {"runStart": {
+        "control": {"script": "exit 0", "on": {"0": "answer"}},  # a bare `on` is YAML 1.1 true
+        "sandbox": {"script": "cat", "stdin": "prompt", "stdout": "prompt",
+                    "on": {"0": "continue", "78": "skip"}},  # integer keys become strings
+    }}
+    parse_config(wire)
+
+
+def test_a_manifest_without_hooks_renders_none(tmp_path) -> None:
+    wire = _wire(tmp_path, MINIMAL)
+    assert "hooks" not in wire and "hooks" not in wire["channels"][0]
+
+
+def test_a_bad_hook_action_is_rejected_by_the_runtime_schema(tmp_path) -> None:
+    with pytest.raises(ConfigError):
+        _wire(tmp_path, MINIMAL + 'hooks: {runStart: {sandbox: {script: x, "on": {0: retry}}}}\n')

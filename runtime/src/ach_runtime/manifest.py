@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ach_runtime.config.canonical import compute_config_version
 from ach_runtime.config.schema import parse_config
@@ -128,6 +128,16 @@ class FilterSpec(BaseModel):
     exclude: dict[str, list[str]] = Field(default_factory=dict)
 
 
+def _string_on(block: Any) -> Any:
+    """YAML 1.1 reads a bare `on` key as true and `0:` as an integer; the config wants strings."""
+    if not isinstance(block, dict):
+        return block
+    block = {("on" if key is True else key): value for key, value in block.items()}
+    if isinstance(block.get("on"), dict):
+        block["on"] = {str(code): action for code, action in block["on"].items()}
+    return block
+
+
 class Manifest(BaseModel):
     """agent.yaml: every field has the Agent CR's name and shape, so `promote` copies it."""
 
@@ -147,6 +157,17 @@ class Manifest(BaseModel):
     filter: FilterSpec = Field(default_factory=FilterSpec)
     # Merged over the `limits` defaults; the RuntimeConfig schema validates the values.
     limits: dict[str, Any] = Field(default_factory=dict)
+    # Passed through: the lifecycle moments to the config's `hooks`, `runStart` to `run`'s own
+    # channel; the RuntimeConfig schema validates them.
+    hooks: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("hooks", mode="before")
+    @classmethod
+    def _run_start_on_keys(cls, hooks: Any) -> Any:
+        run_start = hooks.get("runStart") if isinstance(hooks, dict) else None
+        if not isinstance(run_start, dict):
+            return hooks
+        return {**hooks, "runStart": {place: _string_on(block) for place, block in run_start.items()}}
 
     @model_validator(mode="before")
     @classmethod
@@ -280,6 +301,11 @@ def manifest_to_wire(
         "channels": [copy.deepcopy(_TUI_CHANNEL)],
     }
     wire["limits"].update(manifest.limits)
+    hooks = copy.deepcopy(manifest.hooks)
+    if (run_start := hooks.pop("runStart", None)) is not None:
+        wire["channels"][0]["hooks"] = {"runStart": run_start}
+    if hooks:
+        wire["hooks"] = hooks
     wire["engine"]["denyTools"] = manifest.engine.deny_tools
     if manifest.engine.type != "opencode":
         wire["engine"]["type"] = manifest.engine.type

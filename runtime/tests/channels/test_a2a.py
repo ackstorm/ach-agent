@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from ach_runtime.channels.a2a import (
     A2AAgentExecutorBridge,
     A2A_OUTPUT_INSTRUCTIONS,
+    NOT_RUN,
     RESTARTING_QUEUED,
     RESTARTING_RUNNING,
     build_a2a_app,
@@ -746,32 +747,6 @@ def test_failed_native_status_preserves_the_provider_error(monkeypatch) -> None:
     asyncio.run(scenario())
 
 
-def test_skipped_run_is_rejected_with_reason(monkeypatch) -> None:
-    from a2a.types.a2a_pb2 import TASK_STATE_REJECTED
-
-    monkeypatch.setenv("A2A_TEST_SECRET", SECRET)
-    config = _channel()
-
-    async def runner(routed, ticket):
-        ticket.mark_started()
-        return RunStatus(
-            invocationId=ticket.invocation_id, channel=routed.channel,
-            workspaceRef=ticket.workspace_ref, sessionRef=ticket.session_ref, runId="run-1",
-            configVersion="a" * 64, deadlineAt=ticket.deadline_at, state="skipped",
-        )
-
-    control = _control(config, runner)
-    queue = _Queue()
-
-    async def scenario() -> None:
-        await A2AAgentExecutorBridge(control, config).execute(_Context("skipped"), queue)
-        assert queue.events[-1].status.state == TASK_STATE_REJECTED
-        assert queue.events[-1].status.message.parts[0].text == "skipped by sessionStart"
-        await control.admission.close()
-
-    asyncio.run(scenario())
-
-
 def test_recovered_ambiguous_task_fails_without_replaying_runner(monkeypatch) -> None:
     monkeypatch.setenv("A2A_TEST_SECRET", SECRET)
     config = _channel()
@@ -1072,6 +1047,57 @@ def test_recovery_writes_the_outcome_the_control_settled_into_its_task() -> None
         return store
 
     assert asyncio.run(scenario()).log == [("finish", "failed", "boom")]
+
+
+# What the control-side terminal path settles for each runStart result, and what the task shows.
+HOOK_ENDS = [
+    pytest.param({"state": "completed", "result": {"text": "https://artifacts.example/a/1\n", "source": "hook"}},
+                 "completed", "https://artifacts.example/a/1", id="answer"),
+    pytest.param({"state": "skipped"}, "rejected", NOT_RUN, id="skip"),
+    pytest.param({"state": "failed", "error": "exited 1: no such project"}, "failed",
+                 "exited 1: no such project", id="fail"),
+]
+
+
+@pytest.mark.parametrize("fields,state,text", HOOK_ENDS)
+def test_a_run_a_hook_ended_reaches_the_live_task(fields, state, text, monkeypatch) -> None:
+    from a2a.types import a2a_pb2
+
+    monkeypatch.setenv("A2A_TEST_SECRET", SECRET)
+    config = _channel()
+
+    async def runner(routed, ticket):
+        ticket.mark_started()  # the terminal path settles Started successfully, with no sandbox
+        return RunStatus(
+            invocationId=ticket.invocation_id, channel=routed.channel,
+            workspaceRef=ticket.workspace_ref, sessionRef=ticket.session_ref, runId=None,
+            configVersion="a" * 64, deadlineAt=ticket.deadline_at, **fields,
+        )
+
+    control = _control(config, runner)
+    queue = _Queue()
+
+    async def scenario() -> None:
+        await A2AAgentExecutorBridge(control, config).execute(_Context(f"hook-{state}"), queue)
+        await control.admission.close()
+
+    asyncio.run(scenario())
+    assert queue.events[-1].status.state == getattr(a2a_pb2, f"TASK_STATE_{state.upper()}")
+    assert queue.events[-1].status.message.parts[0].text == text
+
+
+@pytest.mark.parametrize("fields,state,text", HOOK_ENDS)
+def test_recovery_writes_a_run_a_hook_ended_into_its_task(fields, state, text) -> None:
+    status = RunStatus(invocationId="inv-1", channel="review", workspaceRef="a" * 64, sessionRef="b" * 64,
+                       runId=None, configVersion="a" * 64, deadlineAt=datetime.now(UTC), **fields)
+
+    async def scenario() -> _Store:
+        bridge, _ = _recovering(status)
+        store = _Store(_stored_task())
+        await bridge.recover(store)
+        return store
+
+    assert asyncio.run(scenario()).log == [("finish", state, text)]
 
 
 class _Journal:

@@ -60,3 +60,28 @@ func TestEnsureHermes_CreatesWithPVCAndProxyRuleThenReplacesOnHashChange(t *test
 		t.Fatalf("hash change: ready=%v err=%v deleted=%v", ready, err, f.gw.deleted)
 	}
 }
+
+func TestEnsureHermes_ReplacesAStoppedSandbox(t *testing.T) {
+	f := newOSFixture(t)
+	f.o.Config.CA = []byte("test CA")
+	ctx := context.Background()
+	h := HermesSandbox{
+		Owner: types.NamespacedName{Namespace: "ach", Name: "hermes"}, UID: "uid-h",
+		OpenShell: achv1alpha1.OpenShellSpec{Image: "hermes:1"},
+		Volume:    achv1alpha1.WorkspaceVolumeSpec{Size: resource.MustParse("1Gi")},
+		ProxyHost: "hermes-hermes.ach.svc.cluster.local", ProxyPort: 8081, Hash: "h1",
+	}
+	if _, _, err := f.o.EnsureHermes(ctx, f.c, f.c, h); err != nil {
+		t.Fatal(err)
+	}
+	name := SandboxName("hermes", "uid-h", hermesUnit)
+	f.gw.setPhase(name, ostypes.SandboxStopped)
+
+	if ready, _, err := f.o.EnsureHermes(ctx, f.c, f.c, h); err != nil || ready || len(f.gw.deleted) != 1 || f.gw.deleted[0] != name {
+		t.Fatalf("stopped pass: ready=%v err=%v deleted=%v, want the sandbox deleted", ready, err, f.gw.deleted)
+	}
+	if _, _, err := f.o.EnsureHermes(ctx, f.c, f.c, h); err != nil || f.gw.byName[name] == nil {
+		t.Fatalf("next pass: err=%v sandbox=%v, want it created again", err, f.gw.byName[name])
+	}
+	getPVC(t, f, VolumeName("uid-h", hermesUnit))
+}

@@ -193,8 +193,9 @@ beside them is kept:
 | `channels` (`telegram`) | `platforms.telegram.extra.base_url` and `base_file_url`, at `/telegram/` on the proxy |
 
 A change to the Environment reaches Hermes at its next start. A change to `spec`, to the profile, to a value of
-`spec.secretRef` or to the operator's start command replaces the sandbox (checked every 30 s); the PVC stays. Deleting
-the HermesAgent deletes the sandbox and the PVC.
+`spec.secretRef` or to the operator's start command replaces the sandbox (checked every 30 s); the PVC stays. So does
+a sandbox the gateway stopped, which it does when the sandbox's supervisor pod is lost (a node drain or failure).
+Deleting the HermesAgent deletes the sandbox and the PVC.
 
 Hermes has no list of instruction files like opencode's. `SOUL.md` is the only context file it loads for both chat
 and cron turns and trusts (a prompt-injection match warns instead of dropping the file), so the instructions go there,

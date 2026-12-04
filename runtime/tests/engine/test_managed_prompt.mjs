@@ -193,12 +193,13 @@ print(json.dumps(to_fixture(public, catalog=catalog)))
   ])
 })
 
-test("file tools outside the workspace are denied, except OpenCode's own output files and the skills", async (t) => {
-  const previous = { data: process.env.XDG_DATA_HOME, config: process.env.XDG_CONFIG_HOME }
+test("file tools outside the workspace are denied, except OpenCode's own output files, the skills and the scratchpad", async (t) => {
+  const previous = { data: process.env.XDG_DATA_HOME, config: process.env.XDG_CONFIG_HOME, tmp: process.env.TMPDIR }
   process.env.XDG_DATA_HOME = "/s/home/.local/share"
   process.env.XDG_CONFIG_HOME = "/s/home/.config"
+  process.env.TMPDIR = "/s/scratch"
   t.after(() => {
-    for (const [name, value] of [["XDG_DATA_HOME", previous.data], ["XDG_CONFIG_HOME", previous.config]]) {
+    for (const [name, value] of [["XDG_DATA_HOME", previous.data], ["XDG_CONFIG_HOME", previous.config], ["TMPDIR", previous.tmp]]) {
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
     }
@@ -214,6 +215,7 @@ test("file tools outside the workspace are denied, except OpenCode's own output 
       { action: "external_directory", resource: "/s/home/.local/share/opencode/tool-output/*", effect: "allow" },
       { action: "external_directory", resource: "/s/home/.local/share/opencode/shell/*/*", effect: "allow" },
       { action: "external_directory", resource: "/s/home/.config/opencode/skills/*", effect: "allow" },
+      { action: "external_directory", resource: "/s/scratch/*", effect: "allow" },
     ],
   )
 })

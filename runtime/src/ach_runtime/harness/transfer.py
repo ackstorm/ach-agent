@@ -44,12 +44,13 @@ async def _bounded(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
 async def get_archive(
     client: httpx.AsyncClient, endpoint: WorkspaceEndpoint,
     headers: dict[str, str], path: str, *,
+    params: dict[str, Any] | None = None,
     on_mismatch: Callable[[WorkspaceEndpoint], None],
 ) -> AsyncIterator[bytes]:
     """Yield a bounded archive only from the endpoint's observed instance. The header is
     checked at response start: an interrupted body is a transport error, not a mismatch."""
     async with asyncio.timeout(_TRANSFER_TIMEOUT):
-        async with client.stream("GET", _url(endpoint, path), headers=headers) as response:
+        async with client.stream("GET", _url(endpoint, path), headers=headers, params=params) as response:
             _check_instance(response, endpoint, on_mismatch)
             try:
                 response.raise_for_status()

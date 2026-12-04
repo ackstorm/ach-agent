@@ -672,3 +672,42 @@ def test_status_observe_query_reaches_the_service(tmp_path: Path, public_config_
     assert client.get("/status/inv-1").status_code == 200
     assert client.get("/runs").status_code == 200
     assert seen == [True, False, False]
+
+
+async def test_export_workspace_leaves_out_excluded_paths(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """A matched folder goes whole, a pattern matches files at any depth with `**`, and a
+    name that only starts like an excluded folder stays."""
+    import ach_runtime.execution.snapshots as snapshots
+
+    workspace = tmp_path / "workspace"
+    for name in ("handoff/repo/big.pack", "handoff2/keep.txt", "notes.md", "run.log", "sub/deep.log", "sub/keep.md"):
+        (workspace / name).parent.mkdir(parents=True, exist_ok=True)
+        (workspace / name).write_text(name)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    service = ExecutionService(
+        engine=FakeEngine(), sessions=SessionRegistry(tmp_path / "sessions"), workspace_dir=workspace,
+    )
+    try:
+        archive = await snapshots.export_workspace(service, ("handoff", "**/*.log"))
+        with tarfile.open(archive, mode="r:gz") as tar:
+            names = set(tar.getnames())
+        archive.unlink()
+    finally:
+        await service.close()
+    assert names == {".", "./handoff2", "./handoff2/keep.txt", "./notes.md", "./sub", "./sub/keep.md"}
+
+
+def test_workspace_archive_route_passes_exclude(tmp_path: Path, public_config_fixture, monkeypatch) -> None:  # noqa: ANN001
+    import ach_runtime.execution.snapshots as snapshots
+
+    seen = []
+
+    async def fake_export(service, exclude=()):  # noqa: ANN001, ANN202
+        seen.append(exclude)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(snapshots, "export_workspace", fake_export)
+    client = _client(tmp_path, public_config_fixture)
+    client.get("/workspace/archive", params={"exclude": ["handoff", "*.log"]})
+    client.get("/workspace/archive")
+    assert seen == [("handoff", "*.log"), ()]

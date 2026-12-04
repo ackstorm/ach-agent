@@ -14,10 +14,10 @@ import os
 import tarfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from starlette.background import BackgroundTask
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError, field_validator
@@ -324,11 +324,11 @@ def create_app(
             return _error_response(exc)
 
     @app.get("/workspace/archive")
-    async def workspace_archive() -> Any:
+    async def workspace_archive(exclude: Annotated[list[str], Query()] = []) -> Any:  # noqa: B006 - FastAPI copies it
         try:
             from ach_runtime.execution.snapshots import export_workspace
 
-            return archive_response(await export_workspace(service))
+            return archive_response(await export_workspace(service, tuple(exclude)))
         except Exception as exc:  # noqa: BLE001 - mapped to the private API error contract
             return _error_response(exc)
 

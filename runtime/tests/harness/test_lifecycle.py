@@ -51,7 +51,7 @@ class _Control:
     _stopping = False
 
     def __init__(self):
-        policy = type("P", (), {"type": "none", "retention_days": None})
+        policy = type("P", (), {"type": "none", "retention_days": None, "exclude": []})
         self.config = type("C", (), {"workspace": type("W", (), {"persistence": policy(), "session_retention_days": None, "session": type("S", (), {"idle_timeout_seconds": 20})(), "idle_timeout_seconds": 30, "shutdown_timeout_seconds": 5, "max_concurrent_sessions": 2})(), "channels": [], "agent": AgentIdentity(name="agent", namespace="ach", uid="3fa0b3b2-9c7a-4e1d-8a2f-6d1c0e9b4a77")})()
         self.admission = _Admission()
         self.manager = _Manager()
@@ -514,7 +514,7 @@ def test_writer_pod_and_expected_base() -> None:
         control.config.workspace.persistence.retention_days = 17
         control.storage = storage
         async def mini(request):
-            events.append((request.method, request.url.path))
+            events.append((request.method, request.url.path, request.url.query.decode()))
             if request.method == "GET":
                 return httpx.Response(200, headers={"X-ACH-Instance-Id": "instance-id"}, content=b"archive")
             return httpx.Response(200, headers={"X-ACH-Instance-Id": "instance-id"}, json={"status": "restored"})
@@ -525,7 +525,11 @@ def test_writer_pod_and_expected_base() -> None:
         lifecycle = Lifecycle(control)
         await lifecycle.restore_workspace(endpoint)
         await lifecycle.commit_workspace(endpoint)
+        control.config.workspace.persistence.exclude = ["handoff", "**/*.log"]
         await lifecycle.commit_workspace(endpoint)
+        assert [event[2] for event in events if event[0] == "GET"] == [
+            "", "exclude=handoff&exclude=%2A%2A%2F%2A.log",
+        ]
         writes = [event for event in events if event[0] == "persist"]
         assert [event[2] for event in events if event[0] == "restore"] == [17]
         assert [write[-1] for write in writes] == [17, 17]

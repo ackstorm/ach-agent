@@ -277,7 +277,8 @@ class Lifecycle:
         return receipt is not None
 
     async def _persist_close(
-        self, endpoint: Any, ref: StateRef, archive_path: str, *, retention_days: int
+        self, endpoint: Any, ref: StateRef, archive_path: str, *, retention_days: int,
+        params: dict[str, Any] | None = None,
     ) -> PersistReceipt:
         """Capture one complete archive and retry only that close's transient writes."""
         deadline = time.monotonic() + self.control.config.workspace.shutdown_timeout_seconds
@@ -323,7 +324,7 @@ class Lifecycle:
                         await write_capped(
                             get_archive(
                                 self.control.mini_client, endpoint, self.control._headers(endpoint),
-                                archive_path, on_mismatch=self.control.manager.report_lost,
+                                archive_path, params=params, on_mismatch=self.control.manager.report_lost,
                             ),
                             path,
                             max_bytes=_CLOSE_ARCHIVE_BYTES,
@@ -385,9 +386,10 @@ class Lifecycle:
         ref = self._ref(endpoint, DOMAIN_WORKSPACE)
         try:
             with _storage_timer("persist", DOMAIN_WORKSPACE) as timer:
+                persistence = self.control.config.workspace.persistence
                 receipt = await self._persist_close(
-                    endpoint, ref, "/workspace/archive",
-                    retention_days=self.control.config.workspace.persistence.retention_days,
+                    endpoint, ref, "/workspace/archive", retention_days=persistence.retention_days,
+                    params={"exclude": persistence.exclude},
                 )
                 timer["outcome"] = "ok"
             return receipt

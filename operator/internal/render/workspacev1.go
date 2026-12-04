@@ -168,8 +168,9 @@ func RenderLimitsV1(l *v1.LimitsSpec) (WSLimitsBlock, error) {
 
 // WSPersistenceBlock is workspace.persistence (schema PersistenceBlock).
 type WSPersistenceBlock struct {
-	Type          string `json:"type"`
-	RetentionDays *int64 `json:"retentionDays,omitempty"`
+	Type          string   `json:"type"`
+	RetentionDays *int64   `json:"retentionDays,omitempty"`
+	Exclude       []string `json:"exclude,omitempty"`
 }
 
 // WSSessionPolicyBlock is workspace.session (schema SessionPolicyBlock).
@@ -197,7 +198,7 @@ func renderPersistenceV1(p *v1.WorkspacePersistenceSpec) (WSPersistenceBlock, er
 	if p.Type == "" {
 		return WSPersistenceBlock{}, fmt.Errorf("workspace.persistence.type is required on the resolved wire value")
 	}
-	return WSPersistenceBlock{Type: p.Type, RetentionDays: p.RetentionDays}, nil
+	return WSPersistenceBlock{Type: p.Type, RetentionDays: p.RetentionDays, Exclude: p.Exclude}, nil
 }
 
 // RenderWorkspaceV1 maps the resolved WorkspaceSpec to the wire workspace block. The CRD

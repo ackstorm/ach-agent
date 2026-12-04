@@ -1641,6 +1641,21 @@ spec:
                     description: 'Persistence is atomic: an Agent''s block replaces
                       the profile''s. Absent means type none.'
                     properties:
+                      exclude:
+                        description: |-
+                          Exclude lists Workspace paths left out of the s3 snapshot (type s3 only). A path relative
+                          to the Workspace goes when it matches one pattern (`*`, `?`, `[...]`, `**`, as Python's
+                          PurePath.full_match); a matched folder goes whole. Session HOMEs are never matched.
+                        items:
+                          maxLength: 256
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - message: 'persistence.exclude: a path relative to the
+                              Workspace, without ''..'''
+                            rule: '!self.startsWith(''/'') && self != ''.'' && !self.matches(''(^|/)[.][.](/|$)'')'
+                        maxItems: 50
+                        type: array
                       retentionDays:
                         description: |-
                           RetentionDays: with s3 the snapshot lifetime; with volume, how long a Workspace PVC with
@@ -1692,6 +1707,8 @@ spec:
                     - message: persistence.volume is required with type volume, and
                         forbidden otherwise
                       rule: 'self.type == ''volume'' ? has(self.volume) : !has(self.volume)'
+                    - message: persistence.exclude is only valid with type s3
+                      rule: '!has(self.exclude) || self.type == ''s3'''
                   session:
                     description: 'WorkspaceSessionSpec is workspace.session (contract
                       §7). Pointer fields: per-field merge.'

@@ -519,3 +519,15 @@ func TestRenderWorkspaceV1_PersistenceAndSessionRetention(t *testing.T) {
 		t.Fatalf("volume wire = %s, session %+v; want type and retentionDays only (the PVC settings stay with the operator)", b, vol.Session)
 	}
 }
+
+func TestRenderPersistenceExclude(t *testing.T) {
+	got, err := renderPersistenceV1(&v1.WorkspacePersistenceSpec{
+		Type: "s3", RetentionDays: ptr(int64(30)), Exclude: []string{"handoff", "**/*.log"},
+	})
+	if err != nil || len(got.Exclude) != 2 || got.Exclude[0] != "handoff" || got.Exclude[1] != "**/*.log" {
+		t.Fatalf("persistence = %+v, %v; want exclude on the wire", got, err)
+	}
+	if got, _ := renderPersistenceV1(&v1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: ptr(int64(30))}); got.Exclude != nil {
+		t.Fatalf("exclude = %v, want omitted", got.Exclude)
+	}
+}

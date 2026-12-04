@@ -707,6 +707,12 @@ def test_workspace_ready_timeout_defaults_to_30_and_must_be_positive(pr_review_w
         ({"type": "s3"}, None, "required unless type is none"),
         ({"enabled": True, "retentionDays": 7}, None, "Extra inputs are not permitted"),
         ({"type": "s3", "retentionDays": 7}, 30, "must not exceed"),
+        ({"type": "volume", "retentionDays": 7, "exclude": ["handoff"]}, None, "only valid with type s3"),
+        ({"type": "none", "exclude": ["handoff"]}, None, "only valid with type s3"),
+        ({"type": "s3", "retentionDays": 7, "exclude": ["/etc"]}, None, "relative to the Workspace"),
+        ({"type": "s3", "retentionDays": 7, "exclude": ["a/../b"]}, None, "relative to the Workspace"),
+        ({"type": "s3", "retentionDays": 7, "exclude": ["."]}, None, "relative to the Workspace"),
+        ({"type": "s3", "retentionDays": 7, "exclude": [""]}, None, "at least 1 character"),
     ],
 )
 def test_persistence_rules_reject(
@@ -725,6 +731,13 @@ def test_session_retention_defaults_to_persistence_retention(pr_review_wire: dic
     assert cfg.workspace.session_retention_days == 90
     pr_review_wire["workspace"]["session"]["retentionDays"] = 7
     assert parse_config(_resign(pr_review_wire)).workspace.session_retention_days == 7
+
+
+def test_persistence_exclude_parses(pr_review_wire: dict[str, Any]) -> None:
+    pr_review_wire["workspace"]["persistence"] = {"type": "s3", "retentionDays": 30, "exclude": ["handoff", "**/*.log"]}
+    assert parse_config(_resign(pr_review_wire)).workspace.persistence.exclude == ["handoff", "**/*.log"]
+    pr_review_wire["workspace"]["persistence"] = {"type": "s3", "retentionDays": 30}
+    assert parse_config(_resign(pr_review_wire)).workspace.persistence.exclude == []
 
 
 def test_persistence_volume_parses(pr_review_wire: dict[str, Any]) -> None:

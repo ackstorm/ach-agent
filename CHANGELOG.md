@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `workspace.persistence.exclude` (type `s3` only): Workspace path patterns left out of the Workspace snapshot,
+  such as `handoff` for a clone a `runStart` hook makes again on every event. Session HOMEs are still saved.
+
 ### Fixed
 
 - Restoring a Workspace or session from S3 read the whole snapshot into the control's memory and sent it as one

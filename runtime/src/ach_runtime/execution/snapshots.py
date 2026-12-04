@@ -12,7 +12,7 @@ import tempfile
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ach_runtime.engine.base import RestoreMismatch, SnapshotManifest
 from ach_runtime.execution.service import ExecutionService
@@ -34,13 +34,22 @@ def _archive_path(parent: Path) -> Path:
     return parent / f".ach-archive-{uuid.uuid4().hex}.tar.gz"
 
 
-def _pack_restorable(src: Path, dest: Path) -> None:
+def _pack_restorable(src: Path, dest: Path, exclude: tuple[str, ...] = ()) -> None:
     """Pack ``src`` and reject the archive unless the import path would accept it: a
-    persisted close snapshot authorizes retiring local state, so it must be restorable."""
+    persisted close snapshot authorizes retiring local state, so it must be restorable.
+    A member whose path matches an ``exclude`` pattern is left out; for a folder, `tar.add`
+    then skips everything under it."""
     # ponytail: the member check only; extract's `data` filter is not dry-run here. Add a
     # trial extract if a member the check accepts is ever seen rejected by that filter.
-    pack(src, dest, max_bytes=MAX_SNAPSHOT_BYTES, member_filter=_MemberCheck(
-        max_expanded_bytes=MAX_SNAPSHOT_BYTES * 8, max_members=MAX_ARCHIVE_MEMBERS))
+    check = _MemberCheck(max_expanded_bytes=MAX_SNAPSHOT_BYTES * 8, max_members=MAX_ARCHIVE_MEMBERS)
+
+    def member_filter(member):  # noqa: ANN001, ANN202 - tarfile's filter signature
+        path = PurePosixPath(member.name)
+        if path != PurePosixPath(".") and any(path.full_match(pattern) for pattern in exclude):
+            return None
+        return check(member)
+
+    pack(src, dest, max_bytes=MAX_SNAPSHOT_BYTES, member_filter=member_filter)
 
 
 async def export_session(service: ExecutionService, session_ref: str) -> Path:
@@ -152,7 +161,7 @@ async def resume_session(
         return "resumed"
 
 
-async def export_workspace(service: ExecutionService) -> Path:
+async def export_workspace(service: ExecutionService, exclude: tuple[str, ...] = ()) -> Path:
     if getattr(service, "_workspace_frozen", False):
         raise RuntimeError("Workspace archive operation is already active")
     service._workspace_frozen = True
@@ -163,7 +172,7 @@ async def export_workspace(service: ExecutionService) -> Path:
             raise RuntimeError("cannot export Workspace while session cleanup is held")
         archive = _archive_path(Path(tempfile.gettempdir()))
         try:
-            await _owned(_pack_restorable, service._workspace_dir, archive)
+            await _owned(_pack_restorable, service._workspace_dir, archive, exclude)
             return archive
         except BaseException:
             await _owned(archive.unlink, missing_ok=True)

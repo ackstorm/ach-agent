@@ -353,6 +353,16 @@ func TestWorkspacePersistence_CEL(t *testing.T) {
 		{"cel-s3-no-days", &achv1alpha1.WorkspacePersistenceSpec{Type: "s3"}, nil, "required unless type is none"},
 		{"cel-session-over", &achv1alpha1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: ptrInt64(7)}, ptrInt64(30), "must not exceed"},
 		{"cel-ok", &achv1alpha1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: ptrInt64(30)}, ptrInt64(7), ""},
+		{"cel-exclude-ok", &achv1alpha1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: ptrInt64(30),
+			Exclude: []string{"handoff", "**/*.log", ".cache", "a..b"}}, nil, ""},
+		{"cel-exclude-volume", &achv1alpha1.WorkspacePersistenceSpec{Type: "volume", RetentionDays: ptrInt64(7),
+			Volume: &achv1alpha1.WorkspaceVolumeSpec{Size: resource.MustParse("1Gi")}, Exclude: []string{"handoff"}}, nil, "only valid with type s3"},
+		{"cel-exclude-absolute", &achv1alpha1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: ptrInt64(7),
+			Exclude: []string{"/etc"}}, nil, "a path relative to the Workspace"},
+		{"cel-exclude-parent", &achv1alpha1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: ptrInt64(7),
+			Exclude: []string{"a/../b"}}, nil, "a path relative to the Workspace"},
+		{"cel-exclude-dot", &achv1alpha1.WorkspacePersistenceSpec{Type: "s3", RetentionDays: ptrInt64(7),
+			Exclude: []string{"."}}, nil, "a path relative to the Workspace"},
 	} {
 		spec := minimalProfileSpec(false)
 		spec.Workspace.Persistence = tc.persist

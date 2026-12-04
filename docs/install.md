@@ -784,6 +784,23 @@ workspace:
   session: {idleTimeoutSeconds: 300, retentionDays: 7}
 ```
 
+With `type: s3`, `exclude` leaves Workspace paths out of its snapshot; the session HOMEs are saved
+as before. Each entry is a pattern relative to the Workspace (`*`, `?`, `[...]`, `**`, as Python's
+`PurePath.full_match`): a path that matches goes, and a matched folder goes whole. `handoff`
+matches `handoff/` but not `handoff2/`; `**/*.log` matches log files at any depth; `*` leaves out
+the whole Workspace and keeps only the sessions. An excluded path does not exist after a restore,
+so whatever creates it (a `runStart` hook with `files: handoff`, for one) must do so on every run.
+At most 50 patterns, no leading `/`, `.` or `..`; any other type rejects the field.
+
+```yaml
+workspace:
+  persistence:
+    type: s3
+    retentionDays: 30
+    exclude: [handoff]   # the MR clone the runStart hook makes again on every event
+  session: {retentionDays: 14}
+```
+
 The runtime keeps its data under `/sandbox/ach`: the Workspace in `/sandbox/ach/workspace`, the
 session HOMEs in `/sandbox/ach/sessions`. With `none` and `s3` that is OpenShell's per-sandbox
 `/sandbox` PVC, deleted with the sandbox, so it is start-up cost only. OpenShell 0.1.10 cannot skip it per sandbox; the

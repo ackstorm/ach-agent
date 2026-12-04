@@ -1358,6 +1358,16 @@
           ],
           "default": null,
           "title": "Retentiondays"
+        },
+        "exclude": {
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 50,
+          "title": "Exclude",
+          "type": "array"
         }
       },
       "required": [

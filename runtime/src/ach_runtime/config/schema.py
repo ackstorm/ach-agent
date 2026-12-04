@@ -480,6 +480,12 @@ class PersistenceBlock(BaseModel):
 
     type: Literal["none", "s3", "volume"]
     retention_days: int | None = Field(default=None, gt=0, alias="retentionDays")
+    # Workspace paths left out of the s3 snapshot: an entry goes when its path relative to the
+    # Workspace matches one pattern (PurePath.full_match: `*`, `?`, `[...]`, `**`); a matched
+    # folder goes whole. Session HOMEs are not under the Workspace and are never matched.
+    exclude: list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=50
+    )
 
     @model_validator(mode="after")
     def _type_rules(self) -> PersistenceBlock:
@@ -487,6 +493,13 @@ class PersistenceBlock(BaseModel):
             raise ValueError(
                 "workspace.persistence.retentionDays is required unless type is none, and forbidden with none"
             )
+        if self.exclude and self.type != "s3":
+            raise ValueError("workspace.persistence.exclude is only valid with type s3")
+        for pattern in self.exclude:
+            if pattern.startswith("/") or pattern == "." or ".." in pattern.split("/"):
+                raise ValueError(
+                    f"workspace.persistence.exclude {pattern!r}: a path relative to the Workspace, without '..'"
+                )
         return self
 
 

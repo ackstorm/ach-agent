@@ -134,6 +134,7 @@ type LimitsSpec struct {
 // control pod's PVC.
 // +kubebuilder:validation:XValidation:rule="self.type == 'none' ? !has(self.retentionDays) : has(self.retentionDays)",message="persistence.retentionDays is required unless type is none, and forbidden with none"
 // +kubebuilder:validation:XValidation:rule="self.type == 'volume' ? has(self.volume) : !has(self.volume)",message="persistence.volume is required with type volume, and forbidden otherwise"
+// +kubebuilder:validation:XValidation:rule="!has(self.exclude) || self.type == 's3'",message="persistence.exclude is only valid with type s3"
 type WorkspacePersistenceSpec struct {
 	// +kubebuilder:validation:Enum=none;s3;volume
 	Type string `json:"type"`
@@ -145,6 +146,15 @@ type WorkspacePersistenceSpec struct {
 	// Volume is the Workspace PVC of type volume. The operator's alone: it is not on the wire.
 	// +optional
 	Volume *WorkspaceVolumeSpec `json:"volume,omitempty"`
+	// Exclude lists Workspace paths left out of the s3 snapshot (type s3 only). A path relative
+	// to the Workspace goes when it matches one pattern (`*`, `?`, `[...]`, `**`, as Python's
+	// PurePath.full_match); a matched folder goes whole. Session HOMEs are never matched.
+	// +optional
+	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=256
+	// +kubebuilder:validation:items:XValidation:rule="!self.startsWith('/') && self != '.' && !self.matches('(^|/)[.][.](/|$)')",message="persistence.exclude: a path relative to the Workspace, without '..'"
+	Exclude []string `json:"exclude,omitempty"`
 }
 
 // WorkspaceVolumeSpec is the PVC the operator creates per Workspace for persistence type volume,

@@ -95,9 +95,10 @@ export default {
         }
         // A headless run has nobody to answer OpenCode's default `external_directory: ask`:
         // a file tool (read/glob/grep/edit) outside the workspace would wait forever. Deny
-        // it instead, then re-allow OpenCode's own output files and the hydrated skills,
-        // whose references and scripts the skill tool points at (last match wins). The
-        // `shell` tool is not guarded by `external_directory`.
+        // it instead, then re-allow OpenCode's own output files, the hydrated skills, whose
+        // references and scripts the skill tool points at, and the session's scratchpad
+        // ($TMPDIR), where the agent keeps throwaway work (last match wins). The `shell` tool
+        // is not guarded by `external_directory`.
         agent.permissions.push({ action: "external_directory", resource: "*", effect: "deny" })
         const data = process.env.XDG_DATA_HOME
         if (data) {
@@ -108,6 +109,10 @@ export default {
         const config = process.env.XDG_CONFIG_HOME
         if (config) {
           agent.permissions.push({ action: "external_directory", resource: `${config}/opencode/skills/*`, effect: "allow" })
+        }
+        const scratchpad = process.env.TMPDIR
+        if (scratchpad) {
+          agent.permissions.push({ action: "external_directory", resource: `${scratchpad}/*`, effect: "allow" })
         }
         if (fixture.systemPrompt && fixture.promptCompose === "replace") agent.system = fixture.systemPrompt
       })

@@ -62,8 +62,9 @@ type HermesSandbox struct {
 }
 
 // EnsureHermes creates the HermesAgent's PVC and sandbox, replaces a sandbox whose spec hash
-// differs, and reports whether it is Ready (with the gateway's phase otherwise). The gateway
-// restarts the workload itself (RestartPolicy Always).
+// differs or that the gateway stopped, and reports whether it is Ready (with the gateway's phase
+// otherwise). The gateway restarts a workload that exits (RestartPolicy Always); it stops the
+// sandbox for good when its supervisor pod is lost, as on a node drain.
 func (o *OpenShell) EnsureHermes(ctx context.Context, reader client.Reader, writer client.Client, h HermesSandbox) (bool, string, error) {
 	if len(o.Config.CA) == 0 {
 		return false, "", errVolumeNeedsTLS
@@ -76,6 +77,9 @@ func (o *OpenShell) EnsureHermes(ctx context.Context, reader client.Reader, writ
 	case err == nil && s.Labels[specHashLabel] != h.Hash:
 		_, err := o.removeSandbox(ctx, reader, name)
 		return false, "replacing the sandbox for a spec change", err
+	case err == nil && s.Status.Phase == ostypes.SandboxStopped:
+		_, err := o.removeSandbox(ctx, reader, name)
+		return false, "replacing a stopped sandbox", err
 	case err == nil:
 		return s.Status.Phase == ostypes.SandboxReady, string(s.Status.Phase), nil
 	case !osv1.IsNotFound(err):

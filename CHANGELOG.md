@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Restoring a Workspace or session from S3 read the whole snapshot into the control's memory and sent it as one
+  block. Snapshots of a few hundred MiB, a few restores at once, OOM-killed the control. The snapshot is now
+  streamed from its staging file in 1 MiB chunks.
+
 ## [0.8.20] - 2026-12-01
 
 ### Fixed

@@ -35,7 +35,7 @@ from collections.abc import AsyncIterator
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, BinaryIO, Callable, Protocol
 
 from ach_runtime.config.schema import ArtifactsBlock
 from ach_runtime.storage.api import (
@@ -125,6 +125,10 @@ def _is_snapshot_transient(exc: BaseException) -> bool:
 def _hash_file(path: Path) -> str:
     with path.open("rb") as fh:
         return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def _open_staging(path: Path) -> BinaryIO:
+    return path.open("rb")
 
 
 def _new_staging_path() -> Path:
@@ -800,7 +804,7 @@ class S3Storage:
                 await _run_owned(staging.unlink, missing_ok=True)
                 raise asyncio.CancelledError()
 
-            payload: bytes | None = None
+            handle: BinaryIO | None = None
             primary_cancelled = False
             primary_exc: BaseException | None = None
             try:
@@ -824,11 +828,13 @@ class S3Storage:
                     raise RestoreFailed(
                         f"snapshot {latest.snapshot_id!r} failed checksum verification"
                     )
-                payload, read_cancelled, read_exc = await _run_owned(staging.read_bytes)
-                if read_cancelled:
+                # Streamed from the open handle, never read whole: a snapshot can be hundreds
+                # of MiB, and several restores run at once in one control pod.
+                handle, open_cancelled, open_exc = await _run_owned(_open_staging, staging)
+                if open_cancelled:
                     raise asyncio.CancelledError()
-                if read_exc is not None:
-                    raise read_exc
+                if open_exc is not None:
+                    raise open_exc
             except asyncio.CancelledError:
                 primary_cancelled = True
             except BaseException as exc:  # noqa: BLE001 - re-raised below, after cleanup
@@ -841,20 +847,35 @@ class S3Storage:
             # primary error, a cleanup failure or cancellation must still be propagated
             # before any yield — never silently discarded while serving bytes whose cleanup
             # never actually completed (I3).
+            # The open handle keeps the unlinked file readable.
             _, unlink_cancelled, unlink_exc = await _run_owned(staging.unlink, missing_ok=True)
 
-            if primary_cancelled:
-                raise asyncio.CancelledError()
-            if primary_exc is not None:
-                raise primary_exc
-            if unlink_cancelled:
-                raise asyncio.CancelledError()
-            if unlink_exc is not None:
-                raise unlink_exc
-            assert payload is not None
+            try:
+                if primary_cancelled:
+                    raise asyncio.CancelledError()
+                if primary_exc is not None:
+                    raise primary_exc
+                if unlink_cancelled:
+                    raise asyncio.CancelledError()
+                if unlink_exc is not None:
+                    raise unlink_exc
+                assert handle is not None
 
-            _check_snapshot_expiry(latest, self._clock())
-            yield payload
+                _check_snapshot_expiry(latest, self._clock())
+                while True:
+                    chunk, read_cancelled, read_exc = await _run_owned(
+                        handle.read, _DOWNLOAD_CHUNK_BYTES
+                    )
+                    if read_cancelled:
+                        raise asyncio.CancelledError()
+                    if read_exc is not None:
+                        raise read_exc
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                if handle is not None:
+                    handle.close()
 
         return RestoreReceipt(
             ref=ref,

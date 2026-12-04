@@ -248,11 +248,11 @@ async def test_restore_cancellation_drains_download_before_cleanup(tmp_path, mon
     assert list(tmp_path.glob("ach-storage-*")) == []
 
 
-@pytest.mark.parametrize("held_phase", ["staging_creation", "hash", "read"])
+@pytest.mark.parametrize("held_phase", ["staging_creation", "hash", "open"])
 async def test_restore_staging_phase_cancellation_drains_worker(  # noqa: ANN001
     tmp_path, monkeypatch, held_phase
 ) -> None:
-    """I2/I3: cancelling restore while staging creation, hashing, or the final disk read is
+    """I2/I3: cancelling restore while staging creation, hashing, or the staging open is
     in flight must drain that worker to real completion before any cleanup, leaving no
     staging file and no cache entry behind.
 
@@ -274,7 +274,7 @@ async def test_restore_staging_phase_cancellation_drains_worker(  # noqa: ANN001
 
     real_new_staging = s3_module._new_staging_path
     real_hash = s3_module._hash_file
-    real_read_bytes = Path.read_bytes
+    real_open_staging = s3_module._open_staging
 
     def _holding_new_staging_path() -> Path:
         if held_phase != "staging_creation":
@@ -296,19 +296,22 @@ async def test_restore_staging_phase_cancellation_drains_worker(  # noqa: ANN001
         worker_finished.set()
         return result
 
-    def _holding_read_bytes(self):  # noqa: ANN001
-        if held_phase != "read" or not self.name.startswith("ach-storage-"):
-            return real_read_bytes(self)
+    opened: list = []
+
+    def _holding_open_staging(path):  # noqa: ANN001
+        if held_phase != "open":
+            return real_open_staging(path)
         io_thread_ids.append(threading.get_ident())
         hold.set()
-        assert release.wait(timeout=5), "watchdog: staging read was never released"
-        result = real_read_bytes(self)
+        assert release.wait(timeout=5), "watchdog: staging open was never released"
+        result = real_open_staging(path)
+        opened.append(result)
         worker_finished.set()
         return result
 
     monkeypatch.setattr(s3_module, "_new_staging_path", _holding_new_staging_path)
     monkeypatch.setattr(s3_module, "_hash_file", _holding_hash)
-    monkeypatch.setattr(Path, "read_bytes", _holding_read_bytes)
+    monkeypatch.setattr(s3_module, "_open_staging", _holding_open_staging)
 
     receipt = await storage.restore(ref)
     assert receipt is not None
@@ -336,6 +339,7 @@ async def test_restore_staging_phase_cancellation_drains_worker(  # noqa: ANN001
     assert worker_finished.is_set()
     assert io_thread_ids and io_thread_ids[0] != loop_thread_id
     assert list(tmp_path.glob("ach-storage-*")) == []
+    assert all(handle.closed for handle in opened)
 
 
 @pytest.mark.parametrize("failing_phase", ["download", "hash"])
@@ -644,3 +648,48 @@ async def test_current_writer_reports_an_unreachable_backend_as_transient(monkey
     with pytest.raises(SnapshotTransientFailure) as failure:
         await storage.current_writer(_ref())
     assert isinstance(failure.value.__cause__, EndpointConnectionError)
+
+
+async def test_restore_streams_bounded_chunks_and_leaves_no_staging(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """A snapshot is never held whole in memory: it is yielded in chunks of at most
+    `_DOWNLOAD_CHUNK_BYTES`, and its staging file is gone before the first chunk."""
+    monkeypatch.setattr(s3_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(s3_module, "_DOWNLOAD_CHUNK_BYTES", 4)
+    storage = S3Storage(bucket="b", prefix="pfx", client=FakeS3Client())
+    ref = _ref()
+    lease = await storage.acquire_writer(ref, "pod-1")
+    await storage.persist(ref, "snap-1", _bytes(b"0123456789"), lease, None)
+
+    receipt = await storage.restore(ref)
+    assert receipt is not None
+    chunks = []
+    async for chunk in receipt.open():
+        assert list(tmp_path.glob("ach-storage-*")) == []
+        chunks.append(chunk)
+    assert chunks == [b"0123", b"4567", b"89"]
+
+
+async def test_restore_stopped_consumer_closes_the_staging_handle(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """A consumer that stops reading (a failed upload) leaves no open handle behind."""
+    monkeypatch.setattr(s3_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(s3_module, "_DOWNLOAD_CHUNK_BYTES", 4)
+    opened: list = []
+    real_open_staging = s3_module._open_staging
+
+    def _tracking_open_staging(path):  # noqa: ANN001
+        opened.append(real_open_staging(path))
+        return opened[-1]
+
+    monkeypatch.setattr(s3_module, "_open_staging", _tracking_open_staging)
+    storage = S3Storage(bucket="b", prefix="pfx", client=FakeS3Client())
+    ref = _ref()
+    lease = await storage.acquire_writer(ref, "pod-1")
+    await storage.persist(ref, "snap-1", _bytes(b"0123456789"), lease, None)
+
+    receipt = await storage.restore(ref)
+    assert receipt is not None
+    stream = receipt.open()
+    assert await stream.__anext__() == b"0123"
+    await stream.aclose()
+    assert opened and opened[0].closed
+    assert list(tmp_path.glob("ach-storage-*")) == []

@@ -807,6 +807,17 @@ session HOMEs in `/sandbox/ach/sessions`. With `none` and `s3` that is OpenShell
 gateway-level `workspace_volume = "empty_dir"` setting proposed in NVIDIA/OpenShell#4473 replaces it
 with an emptyDir.
 
+#### The scratchpad
+
+Each session also gets a scratchpad: `/sandbox/ach/sessions/<session>/scratch`, outside its HOME and
+outside the Workspace, given to the engine and every tool it runs as `$TMPDIR`. It is never in a
+Workspace or session snapshot, under any persistence type. With `none` and `s3` it is gone with the
+sandbox; with `volume` it stays on the Workspace PVC beside the session's HOME and goes when the
+session is retired. Tell the agent in its prompt: "your scratchpad is `$TMPDIR`; nothing in it is
+saved". Point it there for drafts, renders, downloads and other files it can make again, and keep
+the Workspace for what must survive. A file a tool needs at a short path (a Unix socket, at most
+108 bytes) cannot live in it: the path is long.
+
 #### Workspace volumes (`type: volume`)
 
 With `type: volume` each Workspace gets its own PVC, created by the operator in the sandbox namespace

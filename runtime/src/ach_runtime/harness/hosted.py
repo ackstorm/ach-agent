@@ -152,7 +152,8 @@ class HostedSource:
             return
         entry.desired = "released"
         self._touch()
-        while self._entries.get(name) is entry:
+        # Stopping, the host gets 503 and never confirms: the next control adopts the unit from its inventory.
+        while self._entries.get(name) is entry and not self.stopping:
             await self._wait(None)
 
     async def adopt(self) -> list[tuple[WorkspaceRef, Placement]]:

@@ -109,7 +109,8 @@ s3-fixture: ## Start the local S3 fixture the storage and e2e tests need
 	docker network inspect ach-runtime-seaweed-e2e_test >/dev/null 2>&1 || docker network create ach-runtime-seaweed-e2e_test
 	timeout 180 docker compose --profile fixture up -d --wait --wait-timeout 120 s3
 
-test-unit: s3-fixture ## Full unit suite in the devtools execution image, as CI runs it
+TESTS ?= tests
+test-unit: s3-fixture ## Unit suite in the devtools execution image, as CI runs it (TESTS=tests/<path> narrows it)
 	docker build --target python-execution -f Dockerfile.devtools -t ach-agent-runtime-execution-devtools .
 	docker run --rm --network host -e PYTHONDONTWRITEBYTECODE=1 \
 	  -e PYTHONPATH=/work/src:/work/tests/storage:/work/tests/engine:/work/tests/facades:/work/tests/harness \
@@ -120,4 +121,4 @@ test-unit: s3-fixture ## Full unit suite in the devtools execution image, as CI 
 	  -v "$(CURDIR)/examples:/work/examples:ro" -v "$(CURDIR)/scripts:/work/scripts:ro" \
 	  -v "$(CURDIR)/Dockerfile:/work/Dockerfile:ro" -w /work \
 	  ach-agent-runtime-execution-devtools \
-	  pytest --import-mode=importlib tests -q -p no:cacheprovider
+	  pytest --import-mode=importlib $(TESTS) -q -p no:cacheprovider

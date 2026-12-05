@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import uuid
@@ -15,7 +16,7 @@ from ach_runtime.config.public import ExecutionBootstrap
 from ach_runtime.engine.opencode import OpenCodeEngine
 from ach_runtime.engine.pi import PiEngine
 from ach_runtime.execution.auth import create_authenticated_app
-from ach_runtime.execution.service import DEFAULT_WORKSPACE_DIR, ExecutionService
+from ach_runtime.execution.service import DEFAULT_WORKSPACE_DIR, ExecutionService, _build_fixture_invocation
 from ach_runtime.execution.sessions import DEFAULT_SESSIONS_ROOT, SessionRegistry
 from ach_runtime.observability.runs import configure_logging
 
@@ -71,6 +72,9 @@ def build_execution_app(
         engine=engine,
         sessions=SessionRegistry(sessions_root),
         workspace_dir=workspace_dir,
+        build_invocation=functools.partial(
+            _build_fixture_invocation, persistence=bootstrap.persistence, timezone_name=bootstrap.timezone
+        ),
         workspace_ref=workspace_ref,
     )
     app = create_authenticated_app(

@@ -485,7 +485,9 @@ whole visible conversation instead. A queue message is acknowledged whatever the
   throwaway HOME.
 - A `sandbox` hook gets the names in `spec.sandbox.forwardEnv` (literals only: naming a Secret is an error)
   the facades, the same as the engine, and `PATH`. It runs with the session's HOME as its working directory
-  (`HOME` is not set); workspace hooks run in `/sandbox/ach/workspace`.
+  (`HOME` is not set); workspace hooks run in `/sandbox/ach/workspace`. A hook of a session (`sessionStart`,
+  `sessionRestore`, `sessionSuspend`, `runStart.sandbox`) gets the session's scratchpad as `TMPDIR`, as the
+  engine does.
 - A control hook hands data to the sandbox only through `files: handoff`. Two runs must not share a replaced
   `handoff/`, so a channel with `files: handoff` needs `workspace.maxConcurrentSessions: 1`.
 
@@ -812,11 +814,34 @@ with an emptyDir.
 Each session also gets a scratchpad: `/tmp/ach/scratch/<session>`, in the sandbox container's own
 filesystem, outside `/sandbox`, its HOME and the Workspace, given to the engine and every tool it runs
 as `$TMPDIR`. It is never in a Workspace or session snapshot and never on a volume, under any
-persistence type: it goes with the sandbox, or earlier when the session is retired. It counts against
+persistence type: it is emptied when its session closes and goes with the sandbox. It counts against
 the profile's `sandbox.openshell.resources.ephemeralStorage`, so size that for the agent's drafts:
-past it, Kubernetes evicts the sandbox. Tell the agent in its prompt: "your scratchpad is `$TMPDIR`;
-nothing in it is saved". Point it there for drafts, renders, downloads and other files it can make
-again, and keep the Workspace for what must survive.
+past it, Kubernetes evicts the sandbox. Every agent is told about it (below); an agent's own prompt only
+names what it keeps there, such as "deck workspaces go in `$TMPDIR/presentations/`".
+
+#### What every agent is told
+
+The runtime appends one block to every agent's system prompt, after its own prompt and the Environment's
+instructions, whatever `prompt.compose` says, on both engines:
+
+```
+# Environment
+
+- Workspace: `/sandbox/ach/workspace`, your working directory. It is saved between conversations: keep in
+  it only what must last, and never leave temporary files there.
+- Scratchpad: `/tmp/ach/scratch/<session>` (`$TMPDIR`). Nothing in it is saved, and it is deleted when this
+  conversation ends. Drafts, renders, downloads and one-off scripts go there, never in the Workspace.
+- Each message starts with the current time (Europe/Madrid).
+```
+
+With `persistence.type: none` the Workspace line says instead: "It is not saved: it is deleted when the
+Workspace goes idle." `persistence.exclude` is not mentioned: what the agent writes there is the operator's
+concern, not the agent's.
+
+Each run's message starts with `Current time: Sat 2026-12-05 09:41 CET (Europe/Madrid)`, in the Agent's
+`spec.timezone` (an IANA zone, default `UTC`); the system prompt carries no time, so it stays cacheable for
+the whole conversation. An unknown zone fails the render. Set `spec.timezone` only once the profile runs
+0.8.23 images or later: an older control rejects the field.
 
 #### Workspace volumes (`type: volume`)
 

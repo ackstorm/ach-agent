@@ -70,7 +70,7 @@ async def test_reporting_is_retained_in_status_snapshot_and_restore(tmp_path, pu
     engine = ReportingEngine()
     service = ExecutionService(engine=engine, sessions=SessionRegistry(tmp_path / "sessions"),
                                workspace_dir=tmp_path / "workspace",
-                               build_invocation=lambda req, _public, _workspace: BuiltInvocation(req.invocation_id))
+                               build_invocation=lambda req, _public, _workspace, _scratch: BuiltInvocation(req.invocation_id))
     service.configure(public_config_fixture)
     request = _request(public_config_fixture.config_version)
     await service.start(request)
@@ -93,7 +93,7 @@ async def test_reporting_is_retained_in_status_snapshot_and_restore(tmp_path, pu
 
     restored = ExecutionService(engine=ReportingEngine(), sessions=SessionRegistry(tmp_path / "restored"),
                                 workspace_dir=tmp_path / "workspace",
-                                build_invocation=lambda req, _public, _workspace: BuiltInvocation(req.invocation_id))
+                                build_invocation=lambda req, _public, _workspace, _scratch: BuiltInvocation(req.invocation_id))
     restored.configure(public_config_fixture)
     await restored.restore(request.session_ref, request.workspace_ref, manifest)
     assert await restored.status(request.invocation_id) == status.model_copy(update={"observed": True})
@@ -108,7 +108,7 @@ async def test_session_info_reports_time_since_the_last_invocation_ended(
     engine = ReportingEngine()
     service = ExecutionService(engine=engine, sessions=SessionRegistry(tmp_path / "sessions"),
                                workspace_dir=tmp_path / "workspace",
-                               build_invocation=lambda req, _public, _workspace: BuiltInvocation(req.invocation_id))
+                               build_invocation=lambda req, _public, _workspace, _scratch: BuiltInvocation(req.invocation_id))
     service.configure(public_config_fixture)
     request = _request(public_config_fixture.config_version)
     service._sessions.get_or_create(request.session_ref)
@@ -140,7 +140,7 @@ async def test_failed_suspend_hook_is_reported_without_blocking_snapshot(
     engine.release.set()
     service = ExecutionService(engine=engine, sessions=SessionRegistry(tmp_path / "sessions"),
                                workspace_dir=tmp_path / "workspace",
-                               build_invocation=lambda req, _public, _workspace: BuiltInvocation(req.invocation_id))
+                               build_invocation=lambda req, _public, _workspace, _scratch: BuiltInvocation(req.invocation_id))
     service.configure(public)
     request = _request(public.config_version)
     await service.start(request)

@@ -60,6 +60,15 @@ async def test_scratchpad_is_under_the_temporary_directory_and_goes_at_retire(tm
     assert not state.scratch.exists() and not state.home.exists()
 
 
+async def test_clear_scratch_empties_the_scratchpad_and_keeps_the_home(tmp_path) -> None:
+    registry = SessionRegistry(tmp_path / "sessions")
+    state = registry.get_or_create("s1")
+    (state.scratch / "clone").mkdir()
+    (state.home / "opencode.db").write_text("x")
+    await registry.clear_scratch(state)
+    assert list(state.scratch.iterdir()) == [] and (state.home / "opencode.db").is_file()
+
+
 async def test_hook_timeout_kills_the_whole_process_group(tmp_path) -> None:
     marker = tmp_path / "escaped"
     with pytest.raises(SessionHookFailed, match="hook timed out"):

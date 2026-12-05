@@ -2173,6 +2173,13 @@
       ],
       "default": null
     },
+    "timezone": {
+      "default": "UTC",
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Timezone",
+      "type": "string"
+    },
     "hooks": {
       "$ref": "#/$defs/HooksBlock"
     },

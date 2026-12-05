@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,8 @@ from ach_runtime.execution.service import (
     ConflictingStart,
     ExecutionService,
     _build_fixture_invocation,
+    current_time_line,
+    environment_block,
 )
 from ach_runtime.execution.sessions import SessionHookFailed, SessionRegistry
 from ach_runtime.execution.wire import StartRequest
@@ -224,7 +227,7 @@ def _service(tmp_path: Path, public_config_fixture, engine: FakeEngine | None = 
         engine=engine,
         sessions=SessionRegistry(tmp_path),
         workspace_dir=tmp_path / "workspace",
-        build_invocation=lambda request, public, workspace_dir: _Invocation(request.invocation_id),
+        build_invocation=lambda request, public, workspace_dir, _scratch: _Invocation(request.invocation_id),
     )
     service.configure(public_config_fixture)
     return service, engine
@@ -333,7 +336,7 @@ def _capturing(tmp_path: Path, public) -> tuple[ExecutionService, FakeEngine, li
     """A service whose invocation builder records the prompt the engine would get."""
     prompts: list[str] = []
 
-    def build(request, public, workspace_dir):
+    def build(request, public, workspace_dir, _scratch):
         prompts.append(request.prompt)
         return _Invocation(request.invocation_id)
 
@@ -1279,9 +1282,12 @@ async def test_snapshot_after_settlement_includes_registry(tmp_path, public_conf
     request = _request(public_config_fixture.config_version)
     await service.start(request)
     await asyncio.sleep(0)
+    scratch = service._sessions.get(request.session_ref).scratch
+    (scratch / "draft.png").write_bytes(b"x")
     manifest = await service.snapshot(request.session_ref)
     assert manifest.registry["runs"][0]["invocationId"] == "inv-1"
     assert manifest.workspace_ref == request.workspace_ref
+    assert scratch.is_dir() and list(scratch.iterdir()) == []  # the closed session's scratchpad is emptied
 
 
 async def test_real_snapshot_run_roundtrip(tmp_path, public_config_fixture) -> None:
@@ -1324,7 +1330,7 @@ async def test_negative_snapshot_run_roundtrip_never_fabricates_started(
 ) -> None:
     # A pre-Started failure (the invocation cannot be built). A failing sessionStart no
     # longer is one: it publishes Started and ends `failed`, so control records it.
-    def _broken_build(request, public, workspace_dir):
+    def _broken_build(request, public, workspace_dir, _scratch):
         raise ValueError("cannot build invocation")
 
     service = ExecutionService(
@@ -1961,7 +1967,7 @@ async def test_builder_failure_settles_started_and_releases_once(
     pre-send failure, same as a hook rejection."""
     engine = FakeEngine()
 
-    def _raising_builder(request, public, workspace_dir):
+    def _raising_builder(request, public, workspace_dir, _scratch):
         raise RuntimeError("cannot build invocation")
 
     service = ExecutionService(
@@ -2003,16 +2009,17 @@ def test_builder_resolves_system_file_and_ach(tmp_path, public_config_fixture) -
         public = public_config_fixture.model_copy(
             update={"prompt": None if system is ... else PromptBlock(system=system)}
         )
-        return _build_fixture_invocation(request, public, workspace)
+        return _build_fixture_invocation(request, public, workspace, tmp_path / "scratch")
 
+    env = environment_block("none", "UTC", workspace, tmp_path / "scratch")
     file_invocation = build(SystemFile(type="file", file="system.md"))
-    assert file_invocation.prompt == "do the thing"
-    assert file_invocation.resolved_system_prompt == "persona — café ☕"
-    assert build(SystemFile(type="file", file="empty.md")).resolved_system_prompt == ""
-    assert build(SystemAch(type="ach", ach="solo")).resolved_system_prompt == "sole prompt"
-    assert build(SystemAch(type="ach", ach="named", file="second.md")).resolved_system_prompt == "second"
-    assert build(SystemText(type="text", text="inline")).resolved_system_prompt is None
-    assert build(...).resolved_system_prompt is None
+    assert re.fullmatch(r"Current time: \w{3} \d{4}-\d\d-\d\d \d\d:\d\d UTC\n\ndo the thing", file_invocation.prompt)
+    assert file_invocation.resolved_system_prompt == f"persona — café ☕\n\n{env}"
+    assert build(SystemFile(type="file", file="empty.md")).resolved_system_prompt == env
+    assert build(SystemAch(type="ach", ach="solo")).resolved_system_prompt == f"sole prompt\n\n{env}"
+    assert build(SystemAch(type="ach", ach="named", file="second.md")).resolved_system_prompt == f"second\n\n{env}"
+    assert build(SystemText(type="text", text="inline")).resolved_system_prompt == f"inline\n\n{env}"
+    assert build(...).resolved_system_prompt == env
 
     with pytest.raises(ValueError):
         build(SystemFile(type="file", file="missing.md"))
@@ -2034,11 +2041,30 @@ def test_builder_appends_environment_instructions_to_every_prompt_form(tmp_path,
     def build(system):
         prompt = None if system is None else PromptBlock(system=system)
         public = public_config_fixture.model_copy(update={"prompt": prompt})
-        return _build_fixture_invocation(request, public, workspace).resolved_system_prompt
+        return _build_fixture_invocation(request, public, workspace, tmp_path / "scratch").resolved_system_prompt
 
-    assert build(SystemFile(type="file", file="system.md")) == "persona\n\nfirst\n\nsecond"
-    assert build(SystemText(type="text", text="inline")) == "inline\n\nfirst\n\nsecond"
-    assert build(None) == "first\n\nsecond"
+    env = environment_block("none", "UTC", workspace, tmp_path / "scratch")
+    assert build(SystemFile(type="file", file="system.md")) == f"persona\n\nfirst\n\nsecond\n\n{env}"
+    assert build(SystemText(type="text", text="inline")) == f"inline\n\nfirst\n\nsecond\n\n{env}"
+    assert build(None) == f"first\n\nsecond\n\n{env}"
+
+
+def test_environment_block_follows_the_persistence() -> None:
+    def block(persistence):
+        return environment_block(persistence, "Europe/Madrid", Path("/sandbox/ach/workspace"), Path("/tmp/ach/scratch/ab"))
+
+    saved = block("s3")
+    assert "- Workspace: `/sandbox/ach/workspace`, your working directory. It is saved between" in saved
+    assert "- Scratchpad: `/tmp/ach/scratch/ab` (`$TMPDIR`). Nothing in it is saved" in saved
+    assert saved.endswith("- Each message starts with the current time (Europe/Madrid).")
+    assert block("volume") == saved
+    assert "It is not saved: it is deleted when the Workspace goes idle." in block("none")
+
+
+def test_current_time_line_is_in_the_agent_timezone() -> None:
+    now = datetime(2026, 12, 5, 8, 41, tzinfo=timezone.utc)
+    assert current_time_line("Europe/Madrid", now) == "Current time: Sat 2026-12-05 09:41 CET (Europe/Madrid)"
+    assert current_time_line("UTC", now) == "Current time: Sat 2026-12-05 08:41 UTC"
 
 async def test_exact_receipt_retained_before_started(
     tmp_path, public_config_fixture

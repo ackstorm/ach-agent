@@ -59,7 +59,7 @@ def _client(tmp_path: Path, public_config_fixture) -> TestClient:
         engine=engine,
         sessions=SessionRegistry(tmp_path),
         workspace_dir=tmp_path / "workspace",
-        build_invocation=lambda request, public, workspace_dir: _Invocation(request.invocation_id),
+        build_invocation=lambda request, public, workspace_dir, _scratch: _Invocation(request.invocation_id),
     )
     service.configure(public_config_fixture)
     return TestClient(create_app(service))
@@ -563,7 +563,7 @@ def _hooked_client(tmp_path: Path, public_config_fixture, **hooks: LifecycleHook
         engine=FakeEngine(),
         sessions=SessionRegistry(tmp_path / "sessions"),
         workspace_dir=tmp_path / "workspace",
-        build_invocation=lambda request, public, workspace_dir: _Invocation(request.invocation_id),
+        build_invocation=lambda request, public, workspace_dir, _scratch: _Invocation(request.invocation_id),
     )
     (tmp_path / "workspace").mkdir()
     public = public_config_fixture.model_copy(

@@ -120,3 +120,8 @@ class ExecutionBootstrap(BaseModel):
     agent: AgentIdentity
     facade_endpoint: str = Field(alias="facadeEndpoint", pattern=ENDPOINT_PATTERN)
     engine: Literal["opencode", "pi"] = "opencode"
+    # What the agent is told about where it runs: whether the Workspace survives the sandbox,
+    # and the zone of the current time each message starts with. Fixed per unit, like `engine`,
+    # so a newer control never sends them to an older execution unit.
+    persistence: Literal["none", "s3", "volume"] = "none"
+    timezone: str = "UTC"

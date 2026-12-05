@@ -2402,9 +2402,9 @@ async def test_harness_hydrates_prompt_tar_before_real_mini_engine_start(monkeyp
         assert started.session_ref == success_ticket.session_ref
         assert len(engine.invocations) == 1
         invocation = engine.invocations[0]
-        assert invocation.resolved_system_prompt == "ACH system prompt ✓"
-        assert invocation.prompt == (
-            f"Review untitled for {config.agent.name}\n\n## Memory\n\nUnavailable (no endpoint)."
+        assert invocation.resolved_system_prompt.startswith("ACH system prompt ✓\n\n# Environment\n")
+        assert invocation.prompt.startswith("Current time: ") and invocation.prompt.endswith(
+            f"\n\nReview untitled for {config.agent.name}\n\n## Memory\n\nUnavailable (no endpoint)."
         )
         assert control._prepared[success_ticket.invocation_id][1].deadline_at == deadline
         assert len(hydration_archives) == 2
@@ -2624,7 +2624,7 @@ async def test_assembled_memory_context_reaches_start_and_managed_system_once(
 
         assert "standing-marker-1" in inv1.prompt and "standing-marker-2" in inv2.prompt
         assert inv1.prompt != inv2.prompt
-        assert inv1.prompt == "Review fix for gitlab-reviewer\n\n## Memory\n\nstanding-marker-1"
+        assert inv1.prompt.endswith("\n\nReview fix for gitlab-reviewer\n\n## Memory\n\nstanding-marker-1")
 
         # Same private boot-resolved project/identity/auth both times.
         assert calls[0]["endpoint"] == calls[1]["endpoint"] == "https://memory.example/mcp"

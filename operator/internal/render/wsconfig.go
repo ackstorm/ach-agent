@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+	_ "time/tzdata" // the distroless operator image has no zoneinfo
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -343,6 +345,7 @@ type WSConfig struct {
 	Artifacts      WSArtifactsBlock      `json:"artifacts"`
 	Channels       []WSChannelBlock      `json:"channels,omitempty"`
 	Prompt         *PromptBlock          `json:"prompt,omitempty"`
+	Timezone       string                `json:"timezone,omitempty"`
 	Hooks          WSHooksBlock          `json:"hooks"`
 	ControlEnv     *WSControlEnvBlock    `json:"controlEnv,omitempty"`
 	Memory         *MemoryBlock          `json:"memory,omitempty"`
@@ -561,6 +564,12 @@ func Render(p v1.AgentProfile, a v1.Agent) (WSConfig, []EnvBinding, error) {
 	if err != nil {
 		return WSConfig{}, nil, err
 	}
+	// Unset stays off the wire (the runtime reads UTC), so a new operator keeps older controls valid.
+	if tz := a.Spec.Timezone; tz != "" {
+		if _, err := time.LoadLocation(tz); err != nil || tz == "Local" {
+			return WSConfig{}, nil, fmt.Errorf("timezone %q is not an IANA time zone", tz)
+		}
+	}
 
 	cfg := WSConfig{
 		SchemaVersion:  "workspace-v3",
@@ -571,6 +580,7 @@ func Render(p v1.AgentProfile, a v1.Agent) (WSConfig, []EnvBinding, error) {
 		Workspace:      workspace,
 		Artifacts:      artifacts,
 		Prompt:         renderPrompt(a.Spec.Prompt),
+		Timezone:       a.Spec.Timezone,
 		Hooks:          RenderHooksV1(a.Spec.Hooks),
 		Memory:         memory,
 		Infrastructure: RenderInfrastructureV2(a.Name, a.Namespace),

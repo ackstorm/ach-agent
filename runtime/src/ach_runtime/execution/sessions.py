@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Session-keyed private HOME/XDG registry + agent session hooks (contract §§4,6).
 
-Each `session_ref` gets one private HOME/scratch directory, reserved exclusively via a
+Each `session_ref` gets one private HOME and one scratchpad, reserved exclusively via a
 per-key `asyncio.Lock` (adapted from old-ach-agent's `engine/base/pool.py` keyed-reservation
 idea, without the alive-process-reuse-ignoring-new-config branch the contract explicitly
 retires). Hook success markers live inside that private directory — never a Workspace-wide
@@ -20,6 +20,7 @@ import json
 import logging
 import re
 import shutil
+import tempfile
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -73,10 +74,14 @@ class SessionState:
 
 
 class SessionRegistry:
-    """Reserves one private HOME/scratch pair per `session_ref` under `root`."""
+    """Reserves one private HOME per `session_ref` under `root` and one scratchpad under the
+    process's temporary directory (`/tmp` in a sandbox): never on `/sandbox`, whose volume is a
+    node's disk outside the pod's ephemeral-storage limit, or the Workspace PVC with type volume.
+    The scratchpad goes with the container, whatever the persistence type."""
 
     def __init__(self, root: Path = DEFAULT_SESSIONS_ROOT) -> None:
         self._root = root
+        self._scratch_root = Path(tempfile.gettempdir()) / "ach" / "scratch"
         self._sessions: dict[str, SessionState] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -97,7 +102,7 @@ class SessionRegistry:
         if state is None:
             safe = _safe_dir_name(session_ref)
             home = self._root / safe / "home"
-            scratch = self._root / safe / "scratch"
+            scratch = self._scratch_root / safe
             home.mkdir(parents=True, exist_ok=True)
             scratch.mkdir(parents=True, exist_ok=True)
             state = SessionState(
@@ -128,7 +133,7 @@ class SessionRegistry:
                         state = SessionState(
                             session_ref=session_ref,
                             home=home,
-                            scratch=home.parent / "scratch",
+                            scratch=self._scratch_root / home.parent.name,
                             native_session_id=native_session_id,
                         )
                         self._sessions[session_ref] = state
@@ -140,8 +145,8 @@ class SessionRegistry:
         return list(self._sessions.values())
 
     async def prune(self, retention_days: int) -> int:
-        """Delete the session roots unused for `retention_days` and empty the scratch of the
-        others; returns how many were deleted. With persistence type volume the sessions root is
+        """Delete the session roots unused for `retention_days`, with their scratchpads; returns
+        how many were deleted. With persistence type volume the sessions root is
         on the Workspace PVC and outlives the sandbox. A session's last use is the mtime of its
         manifest (written at every suspend), else of its HOME. A session reserved by work in
         this process is left alone."""
@@ -161,14 +166,10 @@ class SessionRegistry:
             stamp = manifest if manifest.is_file() else home if home.is_dir() else session_dir
             if stamp.stat().st_mtime < cutoff:
                 await asyncio.to_thread(shutil.rmtree, session_dir)
+                await asyncio.to_thread(shutil.rmtree, self._scratch_root / session_dir.name, ignore_errors=True)
                 if ref is not None:
                     del self._sessions[ref]
                 pruned += 1
-                continue
-            scratch = session_dir / "scratch"
-            if scratch.is_dir() and not scratch.is_symlink():
-                await asyncio.to_thread(shutil.rmtree, scratch)
-                scratch.mkdir()
         return pruned
 
     def mark_started(self, state: SessionState) -> None:
@@ -179,7 +180,7 @@ class SessionRegistry:
         (state.home / SESSION_SETUP_MARKER).touch()
 
     async def retire(self, session_ref: str) -> None:
-        """Delete this session's private HOME/scratch root after a durable close receipt
+        """Delete this session's private HOME root and scratchpad after a durable close receipt
         (I6). Refuses a symlinked or escaped root rather than deleting the wrong tree.
         Preserves `self._locks` (a retire caller is holding that exact lock) and the
         registry entry is removed only once deletion succeeds."""
@@ -192,6 +193,7 @@ class SessionRegistry:
             if session_dir.resolve().parent != self._root.resolve():
                 raise RuntimeError(f"refusing to retire an escaped session root: {session_dir}")
             await _owned(shutil.rmtree, session_dir)
+        await _owned(shutil.rmtree, self._scratch_root / session_dir.name, ignore_errors=True)
         del self._sessions[session_ref]
 
 

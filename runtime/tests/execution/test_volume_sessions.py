@@ -138,7 +138,7 @@ async def test_resume_leaves_a_session_held_by_work_alone(tmp_path, public_confi
     assert engine.restores == []
 
 
-async def test_prune_deletes_unused_sessions_and_empties_the_scratch_of_the_rest(tmp_path) -> None:
+async def test_prune_deletes_unused_sessions_and_their_scratchpads(tmp_path) -> None:
     registry = SessionRegistry(tmp_path)
     old, recent, held = (registry.get_or_create(r) for r in ("old", "recent", "held"))
     for state in (old, recent, held):
@@ -149,8 +149,8 @@ async def test_prune_deletes_unused_sessions_and_empties_the_scratch_of_the_rest
         os.utime(state.home, (eight_days_ago, eight_days_ago))
     async with registry.lock("held"):
         assert await registry.prune(7) == 1
-    assert not old.home.parent.exists() and registry.get("old") is None
-    assert (recent.home / "opencode.db").is_file() and list(recent.scratch.iterdir()) == []
+    assert not old.home.parent.exists() and not old.scratch.exists() and registry.get("old") is None
+    assert (recent.home / "opencode.db").is_file() and (recent.scratch / "tmp.bin").is_file()
     assert (held.home / "opencode.db").is_file()  # reserved by work in this pod
 
 

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
 
 import pytest
 
@@ -45,6 +46,18 @@ def test_same_ref_always_maps_to_the_same_home(tmp_path) -> None:
     first = registry.get_or_create("same-session")
     second = registry.get_or_create("same-session")
     assert first.home == second.home
+
+
+async def test_scratchpad_is_under_the_temporary_directory_and_goes_at_retire(tmp_path) -> None:
+    registry = SessionRegistry(tmp_path / "sessions")
+    state = registry.get_or_create("s1")
+    assert state.scratch.is_dir() and state.scratch.is_relative_to(tempfile.gettempdir())
+    assert not state.scratch.is_relative_to(tmp_path / "sessions")
+    (state.scratch / "draft.png").write_bytes(b"x")
+    (state.home / ".ach-registry.json").write_text('{"sessionRef": "s1", "nativeSessionId": "n1"}')
+    assert SessionRegistry(tmp_path / "sessions").inventory()[0].scratch == state.scratch
+    await registry.retire("s1")
+    assert not state.scratch.exists() and not state.home.exists()
 
 
 async def test_hook_timeout_kills_the_whole_process_group(tmp_path) -> None:

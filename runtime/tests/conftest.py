@@ -4,9 +4,17 @@ probe to report one tool. E2E runs keep the real probe; a test can re-patch it."
 
 from __future__ import annotations
 
+import tempfile
+
 import pytest
 
 import ach_runtime.execution.service as service_module
+
+
+@pytest.fixture(autouse=True)
+def _private_tempdir(tmp_path_factory, monkeypatch):
+    """Session scratchpads live under the process's temporary directory: one per test."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path_factory.mktemp("tmp")))
 
 
 @pytest.fixture(autouse=True)

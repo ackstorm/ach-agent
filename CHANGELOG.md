@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The session scratchpad (`$TMPDIR`) moves from `/sandbox/ach/sessions/<session>/scratch` to
+  `/tmp/ach/scratch/<session>`, in the sandbox container's own filesystem. It was on `/sandbox`: with `none` and
+  `s3` a node's disk outside the pod's ephemeral-storage limit, and with `volume` the Workspace PVC, where it
+  outlived the sandbox. It now counts against `sandbox.openshell.resources.ephemeralStorage` and goes with the
+  sandbox under every persistence type. A scratch folder left on a Workspace PVC goes when its session is
+  retired or pruned.
+
 ### Fixed
 
 - A control stopping while a Workspace was starting took `workspace.shutdownTimeoutSeconds` (300 s by default)

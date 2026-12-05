@@ -126,8 +126,9 @@ async def test_mr_private_clone_started_and_managed_comment(e2e_stack_factory):
     assert state.native_session_id and native.sid == state.native_session_id
     native_input = native._invocations[started.invocation_id].input_id
     assert native_input
-    checkout = next(iter(stack._workspace_roots.values())) / "handoff" / "repo"
+    checkout = state.scratch / "handoff" / "repo"
     assert checkout.is_dir()
+    assert not (next(iter(stack._workspace_roots.values())) / "handoff").exists()
     head_proc = await asyncio.create_subprocess_exec("git", "-C", str(checkout), "rev-parse", "HEAD", stdout=asyncio.subprocess.PIPE)
     head_output, _ = await head_proc.communicate()
     assert head_proc.returncode == 0
@@ -195,7 +196,7 @@ async def test_followup_note_reuses_native_session_with_refreshed_checkout(e2e_s
     assert first.invocation_id != second.invocation_id
     assert first_native._invocations[first.invocation_id].input_id != second_native._invocations[second.invocation_id].input_id
     assert original_sid == first_native.sid == second_native.sid
-    checkout = next(iter(stack._workspace_roots.values())) / "handoff" / "repo"
+    checkout = second_state.scratch / "handoff" / "repo"
     head = await asyncio.create_subprocess_exec("git", "-C", str(checkout), "rev-parse", "HEAD", stdout=asyncio.subprocess.PIPE)
     output, _ = await head.communicate()
     assert output.decode().strip() == new_head and new_head != old_head
@@ -208,11 +209,6 @@ async def test_followup_note_reuses_native_session_with_refreshed_checkout(e2e_s
     assert first_event in latest_model_input
     assert new_marker in latest_model_input
     assert len(_business_input_occurrences(captured["records"])) == 2
-    assert stack.handoff_import_observations
-    handoff = stack.handoff_import_observations[-1]
-    assert handoff["entry_processes"]
-    assert all(handoff["suspended"].values())
-    assert handoff["entry_head"] == handoff["boundary_head"] == old_head
     symbolic = await asyncio.create_subprocess_exec(
         "git", "-C", str(checkout), "symbolic-ref", "-q", "HEAD",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,

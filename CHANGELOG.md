@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- `runStart.control` with `files: handoff` ships what the script staged to the scratchpad of the run's session,
+  `$TMPDIR/handoff/`, no longer to the Workspace's `handoff/`. Each session has its own, so
+  `workspace.maxConcurrentSessions: 1` is no longer required, other sessions are no longer suspended to install
+  it, and it is never in a Workspace snapshot. Migration: point the channel prompt at "`handoff/` in your
+  scratchpad" instead of `./handoff/`, and drop `persistence.exclude: [handoff]`.
+
 ### Added
 
 - Every agent's system prompt ends with an environment block: its Workspace (saved between conversations or

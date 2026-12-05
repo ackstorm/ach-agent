@@ -885,7 +885,7 @@
     },
     "ControlRunStart": {
       "additionalProperties": false,
-      "description": "`channels[].hooks.runStart.control`: runs in the control role with `controlEnv`, before\nany sandbox; `files: handoff` ships what it staged to the workspace's `handoff/`.",
+      "description": "`channels[].hooks.runStart.control`: runs in the control role with `controlEnv`, before\nany sandbox; `files: handoff` ships what it staged to the session's scratchpad, `$TMPDIR/handoff/`.",
       "properties": {
         "script": {
           "title": "Script",

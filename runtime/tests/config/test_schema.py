@@ -284,11 +284,11 @@ def test_strict_unknown_nested_field_rejected(pr_review_wire: dict[str, Any]) ->
         parse_config(pr_review_wire)
 
 
-def test_shared_handoff_with_concurrency_above_one_rejected(pr_review_wire: dict[str, Any]) -> None:
+def test_handoff_allows_concurrent_sessions(pr_review_wire: dict[str, Any]) -> None:
+    """The handoff lands in each session's own scratchpad: no Workspace directory is shared."""
     pr_review_wire["workspace"]["maxConcurrentSessions"] = 2
     _resign(pr_review_wire)
-    with pytest.raises(ConfigError, match="maxConcurrentSessions must be 1"):
-        parse_config(pr_review_wire)
+    assert parse_config(pr_review_wire).workspace.max_concurrent_sessions == 2
 
 
 def test_handoff_with_maxConcurrentSessions_one_is_accepted(pr_review_wire: dict[str, Any]) -> None:

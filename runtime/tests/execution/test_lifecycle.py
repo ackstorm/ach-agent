@@ -299,61 +299,34 @@ async def test_workspace_import_preserves_mount_root_and_rolls_back_contents(
     assert (workspace / "old-a").read_text() == "old-a"
 
 
-async def test_handoff_staging_stays_on_workspace_device_and_rejects_workspace_root(
-    tmp_path: Path, monkeypatch
-) -> None:
+async def test_handoff_replaces_the_session_scratchpad_copy(tmp_path: Path) -> None:
     import ach_runtime.execution.snapshots as snapshots
 
     service = _service(tmp_path)
-    workspace = service._workspace_dir
-    target = workspace / "handoff"
-    target.mkdir()
-    (target / "old").write_text("old")
-    original_rename = Path.rename
-
-    def reject_cross_device(source: Path, destination: Path):
-        if source.parent != workspace and not source.is_relative_to(workspace):
-            raise OSError(errno.EXDEV, "cross-device rename")
-        return original_rename(source, destination)
-
-    monkeypatch.setattr(Path, "rename", reject_cross_device)
-    await snapshots.import_handoff(service, str(target), _chunks(_tar_bytes({"new": b"ok"})))
-    assert (target / "new").read_bytes() == b"ok"
-    assert not (target / "old").exists()
-
-    before = {p.name: p.read_bytes() for p in target.iterdir() if p.is_file()}
-    with pytest.raises(ValueError):
-        await snapshots.import_handoff(service, str(workspace), _chunks(_tar_bytes({"x": b"x"})))
-    assert {p.name: p.read_bytes() for p in target.iterdir() if p.is_file()} == before
+    state = service._sessions.get_or_create("session-ref")
+    (state.scratch / "handoff").mkdir()
+    (state.scratch / "handoff" / "old").write_text("old")
+    await snapshots.import_handoff(service, "session-ref", _chunks(_tar_bytes({"repo/README": b"ok"})))
+    assert (state.scratch / "handoff" / "repo" / "README").read_bytes() == b"ok"
+    assert not (state.scratch / "handoff" / "old").exists()
+    assert not (service._workspace_dir / "handoff").exists()
+    assert list(state.home.parent.glob(".ach-handoff-*")) == []  # the archive waited on /sandbox
 
 
-async def test_handoff_publish_failure_restores_previous_tree(tmp_path: Path, monkeypatch) -> None:
+async def test_handoff_waits_for_no_session_work_and_cleans_up_on_failure(tmp_path: Path) -> None:
     import ach_runtime.execution.snapshots as snapshots
 
     service = _service(tmp_path)
-    target = service._workspace_dir / "handoff"
-    target.mkdir()
-    sentinel = target / "sentinel"
-    sentinel.write_text("prior")
-    original_rename = Path.rename
-    failed = False
-
-    def fail_staged_handoff(source: Path, destination: Path):
-        nonlocal failed
-        if source.parent.name.startswith(".ach-handoff-") and source.name == "staged" and not failed:
-            failed = True
-            raise OSError("simulated handoff publish failure")
-        return original_rename(source, destination)
-
-    monkeypatch.setattr(Path, "rename", fail_staged_handoff)
-    with pytest.raises(OSError, match="simulated"):
-        await snapshots.import_handoff(
-            service, str(target), _chunks(_tar_bytes({"new": b"handoff"}))
-        )
-
-    assert sentinel.read_text() == "prior"
-    assert not (target / "new").exists()
-    assert list(service._workspace_dir.parent.glob(".ach-handoff-*")) == []
+    state = service._sessions.get_or_create("session-ref")
+    async with service._sessions.lock("session-ref"):
+        with pytest.raises(RuntimeError, match="reservation"):
+            await snapshots.import_handoff(service, "session-ref", _chunks(_tar_bytes({"x": b"x"})))
+    with pytest.raises(Exception):
+        await snapshots.import_handoff(service, "session-ref", _chunks(b"not a tar archive"))
+    assert list(state.home.parent.glob(".ach-handoff-*")) == []
+    other = service._sessions.get_or_create("other-session")
+    await snapshots.import_handoff(service, "other-session", _chunks(_tar_bytes({"x": b"x"})))
+    assert (other.scratch / "handoff" / "x").is_file() and not (state.scratch / "handoff" / "x").exists()
 
 
 async def test_hydration_failure_rolls_back_all_managed_directories(
@@ -728,35 +701,6 @@ async def test_hydration_cancel_after_completed_rename_keeps_managed_context(
     }
     assert states in ({k: ["old"] for k in states}, {k: ["new"] for k in states})
     assert list(public.parent.glob(".ach-hydration-*")) == []
-
-
-async def test_handoff_cancel_after_backup_rename_keeps_target(tmp_path: Path, monkeypatch) -> None:
-    import ach_runtime.execution.snapshots as snapshots
-
-    service = _service(tmp_path)
-    target = service._workspace_dir / "handoff"
-    target.mkdir()
-    (target / "sentinel").write_text("prior")
-    loop = asyncio.get_running_loop()
-    original_rename = Path.rename
-    task: asyncio.Task | None = None
-
-    def cancel_after_backup(source: Path, destination: Path):
-        result = original_rename(source, destination)
-        if source == target and ".previous-" in destination.name:
-            loop.call_soon_threadsafe(task.cancel)
-        return result
-
-    monkeypatch.setattr(Path, "rename", cancel_after_backup)
-    task = asyncio.create_task(
-        snapshots.import_handoff(service, str(target), _chunks(_tar_bytes({"new": b"handoff"})))
-    )
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    assert sorted(p.name for p in target.iterdir()) in (["sentinel"], ["new"])
-    assert list(service._workspace_dir.glob(".handoff.previous-*")) == []
-    assert list(service._workspace_dir.glob(".ach-handoff-*")) == []
 
 
 async def test_cold_import_from_another_workspace_path_starts_fresh(

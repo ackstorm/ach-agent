@@ -411,7 +411,7 @@ spec:
             script: |
               git clone "$REPO_URL/$ACH_EVENT_PROJECT_PATH.git" "$ACH_HANDOFF_DIR/repo"
             timeoutSeconds: 300
-            files: handoff                # $ACH_HANDOFF_DIR replaces the workspace's handoff/
+            files: handoff                # $ACH_HANDOFF_DIR replaces the session's $TMPDIR/handoff/
           sandbox:                        # sandbox, before the prompt is sent
             script: ./checks.sh
             stdout: prompt
@@ -427,7 +427,7 @@ Write the key `"on"` quoted. Kubernetes' YAML parser and PyYAML read a bare `on`
 | `stdin` | `runStart.*` | `none` (default), `prompt` | what the script reads |
 | `on` | `runStart.*` | exit code (`"0"`-`"255"`) to `continue`, `answer`, `skip`, `fail`; default `{"0": continue}` | what its result does; a code not listed fails the run |
 | `stdout` | `runStart.sandbox` | `log` (default), `prompt` | what `continue` does with stdout |
-| `files` | `runStart.control` | `handoff` | what the script leaves in `$ACH_HANDOFF_DIR` replaces the workspace's `handoff/` |
+| `files` | `runStart.control` | `handoff` | what the script leaves in `$ACH_HANDOFF_DIR` replaces the run's session's `$TMPDIR/handoff/` |
 
 **Order for an event.**
 1. `runStart.control`.
@@ -488,8 +488,11 @@ whole visible conversation instead. A queue message is acknowledged whatever the
   (`HOME` is not set); workspace hooks run in `/sandbox/ach/workspace`. A hook of a session (`sessionStart`,
   `sessionRestore`, `sessionSuspend`, `runStart.sandbox`) gets the session's scratchpad as `TMPDIR`, as the
   engine does.
-- A control hook hands data to the sandbox only through `files: handoff`. Two runs must not share a replaced
-  `handoff/`, so a channel with `files: handoff` needs `workspace.maxConcurrentSessions: 1`.
+- A control hook hands data to the sandbox only through `files: handoff`: it lands in the scratchpad of the
+  run's session, `$TMPDIR/handoff/`, replacing the previous run's. Each session has its own, so sessions run
+  in parallel; it is never in a snapshot, needs no `persistence.exclude`, and goes when the session closes.
+  The agent knows its scratchpad's path from the environment block: the channel prompt names the content,
+  as in "`handoff/repo` in your scratchpad is the clone at the event's ref".
 
 **Exit codes.**
 - Under `-e` a failing command ends the script with its own code: 1 or 2 for most errors, 126 or 127 for
@@ -511,7 +514,7 @@ whole visible conversation instead. A queue message is acknowledged whatever the
 - A control script cannot put text into the prompt. Write a file (`files: handoff`) instead.
 - A lifecycle hook cannot put text into the prompt. Use a `runStart.sandbox` that reads a marker file in
   HOME.
-- `handoff.destination` is gone: the destination is always `handoff/`.
+- `handoff.destination` is gone: the destination is always the session's `$TMPDIR/handoff/`.
 - `webhook-script` had its own capacity pool and metrics. Its events are now ordinary runs, under `rateLimit`
   and `retryLostRuns`.
 - Rolling back to 0.8.17 loses the saved sessions of Agents with hooks.

@@ -342,44 +342,15 @@ def create_app(
         except Exception as exc:  # noqa: BLE001 - mapped to the private API error contract
             return _error_response(exc)
 
-    @app.put("/execution/v1/workspace/handoff")
-    async def workspace_handoff(request: Request, destination: str = "handoff") -> JSONResponse:
-        workspace_root = service._workspace_dir.resolve()
-        path = (service._workspace_dir / destination).resolve()
-        if path == workspace_root:
-            return _invalid("handoff destination cannot be the Workspace root")
-        native = getattr(service._engine, "_sessions", {})
-        def cleanup_running(task: Any) -> bool:
-            return task is not None and not task.done()
-
-        blocked = any(
-            not inv.terminal
-            or inv.state == "unknown"
-            or inv.reservation is not None
-            or any(cleanup_running(getattr(inv, name, None)) for name in (
-                "cancel_task", "engine_cancel_task", "owner_stop_task"
-            ))
-            for inv in service._invocations.values()
-        )
-        if getattr(service, "_workspace_frozen", False) or blocked:
-            return JSONResponse({"detail": "handoff requires quiescent execution state"}, status_code=409)
-        service._workspace_frozen = True
+    @app.put("/sessions/{session_ref}/handoff")
+    async def session_handoff(session_ref: str, request: Request) -> JSONResponse:
         try:
             from ach_runtime.execution.snapshots import import_handoff
 
-            for session_ref, native_session in tuple(native.items()):
-                if getattr(native_session, "alive", False):
-                    if not await service._engine.suspend(session_ref):
-                        return JSONResponse(
-                            {"detail": "handoff could not confirm clean session suspension"},
-                            status_code=409,
-                        )
-            await import_handoff(service, str(path), request.stream())
+            await import_handoff(service, session_ref, request.stream())
             return JSONResponse({"status": "imported"})
         except Exception as exc:  # noqa: BLE001 - mapped to the private API error contract
             return _error_response(exc)
-        finally:
-            service._workspace_frozen = False
 
     @app.put("/execution/v1/sandbox/archive/hydration")
     async def archive_hydration(request: Request, session_ref: str) -> JSONResponse:

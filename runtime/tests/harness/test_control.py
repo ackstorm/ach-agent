@@ -1031,8 +1031,8 @@ async def test_a_control_hook_continue_ships_its_staged_files_as_the_handoff(mon
     monkeypatch.setattr(Control, "_observe_run", observe)
     try:
         assert await control.run(ticket.routed_event, ticket) is completed
-        handoff = next(req for req in seen if req.url.path == "/execution/v1/workspace/handoff")
-        assert dict(handoff.url.params) == {"destination": "handoff"}
+        handoff = next(req for req in seen if req.url.path == f"/sessions/{ticket.session_ref}/handoff")
+        assert dict(handoff.url.params) == {}
         with tarfile.open(fileobj=io.BytesIO(gzip.decompress(handoff.content)), mode="r:") as archive:
             assert archive.extractfile("./payload.txt").read() == b"checkout"
         assert not staged[0].exists() and ticket.invocation_id not in control._hook_inputs

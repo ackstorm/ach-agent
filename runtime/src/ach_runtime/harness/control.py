@@ -779,7 +779,7 @@ class Control:
         # What this attempt's runStart.control rendered and staged; a run without one renders here.
         base, staged = self._hook_inputs.get(ticket.invocation_id, (None, None))
         if staged is not None:
-            await self._ship_handoff(staged, endpoint)
+            await self._ship_handoff(staged, endpoint, ticket.session_ref)
             # Shipped: the clone leaves the control pod's disk now, not when the run ends.
             shutil.rmtree(staged, ignore_errors=True)
             self._hook_inputs[ticket.invocation_id] = (base, None)
@@ -888,12 +888,12 @@ class Control:
             if result.get("status") != "imported" or result.get("sessionRef") != ticket.session_ref:
                 raise WorkspaceAssemblyUnavailable("mini-harness did not confirm context hydration")
 
-    async def _ship_handoff(self, staged: Path, endpoint: WorkspaceEndpoint) -> None:
-        """Replace the workspace's `handoff/` with what runStart.control staged (`files: handoff`)."""
+    async def _ship_handoff(self, staged: Path, endpoint: WorkspaceEndpoint, session_ref: str) -> None:
+        """Replace the session's `$TMPDIR/handoff/` with what runStart.control staged (`files: handoff`)."""
         with tempfile.TemporaryDirectory(prefix="ach-handoff-") as temporary:
             result = await self._put_dir(
                 staged, Path(temporary) / "handoff.tar.gz", endpoint,
-                "/execution/v1/workspace/handoff", {"destination": "handoff"},
+                f"/sessions/{session_ref}/handoff", {},
             )
             if result.get("status") != "imported":
                 raise WorkspaceAssemblyUnavailable("mini-harness did not confirm handoff import")

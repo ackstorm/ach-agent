@@ -683,7 +683,7 @@ class SandboxRunStart(HookBlock):
 
 class ControlRunStart(HookBlock):
     """`channels[].hooks.runStart.control`: runs in the control role with `controlEnv`, before
-    any sandbox; `files: handoff` ships what it staged to the workspace's `handoff/`."""
+    any sandbox; `files: handoff` ships what it staged to the session's scratchpad, `$TMPDIR/handoff/`."""
 
     stdin: Literal["none", "prompt"] = "none"
     on: dict[_ExitCode, RunAction] = Field(default_factory=lambda: {"0": "continue"})
@@ -1131,20 +1131,6 @@ class RuntimeConfig(BaseModel):
             raise ValueError(
                 f"memory.achMemory.mcpServerId {params.mcp_server_id!r} "
                 "is not a capability.standalone.mcpServers name"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _shared_handoff_requires_single_session(self) -> RuntimeConfig:
-        replaces_handoff = any(
-            c.hooks is not None and c.hooks.run_start is not None
-            and c.hooks.run_start.control is not None and c.hooks.run_start.control.files == "handoff"
-            for c in self.channels
-        )
-        if replaces_handoff and self.workspace.max_concurrent_sessions != 1:
-            raise ValueError(
-                "hooks.runStart.control.files: handoff replaces the shared Workspace directory: "
-                "workspace.maxConcurrentSessions must be 1"
             )
         return self
 

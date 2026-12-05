@@ -236,42 +236,43 @@ def _replace_workspace_contents(destination: Path, staged: Path, transaction: Pa
 
 
 async def import_handoff(
-    service: ExecutionService,
-    destination: str,
-    chunks: AsyncIterator[bytes],
+    service: ExecutionService, session_ref: str, chunks: AsyncIterator[bytes]
 ) -> None:
-    workspace = service._workspace_dir.resolve()
-    target = Path(destination)
-    if not target.is_absolute() or not target.resolve().is_relative_to(workspace):
-        raise ValueError("handoff destination must be a fixed path inside the Workspace")
-    target = target.resolve()
-    if target == workspace:
-        raise ValueError("handoff destination cannot be the Workspace root")
-    root = Path(tempfile.mkdtemp(prefix=".ach-handoff-", dir=workspace))
-    archive, staged = root / "handoff.tar.gz", root / "staged"
-    previous = target.with_name(f".{target.name}.previous-{uuid.uuid4().hex}")
-    try:
-        await write_capped(chunks, archive, max_bytes=MAX_HANDOFF_BYTES)
-        await _owned(extract, archive, staged, max_expanded_bytes=MAX_HANDOFF_BYTES,
-                     max_members=MAX_ARCHIVE_MEMBERS)
-        await _owned(_replace_path, staged, target, previous)
-    finally:
-        await _owned(shutil.rmtree, root, ignore_errors=True)
+    """Replace the session's `$TMPDIR/handoff/` with what runStart.control staged. The archive
+    waits beside the session's HOME on /sandbox, outside the pod's ephemeral-storage limit; the
+    old handoff goes first, then the archive is extracted in place. A failed import fails the
+    run, and its next attempt ships again."""
+    state = service._sessions.get_or_create(session_ref)
+    lock = service._sessions.lock(session_ref)
+    if lock.locked():
+        raise RuntimeError("session reservation is active")
+    async with lock:
+        if _session_busy(service, session_ref):
+            raise RuntimeError("cannot import a handoff while session work or cleanup is active")
+        target = state.scratch / "handoff"
+        batch = Path(tempfile.mkdtemp(prefix=".ach-handoff-", dir=state.home.parent))
+        archive = batch / "handoff.tar.gz"
+        try:
+            await write_capped(chunks, archive, max_bytes=MAX_HANDOFF_BYTES)
+            await _owned(shutil.rmtree, target, ignore_errors=True)
+            await _owned(extract, archive, target, max_expanded_bytes=MAX_HANDOFF_BYTES,
+                         max_members=MAX_ARCHIVE_MEMBERS)
+        finally:
+            await _owned(shutil.rmtree, batch, ignore_errors=True)
 
 
-def _replace_path(staged: Path, target: Path, previous: Path) -> None:
-    """Swap ``staged`` onto ``target``, restoring the prior ``target`` on failure. One
-    synchronous `_owned` worker, so no cancellation lands between a rename and its rollback."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if target.exists() or target.is_symlink():
-        target.rename(previous)
-    try:
-        staged.rename(target)
-    except BaseException:
-        if previous.exists() or previous.is_symlink():
-            previous.rename(target)
-        raise
-    _remove_path(previous)
+def _session_busy(service: ExecutionService, session_ref: str) -> bool:
+    """Work of this session that has not settled, or whose cleanup still runs."""
+    return any(
+        not inv.terminal
+        or inv.state == "unknown"
+        or inv.reservation is not None
+        or (inv.cancel_task is not None and not inv.cancel_task.done())
+        or (inv.engine_cancel_task is not None and not inv.engine_cancel_task.done())
+        or (inv.owner_stop_task is not None and not inv.owner_stop_task.done())
+        for inv in service._invocations.values()
+        if inv.request.session_ref == session_ref
+    )
 
 
 def _link_managed(link: Path, target: Path) -> None:
@@ -379,19 +380,7 @@ async def import_hydration(
     staged = batch / "payload"
     async with lock:
         try:
-            session_invocations = [
-                inv for inv in service._invocations.values()
-                if inv.request.session_ref == session_ref
-            ]
-            if any(
-                not inv.terminal
-                or inv.state == "unknown"
-                or inv.reservation is not None
-                or (inv.cancel_task is not None and not inv.cancel_task.done())
-                or (inv.engine_cancel_task is not None and not inv.engine_cancel_task.done())
-                or (inv.owner_stop_task is not None and not inv.owner_stop_task.done())
-                for inv in session_invocations
-            ):
+            if _session_busy(service, session_ref):
                 raise RuntimeError("cannot import hydration while session work or cleanup is active")
             await write_capped(chunks, archive, max_bytes=MAX_HANDOFF_BYTES)
             await _owned(extract, archive, staged, max_expanded_bytes=MAX_HANDOFF_BYTES * 8,

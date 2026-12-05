@@ -382,7 +382,7 @@ def test_private_archive_routes_are_uid_bound_and_exact(tmp_path: Path, public_c
     assert {("/sessions", "GET"), ("/sessions/{session_ref}/info", "GET"),
             ("/sessions/{session_ref}/archive", "GET"), ("/sessions/{session_ref}/archive", "PUT"),
             ("/workspace/archive", "GET"), ("/workspace/archive", "PUT"),
-            ("/execution/v1/workspace/handoff", "PUT"),
+            ("/sessions/{session_ref}/handoff", "PUT"),
             ("/execution/v1/sandbox/archive/hydration", "PUT")} <= paths
     assert client.get("/sessions").status_code == 401
     headers = {"Authorization": f"Bearer {engine_bearer(key, workspace)}", "X-ACH-Instance-Id": instance_id}
@@ -392,10 +392,20 @@ def test_private_archive_routes_are_uid_bound_and_exact(tmp_path: Path, public_c
     assert client.get("/sessions", headers=headers).headers["x-ach-instance-id"] == instance_id
 
 
-def test_workspace_handoff_uses_configured_destination_and_rejects_escape(
+def test_session_handoff_lands_in_that_session_scratchpad_and_suspends_nothing(
     tmp_path: Path, public_config_fixture
 ) -> None:
-    engine = FakeEngine()
+    class LiveEngine(FakeEngine):
+        def __init__(self):
+            super().__init__()
+            self._sessions = {"other-session": SimpleNamespace(alive=True)}
+            self.suspend_calls: list[str] = []
+
+        async def suspend(self, session_ref: str) -> bool:
+            self.suspend_calls.append(session_ref)
+            return True
+
+    engine = LiveEngine()
     workspace_dir = tmp_path / "workspace"
     workspace_dir.mkdir()
     service = ExecutionService(
@@ -411,107 +421,16 @@ def test_workspace_handoff_uses_configured_destination_and_rejects_escape(
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w:gz") as tar:
         content = b"handoff payload"
-        info = tarfile.TarInfo("result.txt")
+        info = tarfile.TarInfo("repo/result.txt")
         info.size = len(content)
         tar.addfile(info, io.BytesIO(content))
-    body = archive.getvalue()
 
-    root_inode = workspace_dir.stat().st_ino
-    marker = workspace_dir / "preserve-me"
-    marker.write_text("workspace root contents")
-    root = client.put(
-        "/execution/v1/workspace/handoff?destination=.", headers=headers, content=body
-    )
-    assert root.status_code == 422
-    assert workspace_dir.stat().st_ino == root_inode
-    assert marker.read_text() == "workspace root contents"
-    assert list(workspace_dir.glob(".ach-handoff-*")) == []
-
-    default = client.put("/execution/v1/workspace/handoff", headers=headers, content=body)
-    assert default.status_code == 200, default.text
-    assert (workspace_dir / "handoff" / "result.txt").read_bytes() == b"handoff payload"
-
-    configured = client.put(
-        "/execution/v1/workspace/handoff?destination=handoff-v2/context",
-        headers=headers, content=body,
-    )
-    assert configured.status_code == 200, configured.text
-    assert (workspace_dir / "handoff-v2/context/result.txt").read_bytes() == b"handoff payload"
-
-    outside = client.put(
-        "/execution/v1/workspace/handoff?destination=../outside",
-        headers=headers, content=body,
-    )
-    assert outside.status_code == 502
-    assert not (tmp_path / "outside").exists()
-
-
-def test_workspace_handoff_suspends_idle_historical_sessions(tmp_path: Path, public_config_fixture) -> None:
-    class IdleEngine(FakeEngine):
-        def __init__(self):
-            super().__init__()
-            self._sessions = {"session-ref": SimpleNamespace(alive=True, sid="retained-native-sid")}
-            self.suspend_calls: list[str] = []
-            self.suspend_result = True
-
-        async def suspend(self, session_ref: str) -> bool:
-            self.suspend_calls.append(session_ref)
-            if self.suspend_result:
-                self._sessions[session_ref].alive = False
-            return self.suspend_result
-
-    engine = IdleEngine()
-    sessions = SessionRegistry(tmp_path / "sessions")
-    state = sessions.get_or_create("session-ref")
-    state.native_session_id = "retained-native-sid"
-    preserved_home_file = state.home / "preserve-me"
-    preserved_home_file.write_text("home stays intact")
-    sessions.get_or_create("older-session-ref")
-    workspace_dir = tmp_path / "workspace"
-    workspace_dir.mkdir()
-    service = ExecutionService(
-        engine=engine, sessions=sessions, workspace_dir=workspace_dir, workspace_ref="ws-ref"
-    )
-    service.configure(public_config_fixture)
-    service._invocations["prior-terminal-run"] = SimpleNamespace(
-        terminal=True, state="completed", reservation=None,
-        cancel_task=None, owner_stop_task=None, engine_cancel_task=None,
-    )
-    key, workspace, instance_id = b"9" * 64, "ws-alpha", "pod-123"
-    client = TestClient(create_authenticated_app(
-        service, verify_key=engine_verify_key(key), workspace_name=workspace, instance_id=instance_id
-    ))
-    headers = {"Authorization": f"Bearer {engine_bearer(key, workspace)}", "X-ACH-Instance-Id": instance_id}
-
-    def archive_bytes(content: bytes) -> bytes:
-        archive = io.BytesIO()
-        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
-            info = tarfile.TarInfo("result.txt")
-            info.size = len(content)
-            tar.addfile(info, io.BytesIO(content))
-        return archive.getvalue()
-
-    first = client.put("/execution/v1/workspace/handoff", headers=headers,
-                       content=archive_bytes(b"event one"))
-    assert first.status_code == 200, first.text
-    second = client.put("/execution/v1/workspace/handoff", headers=headers,
-                        content=archive_bytes(b"event two"))
-    assert second.status_code == 200, second.text
-    assert engine.suspend_calls == ["session-ref"]
-    assert state.native_session_id == "retained-native-sid"
-    assert engine._sessions["session-ref"].sid == "retained-native-sid"
-    assert preserved_home_file.read_text() == "home stays intact"
-    assert not state.started
-    assert not engine.start_calls
-    assert (workspace_dir / "handoff" / "result.txt").read_bytes() == b"event two"
-
-    engine._sessions["session-ref"].alive = True
-    engine.suspend_result = False
-    (workspace_dir / "handoff" / "result.txt").write_bytes(b"preserve on suspend failure")
-    failed = client.put("/execution/v1/workspace/handoff", headers=headers,
-                        content=archive_bytes(b"must not publish"))
-    assert failed.status_code == 409
-    assert (workspace_dir / "handoff" / "result.txt").read_bytes() == b"preserve on suspend failure"
+    response = client.put("/sessions/session-ref/handoff", headers=headers, content=archive.getvalue())
+    assert response.status_code == 200, response.text
+    scratch = service._sessions.get("session-ref").scratch
+    assert (scratch / "handoff" / "repo" / "result.txt").read_bytes() == b"handoff payload"
+    assert not (workspace_dir / "handoff").exists()
+    assert engine.suspend_calls == []
 
 
 async def test_hydration_archive_installs_before_start(tmp_path: Path, public_config_fixture) -> None:

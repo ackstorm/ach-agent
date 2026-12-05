@@ -72,12 +72,6 @@ class E2EStack:
     repo_heads: dict[tuple[str, int], str] = field(default_factory=dict)
     repo_root: Path | None = None
     archives: list[bytes] = field(default_factory=list)
-    handoff_suspensions: list[dict[str, bool]] = field(default_factory=list)
-    handoff_import_observations: list[dict[str, Any]] = field(default_factory=list)
-    handoff_entry_processes: dict[str, Any] = field(default_factory=dict)
-    handoff_entry_head: str | None = None
-    handoff_import_original: Any = None
-    handoff_import_wrapper: Any = None
     faults: dict[str, Any] = field(default_factory=dict)
     healthz_failures: int = 0
     units: Any = None
@@ -186,49 +180,6 @@ def _git(*args: str, cwd: Path | None = None) -> str:
     return result.stdout.strip()
 
 
-def _capture_handoff_entry(stack: E2EStack, service: Any, checkout: Path) -> None:
-    """Capture only live sessions; a cold import has no checkout yet."""
-    stack.handoff_entry_processes = {
-        session_ref: native for session_ref, native in service._engine._sessions.items()
-        if getattr(native, "alive", False)
-    }
-    stack.handoff_entry_head = None
-    if stack.handoff_entry_processes:
-        stack.handoff_entry_head = _git("rev-parse", "HEAD", cwd=checkout)
-
-
-async def _observe_handoff_import(
-    stack: E2EStack,
-    service: Any,
-    destination: str,
-    chunks: AsyncIterator[bytes],
-    original_import: Callable[..., Awaitable[Any]],
-) -> Any:
-    captured = stack.handoff_entry_processes
-    if not captured:
-        return await original_import(service, destination, chunks)
-
-    current_sessions = service._engine._sessions
-    suspended = {
-        session_ref: (
-            current_sessions.get(session_ref) is native
-            and not getattr(native, "alive", True)
-            and bool(getattr(native, "clean_exit", False))
-        )
-        for session_ref, native in captured.items()
-    }
-    boundary_head = _git("rev-parse", "HEAD", cwd=Path(destination) / "repo")
-    stack.handoff_import_observations.append({
-        "entry_processes": tuple(captured),
-        "suspended": suspended,
-        "entry_head": stack.handoff_entry_head,
-        "boundary_head": boundary_head,
-    })
-    assert all(suspended.values()), "all entry native processes must be cleanly suspended before import"
-    assert boundary_head == stack.handoff_entry_head, "checkout HEAD must remain old before import"
-    return await original_import(service, destination, chunks)
-
-
 def _fixture_repositories(root: Path) -> dict[tuple[str, int], str]:
     heads: dict[tuple[str, int], str] = {}
     for path, project_id in (("team/service", 1), ("team/other", 2)):
@@ -327,35 +278,16 @@ class UnitTransport(httpx.AsyncBaseTransport):
             or ("/sessions/" in request.url.path and request.url.path.endswith("/archive"))
         ):
             self.stack.archive_restores.append((instance_id, request.url.path))
-        if request.url.path.startswith("/execution/v1/") and request.method == "PUT":
+        if request.method == "PUT" and (
+            request.url.path.startswith("/execution/v1/") or request.url.path.endswith("/handoff")
+        ):
             await request.aread()
             self.stack.archives.append(request.content)
-        if request.url.path == "/execution/v1/workspace/handoff":
-            checkout = self.stack._workspace_roots[workspace_ref] / "handoff" / "repo"
-            _capture_handoff_entry(self.stack, app.state.service, checkout)
-            if self.stack.handoff_import_original is None:
-                from ach_runtime.execution import snapshots
-
-                original_import = snapshots.import_handoff
-                self.stack.handoff_import_original = original_import
-
-                async def observe_import_handoff(service, destination, chunks):
-                    return await _observe_handoff_import(
-                        self.stack, service, destination, chunks, original_import
-                    )
-
-                self.stack.handoff_import_wrapper = observe_import_handoff
-                snapshots.import_handoff = observe_import_handoff
         response = await httpx.ASGITransport(app=app).handle_async_request(request)
         if request.url.path == "/configure" and response.status_code == 200:
             await response.aread()
             self.stack.configure_responses.append((instance_id, response.content, dict(response.headers)))
             self.stack.configure_receipts.append((instance_id, response.json()["configVersion"]))
-        if request.url.path == "/execution/v1/workspace/handoff":
-            self.stack.handoff_suspensions.append({
-                session_ref: bool(getattr(native, "clean_exit", False))
-                for session_ref, native in app.state.service._engine._sessions.items()
-            })
         if request.url.path == "/start" and response.status_code == 202:
             await response.aread()
             self.stack.start_responses.append((instance_id, response.content, dict(response.headers)))
@@ -542,10 +474,6 @@ async def e2e_stack_factory(tmp_path: Path, s3_client, monkeypatch) -> AsyncIter
         yield make_stack
     finally:
         for stack in reversed(stacks):
-            if stack.handoff_import_original is not None:
-                from ach_runtime.execution import snapshots
-                if snapshots.import_handoff is stack.handoff_import_wrapper:
-                    snapshots.import_handoff = stack.handoff_import_original
             if stack.host_task is not None:
                 stack.host_task.cancel()
                 await asyncio.gather(stack.host_task, return_exceptions=True)

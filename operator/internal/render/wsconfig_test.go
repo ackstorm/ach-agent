@@ -459,7 +459,7 @@ func TestRender_DeliveryEnvPrefixCollisionFails(t *testing.T) {
 }
 
 // TestRender_Timezone: unset stays off the wire (older controls forbid unknown keys); an IANA
-// zone renders as set; anything else fails the render.
+// zone renders as set, the Agent's over its profile's; anything else fails the render.
 func TestRender_Timezone(t *testing.T) {
 	render := func(tz string) (WSConfig, error) {
 		profile, agent := minimalFixture()
@@ -481,5 +481,14 @@ func TestRender_Timezone(t *testing.T) {
 		if _, err := render(bad); err == nil {
 			t.Fatalf("%s rendered", bad)
 		}
+	}
+	profile, agent := minimalFixture()
+	profile.Spec.Timezone = "Europe/Madrid"
+	if cfg, _, err := Render(ResolveProfile(profile, agent)); err != nil || cfg.Timezone != "Europe/Madrid" {
+		t.Fatalf("profile default: %v %q", err, cfg.Timezone)
+	}
+	agent.Spec.Timezone = "Atlantic/Canary"
+	if cfg, _, err := Render(ResolveProfile(profile, agent)); err != nil || cfg.Timezone != "Atlantic/Canary" {
+		t.Fatalf("agent override: %v %q", err, cfg.Timezone)
 	}
 }

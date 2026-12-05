@@ -841,10 +841,11 @@ With `persistence.type: none` the Workspace line says instead: "It is not saved:
 Workspace goes idle." `persistence.exclude` is not mentioned: what the agent writes there is the operator's
 concern, not the agent's.
 
-Each run's message starts with `Current time: Sat 2026-12-05 09:41 CET (Europe/Madrid)`, in the Agent's
-`spec.timezone` (an IANA zone, default `UTC`); the system prompt carries no time, so it stays cacheable for
-the whole conversation. An unknown zone fails the render. Set `spec.timezone` only once the profile runs
-0.8.23 images or later: an older control rejects the field.
+Each run's message starts with `Current time: Sat 2026-12-05 09:41 CET (Europe/Madrid)`, in `timezone`
+(an IANA zone): set it on the AgentProfile for all its Agents, and on an Agent to override it; unset on both
+is `UTC`. The system prompt carries no time, so it stays cacheable for the whole conversation. An unknown
+zone fails the render. Set `timezone` only on a profile whose images are 0.8.23 or later, and on an Agent
+whose profile is: an older control rejects the field.
 
 #### Workspace volumes (`type: volume`)
 

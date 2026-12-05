@@ -1621,7 +1621,7 @@ spec:
               timezone:
                 description: |-
                   Timezone is the IANA zone (Europe/Madrid) of the current time the agent reads at the start
-                  of every run's message. Unset is UTC.
+                  of every run's message. Unset on both the Agent and its profile is UTC.
                 maxLength: 64
                 pattern: ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$
                 type: string

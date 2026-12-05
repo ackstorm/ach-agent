@@ -759,12 +759,6 @@ type AgentSpec struct {
 	Env []corev1.EnvVar `json:"env,omitempty"`
 	// +optional
 	Prompt *AgentPromptSpec `json:"prompt,omitempty"`
-	// Timezone is the IANA zone (Europe/Madrid) of the current time the agent reads at the start
-	// of every run's message. Unset is UTC.
-	// +kubebuilder:validation:MaxLength=64
-	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$`
-	// +optional
-	Timezone string `json:"timezone,omitempty"`
 	// +optional
 	Memory *MemorySpec `json:"memory,omitempty"`
 	// Hooks are agent-level workspace and session lifecycle hooks, run inside the sandbox

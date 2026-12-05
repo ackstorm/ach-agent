@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A control stopping while a Workspace was starting took `workspace.shutdownTimeoutSeconds` (300 s by default)
+  to exit, with alarm `workspace_retire_timeout`: retiring the half-started unit waited for a host confirmation
+  that never comes once the control answers the host 503. It now exits at once; the next control's listing
+  leaves the unit out, so the host stops it.
+
 ## [0.8.22] - 2026-12-04
 
 ### Fixed

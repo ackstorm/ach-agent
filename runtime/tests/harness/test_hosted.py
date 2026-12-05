@@ -212,6 +212,16 @@ async def test_retire_lists_released_and_waits_for_delete(source, client) -> Non
     assert lost == [] and _listed(source) == []
 
 
+async def test_retire_returns_when_the_source_stops(source, client) -> None:
+    await _placed(source, client)
+    retiring = asyncio.create_task(source.retire(_name()))
+    await _settle()
+    assert not retiring.done()
+    source.close()
+    await asyncio.wait_for(retiring, 1)
+    await asyncio.wait_for(source.retire(_name()), 1)  # a retire begun after close() does not wait
+
+
 async def test_retire_absent_returns_at_once(source) -> None:
     await asyncio.wait_for(source.retire("nothing"), 1)
 

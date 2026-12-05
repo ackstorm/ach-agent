@@ -457,3 +457,29 @@ func TestRender_DeliveryEnvPrefixCollisionFails(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestRender_Timezone: unset stays off the wire (older controls forbid unknown keys); an IANA
+// zone renders as set; anything else fails the render.
+func TestRender_Timezone(t *testing.T) {
+	render := func(tz string) (WSConfig, error) {
+		profile, agent := minimalFixture()
+		agent.Spec.Timezone = tz
+		cfg, _, err := Render(ResolveProfile(profile, agent))
+		return cfg, err
+	}
+	cfg, err := render("")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if raw, _ := json.Marshal(cfg); strings.Contains(string(raw), `"timezone"`) {
+		t.Fatalf("unset timezone rendered: %s", raw)
+	}
+	if cfg, err := render("Europe/Madrid"); err != nil || cfg.Timezone != "Europe/Madrid" {
+		t.Fatalf("Europe/Madrid: %v %q", err, cfg.Timezone)
+	}
+	for _, bad := range []string{"Mars/Olympus", "Local"} {
+		if _, err := render(bad); err == nil {
+			t.Fatalf("%s rendered", bad)
+		}
+	}
+}

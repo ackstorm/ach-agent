@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Every agent's system prompt ends with an environment block: its Workspace (saved between conversations or
+  not, by `workspace.persistence.type`), its scratchpad (`$TMPDIR`, never saved), and that each message
+  starts with the current time. Each run's message now starts with `Current time: …`, in the new
+  `spec.timezone` (IANA zone, default `UTC`). Set `spec.timezone` only after the profile's images are on this
+  release: an older control rejects the field.
+- Session hooks (`sessionStart`, `sessionRestore`, `sessionSuspend`, `runStart.sandbox`) get the session's
+  scratchpad as `TMPDIR`, as the engine does.
+- A session's scratchpad is emptied when the session closes, also when its HOME stays in the sandbox: closed
+  sessions no longer pile up scratchpads against the pod's ephemeral-storage limit.
+
 ### Changed
 
 - The session scratchpad (`$TMPDIR`) moves from `/sandbox/ach/sessions/<session>/scratch` to

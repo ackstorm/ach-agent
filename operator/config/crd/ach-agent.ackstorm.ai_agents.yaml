@@ -1618,6 +1618,13 @@ spec:
                 required:
                 - model
                 type: object
+              timezone:
+                description: |-
+                  Timezone is the IANA zone (Europe/Madrid) of the current time the agent reads at the start
+                  of every run's message. Unset is UTC.
+                maxLength: 64
+                pattern: ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$
+                type: string
               workspace:
                 description: Workspace is the Harness Workspace/session lifecycle
                   policy (contract §3/§7).

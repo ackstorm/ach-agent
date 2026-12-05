@@ -84,7 +84,7 @@ def _service(tmp_path: Path, public, engine: ResultEngine) -> ExecutionService:
         engine=engine,
         sessions=SessionRegistry(tmp_path / "sessions"),
         workspace_dir=tmp_path / "workspace",
-        build_invocation=lambda request, _public, _workspace: Invocation(request.invocation_id),
+        build_invocation=lambda request, _public, _workspace, _scratch: Invocation(request.invocation_id),
     )
     service.configure(public)
     return service

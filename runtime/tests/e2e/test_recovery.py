@@ -46,7 +46,8 @@ _BUSINESS_PROMPT_PREFIX = "Review the current state of this merge request."
 
 def _is_business_input(item):
     return item.get("role") == "user" and any(
-        isinstance(part.get("text"), str) and part["text"].startswith(_BUSINESS_PROMPT_PREFIX)
+        isinstance(part.get("text"), str)
+        and part["text"].split("\n\n", 1)[-1].startswith(_BUSINESS_PROMPT_PREFIX)  # after "Current time: …"
         for part in item.get("parts", [])
     )
 

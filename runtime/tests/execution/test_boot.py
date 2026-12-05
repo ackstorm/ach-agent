@@ -239,3 +239,13 @@ def test_build_creates_the_workspace_directory(tmp_path: Path) -> None:
     build_execution_app(load_bootstrap(BOOTSTRAP_FIXTURE, {}), environ=environ,
                         workspace_dir=tmp_path / "ach" / "workspace", sessions_root=tmp_path / "ach" / "sessions")
     assert (tmp_path / "ach" / "workspace").is_dir()
+
+
+def test_build_tells_the_agent_the_bootstrap_persistence_and_timezone(tmp_path: Path) -> None:
+    from ach_runtime.execution.boot import build_execution_app, load_bootstrap
+    from ach_runtime.harness.tokens import engine_verify_key
+
+    environ = {"ACH_SANDBOX_VERIFY_KEY": engine_verify_key(b"k" * 32), "ACH_WORKSPACE_NAME": "ws", "ACH_WORKSPACE_REF": "ref"}
+    bootstrap = load_bootstrap(BOOTSTRAP_FIXTURE, {}).model_copy(update={"persistence": "s3", "timezone": "Europe/Madrid"})
+    app = build_execution_app(bootstrap, environ=environ, workspace_dir=tmp_path / "w", sessions_root=tmp_path / "s")
+    assert app.state.service._build_invocation.keywords == {"persistence": "s3", "timezone_name": "Europe/Madrid"}

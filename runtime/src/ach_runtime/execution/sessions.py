@@ -172,6 +172,12 @@ class SessionRegistry:
                 pruned += 1
         return pruned
 
+    async def clear_scratch(self, state: SessionState) -> None:
+        """Empty a closing session's scratchpad: it never outlives the conversation, and a kept
+        HOME must not pile up scratchpads against the pod's ephemeral-storage limit."""
+        await _owned(shutil.rmtree, state.scratch, ignore_errors=True)
+        state.scratch.mkdir(parents=True, exist_ok=True)
+
     def mark_started(self, state: SessionState) -> None:
         (state.home / SESSION_STARTED_MARKER).touch()
         state.started = True

@@ -19,6 +19,7 @@ import uuid as _uuid
 from functools import cached_property
 from pathlib import PurePosixPath
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
@@ -1066,10 +1067,21 @@ class RuntimeConfig(BaseModel):
     artifacts: ArtifactsBlock
     channels: list[ChannelConfig] = Field(default_factory=list)
     prompt: PromptBlock | None = None
+    # IANA zone of the current time each run's message starts with.
+    timezone: str = Field(default="UTC", min_length=1, max_length=64)
     hooks: HooksBlock = Field(default_factory=HooksBlock)
     control_env: ControlEnvBlock | None = Field(default=None, alias="controlEnv")
     memory: AchMemoryMemory | None = None
     infrastructure: InfrastructureBlock = Field(default_factory=InfrastructureBlock)
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"timezone {value!r} is not an IANA time zone") from None
+        return value
 
     @cached_property
     def model(self) -> ModelBlock:

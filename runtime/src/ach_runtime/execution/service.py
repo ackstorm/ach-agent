@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from pydantic import JsonValue
 
@@ -118,9 +119,36 @@ class _Invocation:
     owner_stop_task: asyncio.Task[None] | None = None
 
 
+def environment_block(persistence: str, timezone_name: str, workspace_dir: Path, scratch: Path) -> str:
+    """What every agent is told about where it runs, whatever its own prompt says."""
+    if persistence == "none":
+        kept = "It is not saved: it is deleted when the Workspace goes idle."
+    else:
+        kept = (
+            "It is saved between conversations: keep in it only what must last, and never leave"
+            " temporary files there."
+        )
+    return (
+        "# Environment\n\n"
+        f"- Workspace: `{workspace_dir}`, your working directory. {kept}\n"
+        f"- Scratchpad: `{scratch}` (`$TMPDIR`). Nothing in it is saved, and it is deleted when"
+        " this conversation ends. Drafts, renders, downloads and one-off scripts go there, never"
+        " in the Workspace.\n"
+        f"- Each message starts with the current time ({timezone_name})."
+    )
+
+
+def current_time_line(timezone_name: str, now: datetime | None = None) -> str:
+    now = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(timezone_name))
+    zone = "" if now.tzname() == timezone_name else f" ({timezone_name})"
+    return f"Current time: {now:%a %Y-%m-%d %H:%M %Z}{zone}"
+
+
 def _build_fixture_invocation(
-    request: StartRequest, public: PublicConfig, workspace_dir: Path
+    request: StartRequest, public: PublicConfig, workspace_dir: Path, scratch: Path,
+    *, persistence: str = "none", timezone_name: str = "UTC",
 ) -> object:
+    """`persistence` and `timezone_name` come from the unit's bootstrap (build_execution_app)."""
     from ach_runtime.engine.base import EngineInvocation
 
     system_prompt = public.prompt.system if public.prompt is not None else None
@@ -135,16 +163,18 @@ def _build_fixture_invocation(
         for path in sorted((workspace_dir / ".ach-state" / "instructions").glob("*/*"))
         if path.is_file()
     )
+    text = system_prompt is not None and system_prompt.type == "text"
+    persona = system_prompt.text if text else resolved_system_prompt
     if instructions:
-        text = system_prompt is not None and system_prompt.type == "text"
-        persona = system_prompt.text if text else resolved_system_prompt
-        resolved_system_prompt = f"{persona}\n\n{instructions}" if persona else instructions
+        persona = f"{persona}\n\n{instructions}" if persona else instructions
+    environment = environment_block(persistence, timezone_name, workspace_dir, scratch)
+    resolved_system_prompt = f"{persona}\n\n{environment}" if persona else environment
 
     return EngineInvocation(
         invocation_id=request.invocation_id,
         session_ref=request.session_ref,
         workspace_dir=workspace_dir,
-        prompt=request.prompt,
+        prompt=f"{current_time_line(timezone_name)}\n\n{request.prompt}",
         public=public,
         engine_env=dict(public.engine.env),
         resolved_system_prompt=resolved_system_prompt,
@@ -252,7 +282,7 @@ class ExecutionService:
         sessions: SessionRegistry,
         workspace_dir: Path = DEFAULT_WORKSPACE_DIR,
         build_invocation: Callable[
-            [StartRequest, PublicConfig, Path], object
+            [StartRequest, PublicConfig, Path, Path], object
         ] = _build_fixture_invocation,
         workspace_ref: str | None = None,
     ) -> None:
@@ -377,11 +407,12 @@ class ExecutionService:
             if not session.set_up:
                 await run_hook(
                     inv.public.hooks.session_start, cwd=session.home,
-                    env=self.hook_env(inv.public, inv.catalog, {}), bound=_remaining_seconds(deadline),
+                    env=self.hook_env(inv.public, inv.catalog, {"TMPDIR": str(session.scratch)}),
+                    bound=_remaining_seconds(deadline),
                 )
                 self._sessions.mark_set_up(session)
             if run_start is not None:
-                action, reason, stdout = await self._run_start_sandbox(inv, run_start, session.home)
+                action, reason, stdout = await self._run_start_sandbox(inv, run_start, session.home, session.scratch)
         except SessionHookFailed as exc:
             # A failing sessionStart is a recorded run that never reaches the engine.
             self._finish_without_engine(inv, "failed", f"sessionStart {exc}")
@@ -430,7 +461,7 @@ class ExecutionService:
 
         inv.state = "sending"
         try:
-            invocation = self._build_invocation(send_request, inv.public, self._workspace_dir)
+            invocation = self._build_invocation(send_request, inv.public, self._workspace_dir, session.scratch)
             if inv.catalog is not None and hasattr(invocation, "catalog"):
                 invocation.catalog = copy.deepcopy(inv.catalog)
                 mcp = invocation.catalog.get("mcp")
@@ -535,10 +566,10 @@ class ExecutionService:
         self._release_session_lock(inv)
 
     async def _run_start_sandbox(
-        self, inv: _Invocation, hook: SandboxRunStart, cwd: Path
+        self, inv: _Invocation, hook: SandboxRunStart, cwd: Path, scratch: Path
     ) -> tuple[RunAction, str | None, str]:
-        """Run `runStart.sandbox` in the session's HOME: its action, failure reason and redacted
-        stdout. A technical error (timeout, launch, overflow of used stdout) raises `ScriptError`."""
+        """Run `runStart.sandbox` in the session's HOME, with its scratchpad as `TMPDIR`: its
+        action, failure reason and redacted stdout. A technical error (timeout, launch, overflow of used stdout) raises `ScriptError`."""
         request = inv.request
         context = request.run_start
         assert context is not None
@@ -550,6 +581,7 @@ class ExecutionService:
             "ACH_WORKSPACE_KEY": request.workspace_key,
             "ACH_SESSION_KEY": request.session_key,
             "HOME": str(cwd),
+            "TMPDIR": str(scratch),
         })
         result = redacted(await run_script(
             hook.script, cwd=cwd, env=env,
@@ -1037,7 +1069,9 @@ class ExecutionService:
         suspend_hook_failed = False
         if hook is not None:
             try:
-                await run_hook(hook, cwd=session.home, env=self.hook_env(self._public, self._catalog, {}))
+                await run_hook(hook, cwd=session.home, env=self.hook_env(
+                    self._public, self._catalog, {"TMPDIR": str(session.scratch)}
+                ))
             except SessionHookFailed as exc:
                 # Contract §6: a failed Suspend is recorded/alarmed, but must not block the
                 # snapshot or hang the close indefinitely.
@@ -1050,6 +1084,8 @@ class ExecutionService:
             raise RuntimeError(
                 "native process did not confirm a clean exit before snapshot (forced stop)"
             )
+        # The conversation ended: so does its scratchpad, whether the HOME stays or goes.
+        await self._sessions.clear_scratch(session)
 
         workspace_ref = session_invocations[-1].request.workspace_ref if session_invocations else (self._workspace_ref or "")
         registry = {
@@ -1156,7 +1192,7 @@ class ExecutionService:
             # restore, so the next event finds the session live and runs none (spec §4.6).
             await run_hook(
                 self._public.hooks.session_restore, cwd=session.home,
-                env=self.hook_env(self._public, self._catalog, {}),
+                env=self.hook_env(self._public, self._catalog, {"TMPDIR": str(session.scratch)}),
                 bound=None if deadline_at is None else _remaining_seconds(deadline_at),
             )
             for run in manifest.registry.get("runs", []):

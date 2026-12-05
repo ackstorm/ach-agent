@@ -32,6 +32,12 @@ type AgentDefaults struct {
 	// Artifacts is the Harness Artifacts policy (contract §8).
 	// +optional
 	Artifacts *ArtifactsSpec `json:"artifacts,omitempty"`
+	// Timezone is the IANA zone (Europe/Madrid) of the current time the agent reads at the start
+	// of every run's message. Unset on both the Agent and its profile is UTC.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$`
+	// +optional
+	Timezone string `json:"timezone,omitempty"`
 }
 
 // ThinkingSpec is the normalized reasoning intent each engine translates for itself

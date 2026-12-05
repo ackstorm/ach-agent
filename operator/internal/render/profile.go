@@ -2,10 +2,14 @@
 
 package render
 
-import v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
+import (
+	"cmp"
+
+	v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
+)
 
 // ResolveProfile lays the Agent's runtime fields over its profile's, once: the returned Agent
-// carries the merged engine, limits, workspace and artifacts; the returned profile carries the
+// carries the merged engine, limits, workspace, artifacts and timezone; the returned profile carries the
 // merged sandbox image, resources, ready timeout and forwardEnv (an Agent's list replaces the
 // profile's whole). The sandbox policy is left to BuildPolicy, which merges the two policies by
 // its own rules.
@@ -27,6 +31,7 @@ func mergeDefaults(over, base v1.AgentDefaults) v1.AgentDefaults {
 		Limits:    ResolveLimits(over.Limits, base.Limits),
 		Workspace: ResolveWorkspace(over.Workspace, base.Workspace),
 		Artifacts: ResolveArtifacts(over.Artifacts, base.Artifacts),
+		Timezone:  cmp.Or(over.Timezone, base.Timezone),
 	}
 }
 

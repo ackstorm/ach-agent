@@ -809,14 +809,14 @@ with an emptyDir.
 
 #### The scratchpad
 
-Each session also gets a scratchpad: `/sandbox/ach/sessions/<session>/scratch`, outside its HOME and
-outside the Workspace, given to the engine and every tool it runs as `$TMPDIR`. It is never in a
-Workspace or session snapshot, under any persistence type. With `none` and `s3` it is gone with the
-sandbox; with `volume` it stays on the Workspace PVC beside the session's HOME and goes when the
-session is retired. Tell the agent in its prompt: "your scratchpad is `$TMPDIR`; nothing in it is
-saved". Point it there for drafts, renders, downloads and other files it can make again, and keep
-the Workspace for what must survive. A file a tool needs at a short path (a Unix socket, at most
-108 bytes) cannot live in it: the path is long.
+Each session also gets a scratchpad: `/tmp/ach/scratch/<session>`, in the sandbox container's own
+filesystem, outside `/sandbox`, its HOME and the Workspace, given to the engine and every tool it runs
+as `$TMPDIR`. It is never in a Workspace or session snapshot and never on a volume, under any
+persistence type: it goes with the sandbox, or earlier when the session is retired. It counts against
+the profile's `sandbox.openshell.resources.ephemeralStorage`, so size that for the agent's drafts:
+past it, Kubernetes evicts the sandbox. Tell the agent in its prompt: "your scratchpad is `$TMPDIR`;
+nothing in it is saved". Point it there for drafts, renders, downloads and other files it can make
+again, and keep the Workspace for what must survive.
 
 #### Workspace volumes (`type: volume`)
 

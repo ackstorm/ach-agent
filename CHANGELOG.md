@@ -7,12 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Removed
-
-- **BREAKING**: the `agent.yaml` manifest format, `ach-agent promote`, `deploy.yaml` and `ach-runtime inspect`
-  are removed. An agent's manifest is its Agent CR with `spec.dev` (`ach-agent init` writes one); `ach-agent run`
-  takes only that, and the file name still defaults to `./agent.yaml`.
-
 ### Added
 
 - `ach-agent run --tui|--event` runs an Agent CR (`kind: Agent`) as a dev run, rendered by `operator render --dev`,
@@ -21,6 +15,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A dev run loads the Agent CR's channels into one session and listens like the control (channels on 8080, dev
   calls on 8090: cron and queue by hand, runs, delivery shown not sent). `ach-agent run --ui` serves a page on
   the dev port that drives the channels; alone it starts no TUI and runs until Ctrl-C.
+
+### Removed
+
+- Breaking: the `agent.yaml` manifest format, `ach-agent promote`, `deploy.yaml` and `ach-runtime inspect`
+  are removed. An agent's manifest is its Agent CR with `spec.dev` (`ach-agent init` writes one); `ach-agent run`
+  takes only that, and the file name still defaults to `./agent.yaml`. A bare `ach-agent run` is now a usage
+  error: it needs `--tui`, `--ui` or `--event`. What a manifest could do and an Agent CR cannot: pi under
+  `ach-agent run` (a dev run is opencode only), a `hooks.runStart` on run's own channel (the warm-up turn and
+  `--event`; a channel's own `runStart` hook still runs on that channel's events), skill archives listed in the
+  manifest (a dev run gets archives only from `standalone.skills`), and `limits.maxStallSeconds`.
+
+### Upgrade
+
+- Move an `agent.yaml` by hand into an Agent CR with `spec.dev`: run `ach-agent init` in the agent's folder to
+  see the shape, then move each field across. The field names already match the Agent CR (`model` goes under
+  `spec.ach` or `spec.standalone`, `ach.profile` becomes `dev.ach.profile`, a prompt file becomes
+  `dev.prompt.system`, `type: dir` skills become `dev.skills`).
 
 ## [0.8.24] - 2026-12-05
 

@@ -37,24 +37,17 @@ FROM ${ACH_AGENT_IMAGE}
    `--config` it reads `./agent.yaml`, which makes the agent's own directory its workspace.
 5. Iterate: edit the Agent CR or prompt, quit the TUI, run again.
 
-With `spec.engine.type: pi` the TUI is the agent loop itself, so it opens once the warm-up turn has finished and the
-harness has stopped its RPC process; it resumes the same session.
-
 The harness hydrates the environment at boot and warms the session with one turn before the TUI opens,
 so a bad environment, model or credential fails before you type anything.
 
-Quit the opencode TUI with `ctrl+c` twice, or `/exit`; quit the pi TUI with `ctrl+d` on an empty editor, or
-`/quit`. That stops the agent and removes the container
-(`ach-agent: stopped`). `/exit` is not a pi command: it goes to the model as a prompt, and `ctrl+c` in pi
-only clears the editor. The resume hint opencode prints on exit and the
-"To resume this session" hint pi prints are their own hints and do not apply here: the session lived in the
+Quit the TUI with `ctrl+c` twice, or `/exit`. That stops the agent and removes the container
+(`ach-agent: stopped`). The resume hint opencode prints on exit does not apply here: the session lived in the
 removed container, so the next `ach-agent run` starts a new one.
 
 ## One request
 
 `ach-agent run --event "<request>"` (or `--event @request.txt`) sends one request in place of the warm-up turn,
-prints the agent's final reply on stdout and exits. It exits 0 when the run completes, and also when a
-`runStart` hook skips the request (nothing printed). It exits 1 when the run fails or the agent cannot start
+prints the agent's final reply on stdout and exits. It exits 0 when the run completes. It exits 1 when the run fails or the agent cannot start
 (the error and the log tail go to stderr), and 2 on a usage error. No TUI opens and no TTY is needed. The
 request reaches the agent as a webhook message, not through an A2A channel. `limits` apply.
 
@@ -95,8 +88,8 @@ spec:
       system: {type: file, file: ./AGENTS.md}
 ```
 
-This is the Agent CR the cluster runs; `ach-agent run` reads it as it is and is always a dev run. Only `ach-agent run
---tui`, `--ui` and `--event <text|@file>` take it. The launcher renders it with the operator image
+This is the Agent CR the cluster runs; `ach-agent run` reads it as it is and is always a dev run. `run` needs one of
+`--tui`, `--ui` and `--event <text|@file>`. The launcher renders it with the operator image
 (`ghcr.io/ackstorm/ach-agent-operator:latest`, `ACH_AGENT_OPERATOR_IMAGE` overrides it), which checks the whole
 Agent and then starts the runtime image as above. An Agent CR with no `dev` block runs.
 
@@ -163,7 +156,7 @@ an edit shows at the next `ach-agent run`, and it replaces a skill of the same n
 engine loads it the same way. `dev.skills` takes only `name` and `path`, and never reaches the cluster.
 
 A model served on your machine (Ollama, vLLM, LM Studio) is reachable from the container as
-`host.docker.internal`, e.g. `baseUrl: "http://host.docker.internal:11434/v1"` in `standalone.model`.
+`host.docker.internal`, e.g. `baseUrl: "http://host.docker.internal:11434/v1"` in `dev.standalone.model`.
 
 `spec.engine.denyTools` hides native engine tools from the model. With opencode a name is a permission action:
 `read`, `edit`, `glob`, `grep`, `shell`, `webfetch`, `websearch`, `question`, `skill`, `browser`
@@ -175,28 +168,25 @@ MCP tools are called directly.
 
 Compaction and timeouts are internal defaults of `run`. `limits.maxSteps` caps the engine steps of one turn: at
 the cap opencode disables tools and the turn ends without a reply (pi: see Engines), so a long task needs a
-higher value, e.g. `limits: {maxSteps: 400, maxInvocationSeconds: 3600}`.
+higher value, e.g. `spec.limits: {maxSteps: 400, maxInvocationSeconds: 3600}`.
 
-A `runStart` hook applies to the warm-up turn and `--event` runs, and to nothing typed in the TUI; a warm-up
-turn that a hook answers or skips leaves no session, so `run` prints that and exits 0 without a TUI.
+A channel's `runStart` hook runs on that channel's events in a dev run, and on nothing typed in the TUI.
 
 ## Engines
 
-`engine.type: opencode` (default) and `engine.type: pi` run the same Agent CR. pi is PiG, a Go build of the pi coding
+In the cluster `engine.type` is `opencode` (default) or `pi`; `ach-agent run` is opencode only. pi is PiG, a Go build of the pi coding
 agent, shipped as `/opt/pi/pig` in the `ghcr.io/ackstorm/ach-agent-execution-pi:<version>` image (181 MB
-against 368 MB for `execution`). With `engine.type: pi` the TUI is the engine itself, so it opens only after the
-warm-up turn, resumes the same session, and takes over from the harness.
+against 368 MB for `execution`).
 
 | Topic | opencode | pi |
 |---|---|---|
 | `limits.maxSteps` | Native, exact | Soft, can overshoot by a turn or two, ends `failed` with no final answer |
 | File tools outside the workspace | Denied by `external_directory` | Allowed, bounded only by the boundary below |
 | `model.api` | openai, gemini, anthropic | openai only; others fail at start with a config error |
-| `ach-agent run` TUI | Client of the running engine | Is the engine; limits and the MCP check do not apply after the warm-up turn |
 | Reasoning tokens in usage | Reported | Null |
 
 `limits.maxSteps` and `maxInvocationSeconds` apply to the warm-up turn only; in the TUI a person is at the
-keyboard. A dead MCP server fails the warm-up turn, but pi continues without it in later TUI turns.
+keyboard.
 
 A crash during a tool leaves the tool's effect done once, and the next prompt carries a "No result
 provided" tool result for it. The harness does not retry, so a model that reads that result may redo the

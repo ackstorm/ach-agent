@@ -28,7 +28,6 @@ import httpx
 
 from ach_runtime.channels.event import Event, RoutedEvent
 from ach_runtime.channels.openai import _retrieve
-from ach_runtime.execution.wire import RunStatus, ended_by_hook
 from ach_runtime.harness.agent import AGENT_FACADE_PORT, SINGLE_UNIT_WARNING, make_agent_assembly
 from ach_runtime.harness.boot import run_control
 from ach_runtime.harness.dev import DevRuns, ShownDelivery, dev_app, dev_server, force_one_session
@@ -134,8 +133,6 @@ async def _reply(ticket: Any, control: asyncio.Task[None], stdout: int) -> int:
         control.result()  # re-raises the control failure
         raise RunError("the agent stopped before the run finished")
     status = None if outcome.cancelled() or outcome.exception() is not None else outcome.result()
-    if getattr(status, "state", None) == "skipped":
-        return 0  # a runStart hook skipped the request: nothing to print
     if getattr(status, "state", None) != "completed":
         raise RunError(f"the run failed: {_outcome_error(outcome)}")
     text = status.result.get("text") if isinstance(status.result, dict) else None
@@ -162,7 +159,7 @@ async def run_local(
         raise RunError(f"no ACH credential: set {URL_ENV} and {KEY_ENV} or run `ach-cli login`")
     wire = rendered_to_wire(doc, base_dir, os.environ, notes, generated)
     name = wire["agent"]["name"]
-    local_skills = local_skill_dirs([{"type": "dir", **s} for s in doc.get("skills", [])], base_dir)
+    local_skills = local_skill_dirs(doc.get("skills", []), base_dir)
     assembly_kwargs["memory_off"] = True
     hidden = set(doc["secrets"]) | set(doc["secrets"].values())
     notes.append("WARN profile not loaded; local defaults used")
@@ -230,7 +227,7 @@ async def run_local(
 
             await _wait(ready, "the harness to be ready", task, deadline)
         if event_text is None:
-            dev = dev_server(dev_app(controls[0], runs, ui=ui, generated=generated), DEV_PORT)
+            dev = dev_server(dev_app(controls[0], runs, ui=ui, generated=generated, ingress_url=f"http://127.0.0.1:{INGRESS_PORT}"), DEV_PORT)
             dev_task = asyncio.create_task(dev.serve())
 
         if not with_tui and event_text is None:  # the page and the channels are the whole run
@@ -260,33 +257,21 @@ async def run_local(
                 engine = source.engine(unit)
                 if engine is not None and (found := await engine.tui_command(sref)) is not None:
                     return found
-            done = ticket.completed
-            if done.done():  # the warm-up run ended with no session to attach to
-                status = None if done.cancelled() or done.exception() is not None else done.result()
-                if isinstance(status, RunStatus) and ended_by_hook(status):
-                    return status
+            if (done := ticket.completed).done():  # the warm-up run ended with no session to attach to
                 raise RunError(f"the warm-up run failed: {_outcome_error(done)}")
             return None
 
         command = await _wait(target, "the TUI session to start", task, deadline)
-        if isinstance(command, RunStatus):  # a runStart hook ended the warm-up: no engine session
-            reply = command.result.get("text") if isinstance(command.result, dict) else None
-            say(f"a runStart hook ended the warm-up run ({command.state}){f': {reply}' if reply else ''}; "
-                "no session to attach")
-            return 0
         if (expires := token_expiry(os.environ.get(KEY_ENV, ""))) is not None:
             minutes = int((expires - datetime.now(UTC)).total_seconds() // 60)
             say(f"warning: the ACH session token expires at {expires:%H:%M} UTC (in {minutes} min); "
                 "restart ach-agent run after that")
         say(f"workspace {workspace}; quit the TUI to stop the agent")
-        if command.clean_env:
-            env = dict(command.env)
-        else:
-            # the TUI talks only to the session's server: `hidden` stays out of its environment
-            env = {k: v for k, v in os.environ.items() if not k.startswith("ACH_") and k not in hidden}
-            env.update(command.env)
-            env["HOME"] = str(data_dir / "tui-home")
-            Path(env["HOME"]).mkdir(exist_ok=True)
+        # the TUI talks only to the session's server: `hidden` stays out of its environment
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ACH_") and k not in hidden}
+        env.update(command.env)
+        env["HOME"] = str(data_dir / "tui-home")
+        Path(env["HOME"]).mkdir(exist_ok=True)
         proc = await asyncio.create_subprocess_exec(
             *(tui or command.program), *command.args, env=env, cwd=workspace, stderr=terminal,
         )

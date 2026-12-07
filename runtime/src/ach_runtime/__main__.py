@@ -34,7 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--workspace", type=Path, default=Path.cwd(), help="the agent's working directory (default: cwd)")
     run.add_argument("--data-dir", type=Path, default=Path("/tmp/ach-run"))
     run.add_argument("--event", default=None, help="run this one request instead of opening the TUI")
-    run.add_argument("--ui", action="store_true", help="serve the dev page (an Agent CR)")
+    run.add_argument("--ui", action="store_true", help="serve the dev page")
     run.add_argument("--no-tui", action="store_true", help="with --ui: no TUI and no warm-up turn")
     return parser
 
@@ -60,7 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         asyncio.run(run_agent(args.config, data_dir=args.data_dir, host=args.host, port=args.port))
     elif args.command == "run":
-        # Lazy: the execution image imports this module and has no PyYAML.
+        # Lazy: the execution image imports this module and has none of the control-only packages `run` pulls in.
         from ach_runtime.config.schema import ConfigError
         from ach_runtime.harness.hydrate import HydrationError
         from ach_runtime.harness.run import RunError, run_local

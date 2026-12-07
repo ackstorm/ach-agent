@@ -23,7 +23,7 @@ from typing import Any
 from ach_runtime.config.public import PublicConfig
 from ach_runtime.engine.base import (
     CANCEL_KILL_BOUND_SECONDS, EngineInvocation, EngineOutcome, EngineReceipt, NativeLaunchFailed, RestoreMismatch,
-    SnapshotManifest, TuiCommand, _HaltBudget, _OwnedProcessGroup, finish_mcp_check, install_restored_home,
+    SnapshotManifest, _HaltBudget, _OwnedProcessGroup, finish_mcp_check, install_restored_home,
     restore_target, start_mcp_check, write_snapshot_manifest,
 )
 from ach_runtime.engine.pi_config import PiConfig, build_pi_env, to_pi_config, write_pi_config
@@ -109,8 +109,6 @@ class _PiSession:
         self._ready_at: float | None = None
         self._tools: dict[Any, tuple[Any, float]] = {}
         self._tasks: set[asyncio.Task[None]] = set()
-        self.tui_args: list[str] = []
-        self.tui_env: dict[str, str] = {}
 
     @property
     def running(self) -> bool:
@@ -382,23 +380,6 @@ class PiEngine:
             raise NativeLaunchFailed(f"pi engine: session {session.sid} did not resume")
         session.fingerprint = fingerprint
 
-    async def tui_command(self, session_ref: str) -> TuiCommand | None:
-        """pi has no attach: the TUI and the agent loop are one process, so the TUI takes the
-        session over once the RPC process has stopped. None until a turn has completed and while
-        one runs, so a failed warm-up reaches `run`'s own failure path."""
-        session = self._sessions.get(session_ref)
-        if session is None or session.sid is None:
-            return None
-        states = session.invocations.values()
-        if not all(state.settled.is_set() for state in states) or not any(state.outcome == "completed" for state in states):
-            return None
-        if not await session.stop():
-            raise NativeLaunchFailed("cannot open the TUI: the pi process did not stop cleanly")
-        return TuiCommand(
-            program=[PI_BIN], args=[*session.tui_args, "--session", session.sid],
-            env=session.tui_env, clean_env=True,
-        )
-
     async def start(self, invocation: EngineInvocation, *, home: Path, scratch: Path) -> EngineReceipt:
         session = self._session_for(invocation.session_ref, home, scratch)
         home.mkdir(parents=True, exist_ok=True)
@@ -416,7 +397,6 @@ class PiEngine:
         env = build_pi_env(home=home, scratch=scratch, approved_env=invocation.engine_env)
         state = _PiInvocation(max_steps=public.limits.max_steps)
         session.invocations[invocation.invocation_id] = state
-        session.tui_args, session.tui_env = config.args, env
         try:
             await self._ensure_running(session, config, env, invocation.workspace_dir, public, invocation)
             await session.begin(state)
@@ -524,7 +504,6 @@ class PiEngine:
         previous = install_restored_home(session.home, restored_home) if restored_home is not None else None
         config = to_pi_config(public, home=session.home, catalog=None, mcp=None, resolved_system_prompt=None, lookup_only_prompt=True)
         env = build_pi_env(home=session.home, scratch=session.scratch, approved_env=engine_env)
-        session.tui_args, session.tui_env = config.args, env
         session.sid, session.fingerprint = manifest.native_session_id, None
         try:
             await self._ensure_running(session, config, env, Path(manifest.workspace_path), public)

@@ -27,6 +27,8 @@ func LocalProfile() v1.AgentProfile {
 					MaxActiveWorkspaces: kptr.To(int64(1)), MaxConcurrentInvocations: kptr.To(int64(1)), MaxInvocationSeconds: kptr.To(int64(600)),
 					MaxQueuedTotal: kptr.To(int64(5)), IdempotencyWindowSeconds: kptr.To(int64(3600)), MaxSteps: kptr.To(int64(50)),
 				},
+				// ponytail: idle timeouts are a day so the workspace the TUI is attached to is never retired
+				// under it; a dev session longer than that restarts `run`.
 				Workspace: &v1.WorkspaceSpec{
 					IdleTimeoutSeconds: kptr.To(int64(86400)), ShutdownTimeoutSeconds: kptr.To(int64(30)), MaxConcurrentSessions: kptr.To(int64(1)),
 					Persistence: &v1.WorkspacePersistenceSpec{Type: "none"},

@@ -108,18 +108,7 @@ async def test_run_reports_why_the_warmup_run_failed(tmp_path, monkeypatch) -> N
         )
 
 
-async def test_run_gives_a_clean_env_tui_only_the_engines_env(tmp_path, monkeypatch) -> None:
-    from dataclasses import replace
-
-    from ach_runtime.engine.opencode import OpenCodeEngine
-
-    real = OpenCodeEngine.tui_command
-
-    async def clean(self, session_ref):
-        command = await real(self, session_ref)
-        return None if command is None else replace(command, env={"ENGINE_ONLY": "1"}, clean_env=True)
-
-    monkeypatch.setattr(OpenCodeEngine, "tui_command", clean)
+async def test_run_keeps_ach_variables_and_the_secrets_out_of_the_tui_env(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("MANIFEST_SECRET", "s3cret-value")
     workspace = tmp_path / "project"
     workspace.mkdir()
@@ -137,12 +126,12 @@ async def test_run_gives_a_clean_env_tui_only_the_engines_env(tmp_path, monkeypa
         )
     assert rc == 0
     seen = json.loads(dump.read_text())
-    # The interpreter may add its own locale variables; nothing of the harness's environment passes.
-    assert {k: v for k, v in seen.items() if not k.startswith("LC_")} == {"ENGINE_ONLY": "1"}
+    assert not [k for k in seen if k.startswith("ACH_")]  # the credential and the secrets' aliases
+    assert "MANIFEST_SECRET" not in seen and "s3cret-value" not in seen.values()
+    assert "OPENCODE_SERVER_PASSWORD" in seen  # what the engine's TUI needs still arrives
 
 
-def _fake_admit(monkeypatch, state: str, *, text: str | None = None, error: str | None = None,
-                source: str | None = None) -> list[str]:
+def _fake_admit(monkeypatch, state: str, *, text: str | None = None, error: str | None = None) -> list[str]:
     """Replace admission with a ticket that is already finished, and record the request text."""
     import asyncio
 
@@ -150,7 +139,7 @@ def _fake_admit(monkeypatch, state: str, *, text: str | None = None, error: str 
     from ach_runtime.harness.admission import Admission
 
     seen: list[str] = []
-    result = None if text is None else {"text": text, **({"source": source} if source else {})}
+    result = None if text is None else {"text": text}
 
     class Ticket:
         def __init__(self) -> None:
@@ -200,47 +189,6 @@ async def test_run_event_raises_the_run_error(tmp_path, monkeypatch, capfd) -> N
             event_text="ping", ach_transport=httpx.MockTransport(_catalog),
         )
     assert capfd.readouterr().out == ""
-
-
-def _ach_manifest(tmp_path, monkeypatch):
-    _render(monkeypatch)
-    manifest = tmp_path / "agent.yaml"
-    workspace = tmp_path / "project"
-    workspace.mkdir()
-    return manifest, workspace
-
-
-async def test_run_event_a_hook_skipped_exits_0_silently(tmp_path, monkeypatch, capfd) -> None:
-    _fake_admit(monkeypatch, "skipped")
-    manifest, workspace = _ach_manifest(tmp_path, monkeypatch)
-    rc = await run_local(
-        manifest, workspace=workspace, data_dir=tmp_path / "data", log_path=tmp_path / "run.log",
-        event_text="ping", ach_transport=httpx.MockTransport(_catalog),
-    )
-    assert rc == 0
-    assert capfd.readouterr().out == ""
-
-
-async def test_run_event_a_hook_answered_prints_the_answer(tmp_path, monkeypatch, capfd) -> None:
-    _fake_admit(monkeypatch, "completed", text="from the hook", source="hook")
-    manifest, workspace = _ach_manifest(tmp_path, monkeypatch)
-    rc = await run_local(
-        manifest, workspace=workspace, data_dir=tmp_path / "data", log_path=tmp_path / "run.log",
-        event_text="ping", ach_transport=httpx.MockTransport(_catalog),
-    )
-    assert rc == 0
-    assert capfd.readouterr().out == "from the hook\n"
-
-
-@pytest.mark.parametrize("state,text", [("skipped", None), ("completed", "from the hook")], ids=["skip", "answer"])
-async def test_a_warmup_a_hook_ended_returns_before_a_tui(state, text, tmp_path, monkeypatch) -> None:
-    _fake_admit(monkeypatch, state, text=text, source="hook" if text else None)
-    manifest, workspace = _ach_manifest(tmp_path, monkeypatch)
-    rc = await run_local(
-        manifest, workspace=workspace, data_dir=tmp_path / "data", log_path=tmp_path / "run.log",
-        tui=[sys.executable, "-c", "raise SystemExit(3)"], ach_transport=httpx.MockTransport(_catalog),
-    )
-    assert rc == 0  # 3 would mean a TUI was started
 
 
 async def test_run_without_the_launcher_is_refused(tmp_path, monkeypatch) -> None:

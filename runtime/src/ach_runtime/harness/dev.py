@@ -87,7 +87,7 @@ class ShownDelivery(ResultDelivery):
         log.warning("ach-agent: delivery not sent: %s → %s", channel, url)
 
 
-INGRESS = "http://127.0.0.1:8080"  # the control's ingress port inside the container is always 8080
+INGRESS = "http://127.0.0.1:8080"  # the control's ingress inside the container; `run` passes its own
 _HOP = {"host", "content-length", "connection", "accept-encoding"}
 
 
@@ -107,7 +107,7 @@ def _auth(channel: Any, generated: dict[str, str]) -> tuple[str, str, str, bool]
 
 
 def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[str, str] | None = None,
-            transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+            transport: httpx.AsyncBaseTransport | None = None, ingress_url: str = INGRESS) -> FastAPI:
     app = FastAPI()
     channels = {channel.name: channel for channel in control.config.channels}
     generated = generated or {}
@@ -182,7 +182,7 @@ def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[st
         if request.method == "POST":
             json_only(request)
         headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP}
-        async with httpx.AsyncClient(base_url=INGRESS, transport=transport, timeout=900) as client:
+        async with httpx.AsyncClient(base_url=ingress_url, transport=transport, timeout=900) as client:
             try:
                 answer = await client.request(request.method, "/" + path, content=await request.body(),
                                               headers=headers, params=request.query_params)

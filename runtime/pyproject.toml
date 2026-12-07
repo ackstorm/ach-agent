@@ -40,14 +40,13 @@ control = [
     "croniter>=6.0.0,<7",
     "redis>=5,<9",
     "a2a-sdk>=1.1.0,<2",
-    # `run` manifests are YAML (ach_runtime.manifest).
-    "pyyaml>=6,<7",
 ]
 dev = [
     "ach-agent-runtime[control]",
     "pytest>=8",
     "pytest-asyncio>=0.24,<1",
     "jsonschema>=4.23,<5",
+    "pyyaml>=6,<7",  # tests only (tests/config/test_schema.py)
 ]
 
 [tool.hatch.build.targets.wheel]

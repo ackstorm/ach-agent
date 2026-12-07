@@ -29,6 +29,57 @@ func decodeStrict(raw []byte, into any) error {
 	return dec.Decode(into)
 }
 
+// readDocs decodes every Agent and AgentProfile in the files (strictly). A document of another
+// kind is an error unless skipOther.
+func readDocs(files fileList, stdin io.Reader, skipOther bool) (map[string]achv1alpha1.AgentProfile, []achv1alpha1.Agent, error) {
+	profiles := map[string]achv1alpha1.AgentProfile{}
+	var agents []achv1alpha1.Agent
+	for _, name := range files {
+		in := stdin
+		if name != "-" {
+			f, err := os.Open(name)
+			if err != nil {
+				return nil, nil, err
+			}
+			defer f.Close()
+			in = f
+		}
+		dec := utilyaml.NewYAMLOrJSONDecoder(in, 4096)
+		for {
+			var raw json.RawMessage
+			if err := dec.Decode(&raw); err == io.EOF {
+				break
+			} else if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", name, err)
+			}
+			var meta struct{ Kind string }
+			if err := json.Unmarshal(raw, &meta); err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", name, err)
+			}
+			switch meta.Kind {
+			case "AgentProfile":
+				var p achv1alpha1.AgentProfile
+				if err := decodeStrict(raw, &p); err != nil {
+					return nil, nil, fmt.Errorf("%s: AgentProfile: %w", name, err)
+				}
+				profiles[p.Namespace+"/"+p.Name] = p
+			case "Agent":
+				var a achv1alpha1.Agent
+				if err := decodeStrict(raw, &a); err != nil {
+					return nil, nil, fmt.Errorf("%s: Agent: %w", name, err)
+				}
+				agents = append(agents, a)
+			case "":
+			default:
+				if !skipOther {
+					return nil, nil, fmt.Errorf("%s: kind %s is not Agent or AgentProfile", name, meta.Kind)
+				}
+			}
+		}
+	}
+	return profiles, agents, nil
+}
+
 // runValidate checks every Agent in the files against the AgentProfile it names, with the
 // checks the controller makes before it applies anything. It reads no cluster: CRD defaults
 // and CEL rules are the API server's (`kubectl apply --dry-run=server`).
@@ -42,48 +93,9 @@ func runValidate(args []string, stdin io.Reader, out io.Writer) error {
 	if len(files) == 0 {
 		return errors.New("usage: operator validate -f <file> [-f <file>...]")
 	}
-	profiles := map[string]achv1alpha1.AgentProfile{}
-	var agents []achv1alpha1.Agent
-	for _, name := range files {
-		in := stdin
-		if name != "-" {
-			f, err := os.Open(name)
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			in = f
-		}
-		dec := utilyaml.NewYAMLOrJSONDecoder(in, 4096)
-		for {
-			var raw json.RawMessage
-			if err := dec.Decode(&raw); err == io.EOF {
-				break
-			} else if err != nil {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-			var meta struct{ Kind string }
-			if err := json.Unmarshal(raw, &meta); err != nil {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-			switch meta.Kind {
-			case "AgentProfile":
-				var p achv1alpha1.AgentProfile
-				if err := decodeStrict(raw, &p); err != nil {
-					return fmt.Errorf("%s: AgentProfile: %w", name, err)
-				}
-				profiles[p.Namespace+"/"+p.Name] = p
-			case "Agent":
-				var a achv1alpha1.Agent
-				if err := decodeStrict(raw, &a); err != nil {
-					return fmt.Errorf("%s: Agent: %w", name, err)
-				}
-				agents = append(agents, a)
-			case "":
-			default:
-				return fmt.Errorf("%s: kind %s is not Agent or AgentProfile", name, meta.Kind)
-			}
-		}
+	profiles, agents, err := readDocs(files, stdin, false)
+	if err != nil {
+		return err
 	}
 	if len(agents) == 0 {
 		return errors.New("no Agent in the files")

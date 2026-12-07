@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import json
 import logging
 import os
@@ -19,7 +20,7 @@ import signal
 import socket
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import MutableMapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,8 +34,10 @@ from ach_runtime.harness.agent import AGENT_FACADE_PORT, SINGLE_UNIT_WARNING, ma
 from ach_runtime.harness.boot import run_control
 from ach_runtime.harness.local import LocalRoutingTransport, LocalSource
 from ach_runtime.harness.refs import session_ref, workspace_name, workspace_ref
+from ach_runtime.config.canonical import compute_config_version
+from ach_runtime.config.schema import parse_config
 from ach_runtime.manifest import (
-    KEY_ENV, LOCAL_NAMESPACE, TUI_CHANNEL, TUI_SESSION, TUI_TOKEN_ENV, TUI_WORKSPACE, URL_ENV,
+    _TUI_CHANNEL, KEY_ENV, LOCAL_NAMESPACE, TUI_CHANNEL, TUI_SESSION, TUI_TOKEN_ENV, TUI_WORKSPACE, URL_ENV,
     load_manifest, local_skill_dirs, manifest_to_wire, secret_env_names,
 )
 
@@ -78,6 +81,26 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def rendered_to_wire(doc: dict, base_dir: Path, environ: MutableMapping[str, str]) -> dict:
+    """The wire config for `operator render --dev`'s output: what only the host knows is added here."""
+    wire = doc["config"]
+    if wire["capability"]["server"] == "ach":
+        wire["capability"]["ach"].update(baseUrl=environ[URL_ENV], key={"env": KEY_ENV})
+    if missing := sorted({var for var in doc["secrets"].values() if not environ.get(var)}):
+        raise RunError(f"unset variables: {', '.join(missing)}")
+    for alias, var in doc["secrets"].items():
+        environ[alias] = environ[var]
+    if file := doc.get("promptFile"):
+        wire["prompt"] = {**wire.get("prompt", {}), "system": {
+            "type": "text", "text": (base_dir / file).read_text(encoding="utf-8")}}
+    wire["channels"] = [copy.deepcopy(_TUI_CHANNEL)]
+    wire.pop("infrastructure", None)  # make_agent_assembly sets the local facade
+    wire.pop("configVersion", None)
+    wire["configVersion"] = compute_config_version(wire)
+    parse_config(wire)
+    return wire
+
+
 async def _wait(predicate, what: str, control: asyncio.Task[None], deadline: float):
     """Poll `predicate` until it returns a truthy value; fail if control dies or time runs out."""
     while time.monotonic() < deadline:
@@ -115,16 +138,31 @@ async def run_local(
 ) -> int:
     """Run the agent with its TUI attached. With `event_text`, the request replaces the warm-up turn,
     no TUI starts, and the final reply is written to stdout."""
-    manifest = load_manifest(manifest_path)
-    base_url = os.environ.get(URL_ENV)
-    if manifest.ach is not None and (not os.environ.get(KEY_ENV) or not base_url):
-        raise RunError(f"no ACH credential: set {URL_ENV} and {KEY_ENV} or run `ach-cli login`")
-    if missing := [env for env in secret_env_names(manifest) if not os.environ.get(env)]:
-        raise RunError(f"the manifest's headers read unset variables: {', '.join(missing)}")
     base_dir = manifest_path.resolve().parent
-    name = name or base_dir.name
-    wire = manifest_to_wire(manifest, base_dir=base_dir, name=name, base_url=base_url)
-    local_skills = local_skill_dirs(manifest, base_dir)
+    notes: list[str] = []
+    if rendered := os.environ.get("ACH_AGENT_RENDER"):
+        doc = json.loads(rendered)
+        if doc["config"]["capability"]["server"] == "ach" and (not os.environ.get(KEY_ENV) or not os.environ.get(URL_ENV)):
+            raise RunError(f"no ACH credential: set {URL_ENV} and {KEY_ENV} or run `ach-cli login`")
+        wire = rendered_to_wire(doc, base_dir, os.environ)
+        name = wire["agent"]["name"]
+        local_skills = local_skill_dirs([{"type": "dir", **s} for s in doc.get("skills", [])], base_dir)
+        assembly_kwargs["memory_off"] = True
+        hidden = set(doc["secrets"]) | set(doc["secrets"].values())
+        notes.append("WARN profile not loaded; local defaults used")
+        if "memory" in wire:
+            notes.append("WARN memory not loaded in a dev run")
+    else:
+        manifest = load_manifest(manifest_path)
+        base_url = os.environ.get(URL_ENV)
+        if manifest.ach is not None and (not os.environ.get(KEY_ENV) or not base_url):
+            raise RunError(f"no ACH credential: set {URL_ENV} and {KEY_ENV} or run `ach-cli login`")
+        if missing := [env for env in secret_env_names(manifest) if not os.environ.get(env)]:
+            raise RunError(f"the manifest's headers read unset variables: {', '.join(missing)}")
+        name = name or base_dir.name
+        wire = manifest_to_wire(manifest, base_dir=base_dir, name=name, base_url=base_url)
+        local_skills = local_skill_dirs(manifest.skills, base_dir)
+        hidden = set(secret_env_names(manifest))
     data_dir.mkdir(parents=True, exist_ok=True)
     config_path = data_dir / "config.json"
     config_path.write_text(json.dumps(wire), encoding="utf-8")
@@ -147,6 +185,8 @@ async def run_local(
             if event_text is not None:  # stdout carries the reply alone; uvicorn's access log goes to fd 1
                 os.dup2(log_fd, 1)
             os.close(log_fd)
+        for note in notes:
+            say(note)
         log.warning(SINGLE_UNIT_WARNING)
         port = _free_port()
         inner = make_agent_assembly(
@@ -215,7 +255,7 @@ async def run_local(
         if command.clean_env:
             env = dict(command.env)
         else:
-            hidden = set(secret_env_names(manifest))  # the TUI talks only to the session's server
+            # the TUI talks only to the session's server: `hidden` stays out of its environment
             env = {k: v for k, v in os.environ.items() if not k.startswith("ACH_") and k not in hidden}
             env.update(command.env)
             env["HOME"] = str(data_dir / "tui-home")

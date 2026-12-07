@@ -7,9 +7,11 @@ set -eu
 usage() {
   cat >&2 <<'USAGE'
 usage: ach-agent run [--config <agent.yaml>] [--event <text|@file>]
+       ach-agent run --tui [--config <agent.yaml|agent-cr.yaml>]
        ach-agent promote [--config <agent.yaml>] [--deploy <deploy.yaml>] [--init]
 --config defaults to ./agent.yaml, --deploy to deploy.yaml beside it.
 --init writes a deploy.yaml skeleton to fill in instead of printing the Agent CR.
+A file holding an Agent CR (kind: Agent) needs --tui or --event; promote takes agent.yaml only.
 USAGE
   exit 2
 }
@@ -19,9 +21,11 @@ config=agent.yaml
 event=""
 deploy=""
 init=""
+tui=""
 while [ $# -gt 0 ]; do
   case "$cmd:$1" in
     *:--config) [ $# -ge 2 ] || usage; config=$2; shift 2 ;;
+    run:--tui) tui=1; shift ;;
     run:--event) [ $# -ge 2 ] && [ -n "$2" ] || usage; event=$2; shift 2 ;;
     promote:--deploy) [ $# -ge 2 ] || usage; deploy=$2; shift 2 ;;
     promote:--init) init=1; shift ;;
@@ -32,8 +36,11 @@ done
 dir=$(cd "$(dirname "$config")" && pwd)
 file=$(basename "$config")
 image=${ACH_AGENT_IMAGE:-ghcr.io/ackstorm/ach-agent-local:latest}
+cr=""
+grep -q '^kind: Agent' "$config" && cr=1
 
 if [ "$cmd" = promote ]; then
+  [ -z "$cr" ] || { echo "ach-agent: promote takes an agent.yaml, not an Agent CR" >&2; usage; }
   deploy=${deploy:-$dir/deploy.yaml}
   if [ -n "$init" ]; then
     [ ! -e "$deploy" ] || { echo "ach-agent: $deploy already exists" >&2; exit 2; }
@@ -58,12 +65,26 @@ case "$event" in @*) event=$(cat -- "${event#@}") || exit 2; [ -n "$event" ] || 
 # / and /tmp would cover the container's own /tmp/ach-run state when mounted at the same path.
 case "$PWD" in /|/tmp) echo "ach-agent: refusing to use $PWD as the workspace" >&2; exit 2 ;; esac
 
-# Line 1: ach|standalone, line 2: ach.profile (may be empty), then the env names headers read.
-info=$(docker run --rm -v "$dir:/agent:ro" "$image" inspect --config "/agent/$file") || exit 2
-mode=$(printf '%s\n' "$info" | sed -n 1p)
-profile=$(printf '%s\n' "$info" | sed -n 2p)
-set --  # docker -e flags; every variable is passed by name, so no value is on a command line
-for name in $(printf '%s\n' "$info" | sed -n '3,$p'); do set -- "$@" -e "$name"; done
+if [ -n "$cr" ]; then
+  # An Agent CR: the operator image renders it. Line 1: ach|standalone, 2: ach profile (may be empty),
+  # 3: the shell variables to pass, 4: the runtime config as JSON (handed over in ACH_AGENT_RENDER).
+  [ -n "$tui$event" ] || { echo "ach-agent: an Agent CR needs --tui or --event" >&2; usage; }
+  op=${ACH_AGENT_OPERATOR_IMAGE:-ghcr.io/ackstorm/ach-agent-operator:latest}
+  info=$(docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/agent:ro" "$op" render --dev -f "/agent/$file") || exit 2
+  mode=$(printf '%s\n' "$info" | sed -n 1p)
+  profile=$(printf '%s\n' "$info" | sed -n 2p)
+  names=$(printf '%s\n' "$info" | sed -n 3p)
+  ACH_AGENT_RENDER=$(printf '%s\n' "$info" | sed -n 4p); export ACH_AGENT_RENDER
+  set -- -e ACH_AGENT_RENDER
+  for name in $names; do set -- "$@" -e "$name"; done
+else
+  # Line 1: ach|standalone, line 2: ach.profile (may be empty), then the env names headers read.
+  info=$(docker run --rm -v "$dir:/agent:ro" "$image" inspect --config "/agent/$file") || exit 2
+  mode=$(printf '%s\n' "$info" | sed -n 1p)
+  profile=$(printf '%s\n' "$info" | sed -n 2p)
+  set --  # docker -e flags; every variable is passed by name, so no value is on a command line
+  for name in $(printf '%s\n' "$info" | sed -n '3,$p'); do set -- "$@" -e "$name"; done
+fi
 
 if [ "$mode" = ach ]; then
   # ACH_URL + ACH_KEY both set (CI) win; otherwise both come from the manifest's ach-cli profile.

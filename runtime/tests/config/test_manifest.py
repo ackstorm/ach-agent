@@ -230,7 +230,7 @@ def test_a_dir_skill_stays_out_of_the_wire_with_either_capability(tmp_path) -> N
         manifest = load_manifest(_write(tmp_path, text + entry))
         wire = manifest_to_wire(manifest, base_dir=tmp_path, name="a", base_url="https://api.ackstorm.ai")
         assert wire["capability"][server].get("skills", []) == []
-        assert local_skill_dirs(manifest, tmp_path) == {"deck": tmp_path / "skills" / "deck"}
+        assert local_skill_dirs(manifest.skills, tmp_path) == {"deck": tmp_path / "skills" / "deck"}
 
 
 @pytest.mark.parametrize(("entry", "error"), [
@@ -242,7 +242,7 @@ def test_a_dir_skill_stays_out_of_the_wire_with_either_capability(tmp_path) -> N
 def test_a_bad_dir_skill_is_rejected(tmp_path, entry, error) -> None:
     (tmp_path / "SKILL.md").write_text("---\nname: deck\n---\n")
     with pytest.raises(ManifestError, match=error):
-        local_skill_dirs(load_manifest(_write(tmp_path, MINIMAL + f"skills: [{entry}]\n")), tmp_path)
+        local_skill_dirs(load_manifest(_write(tmp_path, MINIMAL + f"skills: [{entry}]\n")).skills, tmp_path)
 
 
 def test_model_type_is_rejected_in_favour_of_api(tmp_path) -> None:

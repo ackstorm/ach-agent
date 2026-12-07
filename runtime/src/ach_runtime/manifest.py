@@ -207,11 +207,11 @@ def _archive_skills(manifest: Manifest) -> list[dict[str, Any]]:
     return [entry for entry in manifest.skills if entry.get("type") != LOCAL_SKILL_TYPE]
 
 
-def local_skill_dirs(manifest: Manifest, base_dir: Path) -> dict[str, Path]:
+def local_skill_dirs(entries: list[dict[str, Any]], base_dir: Path) -> dict[str, Path]:
     """The `type: dir` skills: folders beside the manifest, copied into the context on every run.
     They never reach the wire config or the Agent CR; production gets its skills elsewhere."""
     found: dict[str, Path] = {}
-    for entry in manifest.skills:
+    for entry in entries:
         if entry.get("type") != LOCAL_SKILL_TYPE:
             continue
         name = str(entry.get("name", ""))

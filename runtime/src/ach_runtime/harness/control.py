@@ -1398,6 +1398,7 @@ async def assemble(
     mini_transport: httpx.AsyncBaseTransport | None = None,
     facade_transport: httpx.AsyncBaseTransport | None = None,
     source_factory: Callable[[ExecutionBootstrap, str], WorkspaceSource] | None = None,
+    memory_off: bool = False,  # a dev run: the memory block stays in the config, no facade is built
 ) -> Control:
     facade_endpoint = config.infrastructure.facade_endpoint
     if facade_endpoint is None:
@@ -1472,7 +1473,7 @@ async def assemble(
     excluded = frozenset(config.capability.filter.exclude.mcp_servers)
     memory: AchMemoryFacade | None = None
     memory_excluded: set[str] = set()
-    memory_configured = config.memory is not None
+    memory_configured = config.memory is not None and not memory_off
     memory_endpoint = ""
     memory_project = ""
     memory_headers: dict[str, str] = {}
@@ -1480,27 +1481,28 @@ async def assemble(
     memory_auth = None
     if config.memory is not None:
         params = config.memory.ach_memory
-        memory_endpoint = resolve_endpoint(endpoint=params.endpoint, mcp_server_id=params.mcp_server_id,
-                                           mcp_servers=mcp_servers)
-        memory_project = resolve_project(params, config.agent.name, namespace=config.agent.namespace)
-        ok, headers = resolve_ach_memory_auth(params.auth, ach_key.current() if ach_key else None,
-                                              resolve_secret=lambda alias: env.get(alias))
-        if ok and params.auth is not None and params.auth.type == "ach":
-            headers, memory_auth = {}, ach_key.auth
-        if ok:
-            memory_headers = headers
-            memory_auth_secrets = tuple(headers.values())
-            # A server stated on the Agent keeps its own headers (hydrated servers have none).
-            if params.mcp_server_id in mcp_headers:
-                memory_headers = merge_headers(mcp_headers[params.mcp_server_id], headers)
         memory_excluded = excluded_mcp_server_ids(
             mcp_server_id=params.mcp_server_id, endpoint=params.endpoint, mcp_servers=mcp_servers)
-        if ok and memory_endpoint:
-            memory = AchMemoryFacade(
-                endpoint=memory_endpoint, headers=memory_headers, project=memory_project,
-                key=key, owned_workspace=lambda claim: control._owned_live(claim), identity=identity,
-                exclude_tools=frozenset(config.capability.filter.exclude.tools), auth=memory_auth,
-            )
+        if not memory_off:
+            memory_endpoint = resolve_endpoint(endpoint=params.endpoint, mcp_server_id=params.mcp_server_id,
+                                               mcp_servers=mcp_servers)
+            memory_project = resolve_project(params, config.agent.name, namespace=config.agent.namespace)
+            ok, headers = resolve_ach_memory_auth(params.auth, ach_key.current() if ach_key else None,
+                                                  resolve_secret=lambda alias: env.get(alias))
+            if ok and params.auth is not None and params.auth.type == "ach":
+                headers, memory_auth = {}, ach_key.auth
+            if ok:
+                memory_headers = headers
+                memory_auth_secrets = tuple(headers.values())
+                # A server stated on the Agent keeps its own headers (hydrated servers have none).
+                if params.mcp_server_id in mcp_headers:
+                    memory_headers = merge_headers(mcp_headers[params.mcp_server_id], headers)
+            if ok and memory_endpoint:
+                memory = AchMemoryFacade(
+                    endpoint=memory_endpoint, headers=memory_headers, project=memory_project,
+                    key=key, owned_workspace=lambda claim: control._owned_live(claim), identity=identity,
+                    exclude_tools=frozenset(config.capability.filter.exclude.tools), auth=memory_auth,
+                )
     # Facades close over Control for the owned-live check, so construct the bundle first.
     execution_tls = execution_verify(env)
     mini_client = httpx.AsyncClient(transport=mini_transport, timeout=10, verify=execution_tls)

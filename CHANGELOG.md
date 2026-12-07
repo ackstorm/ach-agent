@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `ach-agent run --tui|--event` runs an Agent CR (`kind: Agent`) as a dev run, rendered by `operator render --dev`,
+  with the new `spec.dev` block (`ach.profile|environment|model`, `standalone.model`, `prompt.system`, `skills`)
+  that only a local run reads. `ach-agent init` writes a first Agent CR and never overwrites a file. Channels are
+  checked, not loaded. An `agent.yaml` keeps working.
+
 ## [0.8.24] - 2026-12-05
 
 ### Changed

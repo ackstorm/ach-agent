@@ -58,6 +58,75 @@ prints the agent's final reply on stdout and exits. It exits 0 when the run comp
 (the error and the log tail go to stderr), and 2 on a usage error. No TUI opens and no TTY is needed. The
 request reaches the agent as a webhook message, not through an A2A channel. `limits` apply.
 
+## From an Agent CR
+
+`ach-agent init` writes a first Agent CR to `./agent.yaml` (`--config <path>` picks another) and stops if the
+file exists. It runs no image. Replace the two `CHANGE_ME` values (`ach.environment` and the token-exchange
+`identity`) and the rest with your agent:
+
+```yaml
+apiVersion: ach-agent.ackstorm.ai/v1alpha1
+kind: Agent
+metadata: {name: ticket-classifier}
+spec:
+  profileRef: {name: default}
+  capabilityServer: ach
+  ach:
+    baseUrl: https://hub.example.com
+    environment: CHANGE_ME
+    keyFrom: {tokenExchange: {identity: CHANGE_ME}}
+    model: {name: smart, api: openai}
+  prompt:
+    system: {type: ach, ach: agent-ticket-classifier}
+  channels:
+    - name: webhook
+      type: webhook
+      source: generic
+      routing: {workspaceKey: "ticket:{{ payload.ticket_id }}", sessionKey: "ticket:{{ payload.ticket_id }}"}
+      prompt: "Review this: {{ payload | json }}"
+      webhook:
+        auth: {type: header_token, header: x-webhook-token, secretRef: {name: classifier-webhook, key: secret}}
+
+  dev:
+    ach:
+      profile: default                   # ach-cli profile: my identity and Hub URL
+      environment: agents-ticket-classifier-test
+    prompt:
+      system: {type: file, file: ./AGENTS.md}
+    skills:
+      - {name: triage, path: ./skills/triage}
+```
+
+This is the manifest the cluster runs; `ach-agent run` reads it as it is and is always a dev run. Only `ach-agent run
+--tui` and `ach-agent run --event <text|@file>` take it. The launcher renders it with the operator image
+(`ghcr.io/ackstorm/ach-agent-operator:latest`, `ACH_AGENT_OPERATOR_IMAGE` overrides it), which checks the whole
+Agent, channels included, and then starts the runtime image as above. The channels are checked, not loaded:
+nothing listens and nothing fires. A manifest with no `dev` block runs.
+
+`spec.dev` is read only by a dev run, never holds a secret, and restarts nothing in the cluster:
+
+| Key | In a dev run |
+|---|---|
+| `dev.ach.profile` | The ach-cli profile whose URL and credential replace `ach.baseUrl` and `ach.keyFrom`. Unset: ach-cli's default profile, with a warning. |
+| `dev.ach.environment` | Replaces `ach.environment`. |
+| `dev.ach.model` | Replaces `ach.model` whole. |
+| `dev.standalone.model` | Replaces `standalone.model` whole. |
+| `dev.prompt.system` | Replaces `prompt.system`: `type: file` only, the path relative to the manifest. |
+| `dev.skills[]` (`name`, `path`) | Adds skill folders; one replaces a skill of the same name. |
+
+A Secret is read from the shell: key `K` of Secret `S` is the variable `<S>_<K>`, upper case, anything outside
+`A-Z0-9` turned into `_`. `classifier-webhook` / `secret` is `CLASSIFIER_WEBHOOK_SECRET`. `run` stops and lists
+the variables that are unset.
+
+A dev run prints two warnings:
+
+- `WARN profile not loaded; local defaults used`: `profileRef` is not read; the built-in local defaults apply.
+- `WARN memory not loaded in a dev run`: `memory` is off.
+
+Workspace persistence and artifacts are off, there is one workspace and one session, `sandbox` and `expose` are
+not applied, and the engine is opencode only. Check the manifest against the cluster with
+`kubectl apply --dry-run=server -f agent.yaml` before deploying.
+
 ## Promote
 
 `ach-agent promote` prints the Agent CR for `agent.yaml` and `deploy.yaml` (beside it, or `--deploy <file>`),

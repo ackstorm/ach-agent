@@ -47,7 +47,7 @@ spec:
     baseUrl: https://hub.example.com
     environment: CHANGE_ME
     keyFrom: {tokenExchange: {identity: CHANGE_ME}}
-    model: {name: smart, api: openai}
+    model: {name: CHANGE_ME, api: openai}
   prompt:
     system: {type: ach, ach: agent-ticket-classifier}
   channels:

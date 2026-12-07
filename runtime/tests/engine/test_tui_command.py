@@ -14,4 +14,3 @@ async def test_tui_command_is_none_until_the_session_is_started(tmp_path) -> Non
     assert command.program == [OPENCODE_BIN]
     assert command.args == ["--server", "http://127.0.0.1:41000", "--session", "ses_1"]
     assert command.env == {"OPENCODE_SERVER_PASSWORD": "pw"}
-    assert command.clean_env is False

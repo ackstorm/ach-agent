@@ -1052,7 +1052,7 @@ class OpenCodeEngine:
             return None
         return TuiCommand(
             program=[OPENCODE_BIN], args=["--server", session.url, "--session", session.sid],
-            env={"OPENCODE_SERVER_PASSWORD": session.password}, clean_env=False,
+            env={"OPENCODE_SERVER_PASSWORD": session.password},
         )
 
     async def close(self) -> None:

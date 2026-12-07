@@ -78,6 +78,7 @@ async def run_control(
     facade_host: str | None = None,
     host_api: bool = True,
     assembly: Any = assemble,
+    start_sources: bool = True,
 ) -> None:
     configure_logging()
     try:
@@ -182,7 +183,8 @@ async def run_control(
                 recoveries.append(asyncio.create_task(ingress.state.a2a_bridges[name].recover(store)))
         for store in getattr(ingress.state, "openai_stores", {}).values():
             recoveries.append(asyncio.create_task(store.prune()))
-        sources.extend(await _start_channel_sources(config, control))
+        if start_sources:
+            sources.extend(await _start_channel_sources(config, control))
         ingress.state.ready = True
         shutdown_task = asyncio.create_task(shutdown_requested.wait())
         done, _ = await asyncio.wait([*tasks, shutdown_task], return_when=asyncio.FIRST_COMPLETED)

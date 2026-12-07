@@ -716,3 +716,20 @@ func TestCheckExitCodes(t *testing.T) {
 		t.Errorf("control key: %v", err)
 	}
 }
+
+// Render never reads spec.dev: a manifest with a dev block has the cluster's configVersion.
+func TestDevDoesNotChangeConfigVersion(t *testing.T) {
+	p, a := minimalFixture()
+	plain, _, err := Render(ResolveProfile(p, a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Spec.Dev = &v1.DevSpec{Skills: []v1.DevSkill{{Name: "s", Path: "./s"}}, Standalone: &v1.DevStandaloneSpec{Model: &v1.StandaloneModelSpec{Name: "other", API: "openai", BaseURL: "http://localhost:1/v1"}}}
+	withDev, _, err := Render(ResolveProfile(p, a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.ConfigVersion != withDev.ConfigVersion {
+		t.Fatalf("configVersion %s != %s", plain.ConfigVersion, withDev.ConfigVersion)
+	}
+}

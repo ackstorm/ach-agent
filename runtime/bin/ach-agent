@@ -1,70 +1,97 @@
 #!/bin/sh
-# Run an agent manifest locally: harness and engine in the runtime image, the current
+# Run an Agent CR locally: harness and engine in the runtime image, the current
 # directory as the agent's workspace (same path inside the container), the engine's TUI attached
-# or, with --event, one request answered on stdout. `promote` prints the agent's Agent CR.
+# or, with --event, one request answered on stdout.
 set -eu
 
 usage() {
   cat >&2 <<'USAGE'
-usage: ach-agent run [--config <agent.yaml>] [--event <text|@file>]
-       ach-agent promote [--config <agent.yaml>] [--deploy <deploy.yaml>] [--init]
---config defaults to ./agent.yaml, --deploy to deploy.yaml beside it.
---init writes a deploy.yaml skeleton to fill in instead of printing the Agent CR.
+usage: ach-agent run --tui|--ui|--event <text|@file> [--config <agent-cr.yaml>] [--port N] [--dev-port N]
+       ach-agent init [--config <agent-cr.yaml>]
+--config defaults to ./agent.yaml.
+init writes a first Agent CR (never over an existing file); replace every CHANGE_ME.
+A run publishes its channels on 127.0.0.1:--port (8080) and dev calls on --dev-port (8090);
+--ui serves a page there that drives the channels (with --tui too, or alone until Ctrl-C).
 USAGE
   exit 2
 }
 cmd=${1:-}
-case "$cmd" in run|promote) shift ;; *) usage ;; esac
+case "$cmd" in run|init) shift ;; *) usage ;; esac
 config=agent.yaml
 event=""
-deploy=""
-init=""
+tui=""
+ui=""
+port=8080
+devport=8090
 while [ $# -gt 0 ]; do
   case "$cmd:$1" in
     *:--config) [ $# -ge 2 ] || usage; config=$2; shift 2 ;;
+    run:--tui) tui=1; shift ;;
+    run:--ui) ui=1; shift ;;
+    run:--port) [ $# -ge 2 ] || usage; port=$2; shift 2 ;;
+    run:--dev-port) [ $# -ge 2 ] || usage; devport=$2; shift 2 ;;
     run:--event) [ $# -ge 2 ] && [ -n "$2" ] || usage; event=$2; shift 2 ;;
-    promote:--deploy) [ $# -ge 2 ] || usage; deploy=$2; shift 2 ;;
-    promote:--init) init=1; shift ;;
     *) echo "ach-agent: unknown argument: $1" >&2; usage ;;
   esac
 done
+if [ "$cmd" = init ]; then
+  [ ! -e "$config" ] || { echo "ach-agent: $config already exists" >&2; exit 2; }
+  cat > "$config" <<'MANIFEST'
+apiVersion: ach-agent.ackstorm.ai/v1alpha1
+kind: Agent
+metadata: {name: ticket-classifier}
+spec:
+  profileRef: {name: default}
+  capabilityServer: ach
+  ach:
+    baseUrl: https://hub.example.com
+    environment: CHANGE_ME
+    keyFrom: {tokenExchange: {identity: CHANGE_ME}}
+    model: {name: CHANGE_ME, api: openai}
+  prompt:
+    system: {type: ach, ach: agent-ticket-classifier}
+  channels:
+    - name: webhook
+      type: webhook
+      source: generic
+      routing: {workspaceKey: "ticket:{{ payload.ticket_id }}", sessionKey: "ticket:{{ payload.ticket_id }}"}
+      prompt: "Review this: {{ payload | json }}"
+      webhook:
+        auth: {type: header_token, header: x-webhook-token, secretRef: {name: classifier-webhook, key: secret}}
+
+  dev:
+    ach:
+      profile: default                   # ach-cli profile: my identity and Hub URL
+      environment: CHANGE_ME
+    prompt:
+      system: {type: file, file: ./AGENTS.md}
+MANIFEST
+  [ -e "$(dirname "$config")/AGENTS.md" ] || echo "You are a ticket classifier." > "$(dirname "$config")/AGENTS.md"
+  echo "ach-agent: wrote $config; replace every CHANGE_ME, then: ach-agent run --tui" >&2
+  exit 0
+fi
 [ -f "$config" ] || { echo "ach-agent: no such file: $config" >&2; exit 2; }
 dir=$(cd "$(dirname "$config")" && pwd)
 file=$(basename "$config")
 image=${ACH_AGENT_IMAGE:-ghcr.io/ackstorm/ach-agent-local:latest}
 
-if [ "$cmd" = promote ]; then
-  deploy=${deploy:-$dir/deploy.yaml}
-  if [ -n "$init" ]; then
-    [ ! -e "$deploy" ] || { echo "ach-agent: $deploy already exists" >&2; exit 2; }
-    info=$(docker run --rm -v "$dir:/agent:ro" "$image" inspect --config "/agent/$file") || exit 2
-    profile=$(printf '%s\n' "$info" | sed -n 2p)
-    url=""
-    if [ "$(printf '%s\n' "$info" | sed -n 1p)" = ach ] && command -v ach-cli >/dev/null 2>&1; then
-      url=$(ach-cli profile show ${profile:+"$profile"} 2>/dev/null | awk '$1 == "URL" { print $2 }') || url=""
-    fi
-    out=$(docker run --rm -v "$dir:/agent:ro" "$image" promote --init --config "/agent/$file" ${url:+--base-url "$url"}) || exit 1
-    printf '%s\n' "$out" > "$deploy"
-    echo "ach-agent: wrote $deploy; replace every CHANGE_ME, then: ach-agent promote | kubectl apply -f -" >&2
-    exit 0
-  fi
-  [ -f "$deploy" ] || { echo "ach-agent: no such file: $deploy (ach-agent promote --init writes one)" >&2; exit 2; }
-  ddir=$(cd "$(dirname "$deploy")" && pwd)
-  exec docker run --rm -v "$dir:/agent:ro" -v "$ddir:/deploy:ro" "$image" \
-    promote --config "/agent/$file" --deploy "/deploy/$(basename "$deploy")" --name "$(basename "$dir")"
-fi
-
 case "$event" in @*) event=$(cat -- "${event#@}") || exit 2; [ -n "$event" ] || usage ;; esac
 # / and /tmp would cover the container's own /tmp/ach-run state when mounted at the same path.
 case "$PWD" in /|/tmp) echo "ach-agent: refusing to use $PWD as the workspace" >&2; exit 2 ;; esac
 
-# Line 1: ach|standalone, line 2: ach.profile (may be empty), then the env names headers read.
-info=$(docker run --rm -v "$dir:/agent:ro" "$image" inspect --config "/agent/$file") || exit 2
+[ -z "$ui" ] || [ -z "$event" ] || { echo "ach-agent: --ui and --event do not go together" >&2; usage; }
+# The operator image renders it. Line 1: ach|standalone, 2: ach profile (may be empty),
+# 3: the shell variables to pass, 4: the runtime config as JSON (handed over in ACH_AGENT_RENDER).
+[ -n "$tui$ui$event" ] || { echo "ach-agent: a run needs --tui, --ui or --event" >&2; usage; }
+op=${ACH_AGENT_OPERATOR_IMAGE:-ghcr.io/ackstorm/ach-agent-operator:latest}
+info=$(docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/agent:ro" "$op" render --dev -f "/agent/$file") || exit 2
 mode=$(printf '%s\n' "$info" | sed -n 1p)
 profile=$(printf '%s\n' "$info" | sed -n 2p)
-set --  # docker -e flags; every variable is passed by name, so no value is on a command line
-for name in $(printf '%s\n' "$info" | sed -n '3,$p'); do set -- "$@" -e "$name"; done
-
+[ "$mode" != ach ] || [ -n "$profile" ] || echo "ach-agent: WARN no dev.ach.profile; ach-cli's default profile" >&2
+names=$(printf '%s\n' "$info" | sed -n 3p)
+ACH_AGENT_RENDER=$(printf '%s\n' "$info" | sed -n 4p); export ACH_AGENT_RENDER
+set -- -e ACH_AGENT_RENDER
+for name in $names; do set -- "$@" -e "$name"; done
 if [ "$mode" = ach ]; then
   # ACH_URL + ACH_KEY both set (CI) win; otherwise both come from the manifest's ach-cli profile.
   if [ -z "${ACH_URL:-}" ] || [ -z "${ACH_KEY:-}" ]; then
@@ -88,8 +115,15 @@ fi
 
 # host.docker.internal reaches a model served on this machine (Docker Desktop has it built in).
 # --event runs with no TTY (CI); the TUI needs one.
-if [ -n "$event" ]; then tty=""; else tty="-it"; fi
+notui=""  # the page alone: no TUI, so no TTY
+if [ -n "$ui" ] && [ -z "$tui" ]; then notui=1; fi
+if [ -n "$event" ] || [ -n "$notui" ]; then tty=""; else tty="-it"; fi
+if [ -z "$event" ]; then
+  set -- "$@" -p "127.0.0.1:$port:8080" -p "127.0.0.1:$devport:8090"
+  echo "ach-agent: channels on http://127.0.0.1:$port, dev calls on http://127.0.0.1:$devport" >&2
+  [ -z "$ui" ] || echo "ach-agent: page on http://127.0.0.1:$devport/" >&2
+fi
 exec docker run --rm $tty --user "$(id -u):$(id -g)" "$@" --add-host=host.docker.internal:host-gateway \
   -v "$PWD:$PWD" -w "$PWD" -v "$dir:/agent:ro" "$image" \
-  run --config "/agent/$file" --workspace "$PWD" --name "$(basename "$dir")" --data-dir /tmp/ach-run \
-  ${event:+"--event=$event"}
+  run --config "/agent/$file" --workspace "$PWD" --data-dir /tmp/ach-run \
+  ${event:+"--event=$event"} ${ui:+--ui} ${notui:+--no-tui}

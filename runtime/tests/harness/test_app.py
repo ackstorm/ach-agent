@@ -190,6 +190,19 @@ async def test_generic_webhook_over_rate_limit_is_429(generic_app) -> None:
     await admission.close()
 
 
+async def test_generic_webhook_routing_failure_says_why(generic_app) -> None:
+    app, admission = generic_app
+    app.state.ready = True
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://control") as client:
+        response = await client.post("/channels/hook/events", headers={"x-request-id": "d1"},
+                                     json={"hi": "yes"})
+    assert response.status_code == 422
+    assert response.json()["detail"].startswith("invalid webhook event: routing.sessionKey: ")
+    assert admission.queued_total == 0
+    await admission.close()
+
+
 class _Journal:
     def __init__(self) -> None:
         self.records: list[str] = []

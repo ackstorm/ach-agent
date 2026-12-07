@@ -776,6 +776,57 @@ type AgentSpec struct {
 	// Expose controls reachability. Omit for a fully private agent.
 	// +optional
 	Expose *ExposeSpec `json:"expose,omitempty"`
+	// Dev is read only by `operator render --dev` (a local run): the cluster ignores it.
+	// +optional
+	Dev *DevSpec `json:"dev,omitempty"`
+}
+
+// DevSpec is what a local run lays over the Agent. Nothing in the cluster reads it.
+type DevSpec struct {
+	// +optional
+	Ach *DevAchSpec `json:"ach,omitempty"`
+	// +optional
+	Standalone *DevStandaloneSpec `json:"standalone,omitempty"`
+	// +optional
+	Prompt *DevPromptSpec `json:"prompt,omitempty"`
+	// +optional
+	Skills []DevSkill `json:"skills,omitempty"`
+}
+
+// DevAchSpec replaces the ACH settings of a local run.
+type DevAchSpec struct {
+	// Profile is the ACH profile the local run hydrates.
+	// +optional
+	Profile string `json:"profile,omitempty"`
+	// +optional
+	Environment string `json:"environment,omitempty"`
+	// +optional
+	Model *AchModelSpec `json:"model,omitempty"`
+}
+
+// DevStandaloneSpec replaces the standalone settings of a local run.
+type DevStandaloneSpec struct {
+	// +optional
+	Model *StandaloneModelSpec `json:"model,omitempty"`
+}
+
+// DevPromptSpec is the system prompt of a local run.
+type DevPromptSpec struct {
+	// +kubebuilder:validation:Required
+	System DevSystemPrompt `json:"system"`
+}
+
+// DevSystemPrompt is a prompt file, relative to the manifest.
+type DevSystemPrompt struct {
+	// +kubebuilder:validation:Enum=file
+	Type string `json:"type"`
+	File string `json:"file"`
+}
+
+// DevSkill is a skill directory, relative to the manifest.
+type DevSkill struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
 }
 
 // AgentStatus is the observed state.

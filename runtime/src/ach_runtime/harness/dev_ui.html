@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ach-agent dev page</title>
+<style>
+:root {
+  --bg: #eaf0f1; --surface: #ffffff; --ink: #14272b; --muted: #52666b; --line: #cbd7da;
+  --accent: #0b6b78; --accent-ink: #ffffff; --ok: #1c7447; --warn: #8f5400; --bad: #b3261e; --run: #2553c4;
+  --ui: system-ui, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e191c; --surface: #16252a; --ink: #e3eef0; --muted: #9ab0b5; --line: #2c4046;
+    --accent: #62c6d3; --accent-ink: #05252a; --ok: #62d09a; --warn: #e8b45c; --bad: #f28d83; --run: #93b3ff;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px 16px; background: var(--bg); color: var(--ink); font: 400 16px/1.5 var(--ui); }
+.page { max-width: 1240px; margin-inline: auto; display: flex; flex-direction: column; gap: 24px; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 1.5rem; line-height: 1.2; }
+h3 { font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+code, pre, .mono { font-family: var(--mono); font-size: .8125rem; }
+pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hint { font-size: .875rem; color: var(--muted); }
+.bench { display: grid; grid-template-columns: minmax(0, 210px) minmax(0, 1.15fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+.col { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+@media (max-width: 1000px) { .bench { grid-template-columns: minmax(0, 1fr); } }
+#channels { display: flex; flex-direction: column; gap: 8px; }
+#channels button { text-align: left; background: transparent; color: var(--ink); border: 1px solid var(--line);
+  padding: 8px 12px; cursor: pointer; display: flex; flex-direction: column; font: inherit; min-width: 0; }
+#channels button:hover { border-color: var(--accent); }
+#channels button[aria-current="true"] { background: var(--surface); border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+#channels .n { font: 600 .875rem/1.3 var(--mono); overflow-wrap: anywhere; }
+#channels .t { font-size: .8125rem; color: var(--muted); }
+.panel { background: var(--surface); border: 1px solid var(--line); padding: 16px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.call { font: 600 .875rem/1.4 var(--mono); overflow-wrap: anywhere; }
+.call span { color: var(--accent); }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field label { font-size: .875rem; font-weight: 500; }
+textarea, input[type="text"] { width: 100%; background: var(--bg); color: var(--ink); border: 1px solid var(--line);
+  padding: 8px 12px; font: 400 .8125rem/1.5 var(--mono); border-radius: 0; }
+textarea { resize: vertical; min-height: 9rem; }
+.err { color: var(--bad); font-size: .875rem; overflow-wrap: anywhere; }
+.err:empty { display: none; }
+.row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+button.go { background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent); padding: 8px 16px;
+  font: 700 .9375rem/1.3 var(--ui); cursor: pointer; }
+button.go:hover { filter: brightness(1.1); }
+.status { font-size: .875rem; color: var(--muted); overflow-wrap: anywhere; flex: 1 1 200px; }
+.thread { display: flex; flex-direction: column; gap: 8px; }
+.msg { padding: 8px 12px; border: 1px solid var(--line); max-width: 88%; overflow-wrap: anywhere; white-space: pre-wrap; font-size: .9375rem; }
+.msg.me { align-self: flex-end; background: var(--bg); }
+.runs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.run { background: var(--surface); border: 1px solid var(--line); min-width: 0; }
+.run summary { cursor: pointer; padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.run .who { font: 600 .8125rem/1.3 var(--mono); overflow-wrap: anywhere; }
+.pill { font: 600 .6875rem/1 var(--mono); text-transform: uppercase; padding: 4px 6px; border: 1px solid currentColor; }
+.pill.running { color: var(--run); } .pill.completed { color: var(--ok); }
+.pill.failed, .pill.cancelled { color: var(--bad); }
+.run dl { margin: 0; padding: 0 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+.run dt { font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.run dd { margin: 0; overflow-wrap: anywhere; font-size: .9375rem; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>ach-agent dev page</h1>
+  <p class="hint">Every call goes through the real ingress, so auth, routing and the prompt template are the ones a deployed agent uses. All events run in turn in the one session.</p>
+  <div class="bench">
+    <nav class="col" aria-label="Channels"><h3>Channels</h3><div id="channels"></div></nav>
+    <main class="col"><h3>Send an event</h3><div class="panel" id="form"></div></main>
+    <section class="col" aria-label="Runs"><h3>Runs</h3><ol class="runs" id="runs"></ol></section>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+const state = { channels: [], current: null, forms: {}, threads: {}, status: "", open: new Set(), context: uuid() };
+
+const call = (path, opts) => fetch(path, opts).then(async (r) => ({ ok: r.ok, status: r.status, text: await r.text() }));
+const post = (path, body, headers) => call(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
+const current = () => state.channels.find((c) => c.name === state.current);
+const form = (c) => (state.forms[c.name] ||= { headers: "", body: "{\n  \n}", text: "", authValue: c.authValue });
+
+function renderChannels() {
+  $("channels").innerHTML = state.channels.map((c) =>
+    `<button type="button" data-ch="${esc(c.name)}" aria-current="${c.name === state.current}">
+       <span class="n">${esc(c.name)}</span><span class="t">${esc(c.type)}${c.source ? " · " + esc(c.source) : ""}</span></button>`).join("")
+    || '<p class="hint">No channels.</p>';
+}
+
+function authField(c, f) {
+  if (!c.authHeader) return "";
+  return `<div class="field"><label for="f-auth">${esc(c.authHeader)} <span class="hint">${c.sign ? "secret (signs the body)" : c.authValue ? "generated for this run" : "your secret: type its value"}</span></label>
+    <input type="text" id="f-auth" value="${esc(f.authValue)}" autocomplete="off"></div>`;
+}
+
+function renderForm() {
+  const c = current();
+  if (!c) { $("form").innerHTML = '<p class="hint">Pick a channel.</p>'; return; }
+  const f = form(c), status = `<div class="row"><button type="button" class="go" id="send">%L</button><span class="status" id="status" aria-live="polite">${esc(state.status)}</span></div>`;
+  let h;
+  if (c.type === "webhook") {
+    h = `<p class="call"><span>POST</span> /channels/${esc(c.name)}/events</p>${authField(c, f)}
+      <p class="hint">A fresh idempotency-key is sent every time, so a repeat is a new run.</p>
+      <div class="field"><label for="f-headers">Other headers, one per line (name: value)</label><textarea id="f-headers" style="min-height:4rem">${esc(f.headers)}</textarea></div>
+      <div class="field"><label for="f-body">Body (JSON)</label><textarea id="f-body">${esc(f.body)}</textarea></div>
+      <span class="err" id="f-err" role="alert"></span>` + status.replace("%L", "Send event");
+  } else if (c.type === "a2a" || c.type === "openai") {
+    const path = c.type === "a2a" ? `/a2a/${c.name}/` : `/openai/${c.name}/v1/chat/completions`;
+    const t = (state.threads[c.name] ||= []).map((m) => `<div class="msg ${m.me ? "me" : ""}">${esc(m.text)}</div>`).join("");
+    h = `<p class="call"><span>POST</span> ${esc(path)}</p>${authField(c, f)}
+      <div class="thread">${t || '<p class="hint">No messages yet.</p>'}</div>
+      <div class="field"><label for="f-text">Message</label><input type="text" id="f-text" value="${esc(f.text)}"></div>
+      <span class="err" id="f-err" role="alert"></span>` + status.replace("%L", "Send message");
+  } else if (c.type === "cron") {
+    h = `<p class="call"><span>POST</span> /cron/${esc(c.name)}</p>
+      <p class="hint">The schedule does not tick in a dev run. The channel runs when you ask, with the time of the call as its tick.</p>
+      <span class="err" id="f-err" role="alert"></span>` + status.replace("%L", "Run now");
+  } else {
+    h = `<p class="call"><span>POST</span> /queue/${esc(c.name)}</p>
+      <p class="hint">No consumer runs in a dev run. Submit the message fields here.</p>
+      <div class="field"><label for="f-body">Message fields (JSON)</label><textarea id="f-body">${esc(f.body)}</textarea></div>
+      <span class="err" id="f-err" role="alert"></span>` + status.replace("%L", "Submit message");
+  }
+  $("form").innerHTML = h;
+}
+
+function keep() {  // typed values survive a re-render
+  const c = current(); if (!c) return;
+  const f = form(c);
+  for (const [id, key] of [["f-auth", "authValue"], ["f-headers", "headers"], ["f-body", "body"], ["f-text", "text"]])
+    if ($(id)) f[key] = $(id).value;
+}
+
+async function send() {
+  keep();
+  const c = current(), f = form(c), err = $("f-err");
+  err.textContent = "";
+  const fail = (m) => { err.textContent = m; };
+  const authHeaders = c.authHeader && f.authValue && !c.sign
+    ? { [c.authHeader]: c.authScheme ? c.authScheme + " " + f.authValue : f.authValue } : {};
+  if (c.sign && f.authValue) {  // hmac: sha256=<hex HMAC-SHA256 of the body>, as the runtime verifies it
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", enc.encode(f.authValue), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = await crypto.subtle.sign("HMAC", key, enc.encode(f.body));
+    authHeaders[c.authHeader] = "sha256=" + [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  let r;
+  if (c.type === "webhook" || c.type === "queue") {
+    try { JSON.parse(f.body); } catch (e) { return fail("The body is not valid JSON: " + e.message); }
+    if (c.type === "queue") r = await post(`/queue/${c.name}`, f.body);
+    else {
+      const extra = {};
+      for (const line of f.headers.split("\n")) { const i = line.indexOf(":"); if (i > 0) extra[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
+      r = await post(`/ingress/channels/${c.name}/events`, f.body, { ...extra, ...authHeaders, "idempotency-key": uuid() });
+    }
+  } else if (c.type === "cron") {
+    r = await post(`/cron/${c.name}`, "{}");
+  } else {
+    const text = f.text.trim(); if (!text) return fail("Write a message first.");
+    const thread = state.threads[c.name];
+    if (c.type === "a2a") {
+      r = await post(`/ingress/a2a/${c.name}/`, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "SendMessage", params: { message: {
+        messageId: uuid(), contextId: state.context, role: "ROLE_USER", parts: [{ text }] } } }), { ...authHeaders, "a2a-version": "1.0" });
+    } else {
+      const messages = [...thread.map((m) => ({ role: m.me ? "user" : "assistant", content: m.text })), { role: "user", content: text }];
+      r = await post(`/ingress/openai/${c.name}/v1/chat/completions`, JSON.stringify({ model: "agent", messages }), authHeaders);
+    }
+    if (r.ok) {
+      thread.push({ me: true, text });
+      f.text = "";
+      let reply = "";
+      try {
+        const j = JSON.parse(r.text);
+        reply = c.type === "openai" ? j.choices[0].message.content : (j.error ? j.error.message : "Accepted: the reply is in the runs list.");
+      } catch (e) { reply = r.text; }
+      thread.push({ text: reply });
+    }
+  }
+  state.status = `${r.status} ${r.ok ? "accepted" : "rejected"}${r.text ? ": " + r.text.slice(0, 300) : ""}`;
+  renderForm(); poll();
+}
+
+function renderRuns(runs) {
+  $("runs").innerHTML = runs.map((r) => {
+    const rows = [];
+    rows.push(`<dt>Rendered keys</dt><dd class="mono">workspace ${esc(r.workspaceKey)} · session ${esc(r.sessionKey)}</dd>`);
+    if (r.text) rows.push(`<dt>Reply</dt><dd>${esc(r.text)}</dd>`);
+    if (r.error) rows.push(`<dt>Error</dt><dd>${esc(r.error)}</dd>`);
+    if (r.delivery) rows.push(`<dt>Delivery <small>(not sent in dev)</small></dt><dd class="mono">POST ${esc(r.delivery.url)}\n${esc(JSON.stringify(r.delivery.body, null, 2))}</dd>`);
+    return `<li><details class="run" data-id="${esc(r.invocation_id)}" ${state.open.has(r.invocation_id) ? "open" : ""}><summary>
+      <span class="pill ${esc(r.state)}">${esc(r.state)}</span><span class="who">${esc(r.channel)}</span>
+      <span class="hint mono">${esc((r.acceptedAt || "").slice(11, 19))}</span></summary><dl>${rows.join("")}</dl></details></li>`;
+  }).join("") || '<p class="hint">No runs yet.</p>';
+}
+
+let polling = false;
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try { renderRuns(JSON.parse((await call("/runs")).text)); } catch (e) { /* the next tick retries */ }
+  polling = false;
+}
+
+document.addEventListener("click", (e) => {
+  const ch = e.target.closest("[data-ch]");
+  if (ch) { keep(); state.current = ch.dataset.ch; state.status = ""; renderChannels(); renderForm(); }
+  if (e.target.id === "send") send();
+});
+document.addEventListener("toggle", (e) => {
+  const d = e.target.closest && e.target.closest("[data-id]");
+  if (d) d.open ? state.open.add(d.dataset.id) : state.open.delete(d.dataset.id);
+}, true);
+document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "f-text") send(); });
+
+(async () => {
+  state.channels = JSON.parse((await call("/channels")).text);
+  state.current = state.channels.length ? state.channels[0].name : null;
+  renderChannels(); renderForm(); poll();
+  setInterval(poll, 2000);
+})();
+</script>
+</body>
+</html>

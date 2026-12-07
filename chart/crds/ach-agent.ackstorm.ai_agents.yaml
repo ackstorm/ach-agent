@@ -665,6 +665,195 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              dev:
+                description: 'Dev is read only by `operator render --dev` (a local
+                  run): the cluster ignores it.'
+                properties:
+                  ach:
+                    description: DevAchSpec replaces the ACH settings of a local run.
+                    properties:
+                      environment:
+                        type: string
+                      model:
+                        description: AchModelSpec selects the ACH-served model.
+                        properties:
+                          api:
+                            default: openai
+                            description: API is the wire format of the ACH model route.
+                            enum:
+                            - openai
+                            - anthropic
+                            - gemini
+                            type: string
+                          limits:
+                            description: Limits overrides the context and output windows
+                              ACH reports for the model.
+                            properties:
+                              context:
+                                format: int64
+                                minimum: 1
+                                type: integer
+                              output:
+                                format: int64
+                                minimum: 1
+                                type: integer
+                            required:
+                            - context
+                            - output
+                            type: object
+                          name:
+                            minLength: 1
+                            type: string
+                          params:
+                            x-kubernetes-preserve-unknown-fields: true
+                          thinking:
+                            description: |-
+                              ThinkingSpec is the normalized reasoning intent each engine translates for itself
+                              (pi: models.json reasoning + --thinking; opencode: per-call providerOptions).
+                            properties:
+                              effort:
+                                type: string
+                              enabled:
+                                type: boolean
+                            type: object
+                        required:
+                        - name
+                        type: object
+                      profile:
+                        description: Profile is the ACH profile the local run hydrates.
+                        type: string
+                    type: object
+                  prompt:
+                    description: DevPromptSpec is the system prompt of a local run.
+                    properties:
+                      system:
+                        description: DevSystemPrompt is a prompt file, relative to
+                          the manifest.
+                        properties:
+                          file:
+                            type: string
+                          type:
+                            enum:
+                            - file
+                            type: string
+                        required:
+                        - file
+                        - type
+                        type: object
+                    required:
+                    - system
+                    type: object
+                  skills:
+                    items:
+                      description: DevSkill is a skill directory, relative to the
+                        manifest.
+                      properties:
+                        name:
+                          type: string
+                        path:
+                          type: string
+                      required:
+                      - name
+                      - path
+                      type: object
+                    type: array
+                  standalone:
+                    description: DevStandaloneSpec replaces the standalone settings
+                      of a local run.
+                    properties:
+                      model:
+                        description: |-
+                          StandaloneModelSpec is the model endpoint of a standalone Agent. Every header is stated by
+                          the user; there are no defaults per api.
+                        properties:
+                          api:
+                            description: API is the wire format of the endpoint.
+                            enum:
+                            - openai
+                            - anthropic
+                            - gemini
+                            type: string
+                          baseUrl:
+                            minLength: 1
+                            pattern: ^https?://[^/\s]+
+                            type: string
+                          headers:
+                            additionalProperties:
+                              description: 'HeaderValue is one HTTP header value:
+                                a Secret key or a literal.'
+                              properties:
+                                secretKeyRef:
+                                  description: SecretKeyRef identifies a key in a
+                                    same-namespace Secret.
+                                  properties:
+                                    key:
+                                      description: Key is the data key inside the
+                                        Secret.
+                                      minLength: 1
+                                      type: string
+                                    name:
+                                      description: Name is the Kubernetes Secret name.
+                                      minLength: 1
+                                      type: string
+                                  required:
+                                  - key
+                                  - name
+                                  type: object
+                                value:
+                                  type: string
+                              type: object
+                              x-kubernetes-validations:
+                              - message: exactly one of secretKeyRef or value must
+                                  be set
+                                rule: has(self.secretKeyRef) != has(self.value)
+                            description: |-
+                              Headers are sent to the endpoint by the control pod; the sandbox never sees them. Header
+                              names are case-insensitive and unique; host, content-length, transfer-encoding,
+                              connection, traceparent, tracestate, x-litellm-session-id, x-litellm-trace-id,
+                              x-ach-* and langfuse_* are reserved (rejected when the Agent is rendered).
+                            maxProperties: 64
+                            type: object
+                          limits:
+                            description: |-
+                              ModelLimitsSpec states the model's context and output windows when the endpoint does not
+                              advertise them.
+                            properties:
+                              context:
+                                format: int64
+                                minimum: 1
+                                type: integer
+                              output:
+                                format: int64
+                                minimum: 1
+                                type: integer
+                            required:
+                            - context
+                            - output
+                            type: object
+                          name:
+                            minLength: 1
+                            type: string
+                          params:
+                            description: Params is an open, unvalidated dict splatted
+                              to the model client.
+                            x-kubernetes-preserve-unknown-fields: true
+                          thinking:
+                            description: |-
+                              ThinkingSpec is the normalized reasoning intent each engine translates for itself
+                              (pi: models.json reasoning + --thinking; opencode: per-call providerOptions).
+                            properties:
+                              effort:
+                                type: string
+                              enabled:
+                                type: boolean
+                            type: object
+                        required:
+                        - api
+                        - baseUrl
+                        - name
+                        type: object
+                    type: object
+                type: object
               engine:
                 description: |-
                   EngineSpec is the harness-local engine block (config: engine.*): the engine type and its

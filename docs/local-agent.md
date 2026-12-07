@@ -61,8 +61,8 @@ request reaches the agent as a webhook message, not through an A2A channel. `lim
 ## From an Agent CR
 
 `ach-agent init` writes a first Agent CR to `./agent.yaml` (`--config <path>` picks another) and stops if the
-file exists. It runs no image. Replace the two `CHANGE_ME` values (`ach.environment` and the token-exchange
-`identity`) and the rest with your agent:
+file exists, and writes a one-line `AGENTS.md` beside it when there is none. It runs no image. Replace every
+`CHANGE_ME` (`ach.environment`, the token-exchange `identity`, `dev.ach.environment`) and the rest with your agent:
 
 ```yaml
 apiVersion: ach-agent.ackstorm.ai/v1alpha1
@@ -90,11 +90,9 @@ spec:
   dev:
     ach:
       profile: default                   # ach-cli profile: my identity and Hub URL
-      environment: agents-ticket-classifier-test
+      environment: CHANGE_ME
     prompt:
       system: {type: file, file: ./AGENTS.md}
-    skills:
-      - {name: triage, path: ./skills/triage}
 ```
 
 This is the manifest the cluster runs; `ach-agent run` reads it as it is and is always a dev run. Only `ach-agent run

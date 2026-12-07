@@ -91,8 +91,11 @@ def rendered_to_wire(doc: dict, base_dir: Path, environ: MutableMapping[str, str
     for alias, var in doc["secrets"].items():
         environ[alias] = environ[var]
     if file := doc.get("promptFile"):
-        wire["prompt"] = {**wire.get("prompt", {}), "system": {
-            "type": "text", "text": (base_dir / file).read_text(encoding="utf-8")}}
+        try:
+            text = (base_dir / file).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise RunError(f"dev.prompt.system.file: {exc}") from exc
+        wire["prompt"] = {**wire.get("prompt", {}), "system": {"type": "text", "text": text}}
     wire["channels"] = [copy.deepcopy(_TUI_CHANNEL)]
     wire.pop("infrastructure", None)  # make_agent_assembly sets the local facade
     wire.pop("configVersion", None)

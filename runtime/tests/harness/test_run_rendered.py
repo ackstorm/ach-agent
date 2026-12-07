@@ -46,6 +46,12 @@ def test_rendered_to_wire_names_an_unset_variable(tmp_path) -> None:
         rendered_to_wire(_doc(), tmp_path, {"ACH_URL": "https://ach.example", "ACH_KEY": "key-value-1"})
 
 
+def test_rendered_to_wire_names_a_missing_prompt_file(tmp_path) -> None:
+    environ = {"ACH_URL": "https://ach.example", "ACH_KEY": "key-value-1", "GITLAB_RW_TOKEN": "tok-value-1"}
+    with pytest.raises(RunError, match=r"dev\.prompt\.system\.file"):
+        rendered_to_wire(_doc(), tmp_path, environ)
+
+
 async def test_assemble_memory_off() -> None:
     wire = json.loads((FIXTURES / "standalone-runtime.json").read_text(encoding="utf-8"))
     wire["workspace"]["persistence"] = {"type": "none"}

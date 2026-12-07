@@ -11,7 +11,7 @@ usage: ach-agent run [--config <agent.yaml>] [--event <text|@file>]
        ach-agent init [--config <agent-cr.yaml>]
        ach-agent promote [--config <agent.yaml>] [--deploy <deploy.yaml>] [--init]
 --config defaults to ./agent.yaml, --deploy to deploy.yaml beside it.
-init writes a first Agent CR (never over an existing file); replace its two CHANGE_ME values.
+init writes a first Agent CR (never over an existing file); replace every CHANGE_ME.
 --init writes a deploy.yaml skeleton to fill in instead of printing the Agent CR.
 A file holding an Agent CR (kind: Agent) needs --tui or --event; promote takes agent.yaml only.
 USAGE
@@ -62,12 +62,11 @@ spec:
   dev:
     ach:
       profile: default                   # ach-cli profile: my identity and Hub URL
-      environment: agents-ticket-classifier-test
+      environment: CHANGE_ME
     prompt:
       system: {type: file, file: ./AGENTS.md}
-    skills:
-      - {name: triage, path: ./skills/triage}
 MANIFEST
+  [ -e "$(dirname "$config")/AGENTS.md" ] || echo "You are a ticket classifier." > "$(dirname "$config")/AGENTS.md"
   echo "ach-agent: wrote $config; replace every CHANGE_ME, then: ach-agent run --tui" >&2
   exit 0
 fi
@@ -112,6 +111,7 @@ if [ -n "$cr" ]; then
   info=$(docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/agent:ro" "$op" render --dev -f "/agent/$file") || exit 2
   mode=$(printf '%s\n' "$info" | sed -n 1p)
   profile=$(printf '%s\n' "$info" | sed -n 2p)
+  [ "$mode" != ach ] || [ -n "$profile" ] || echo "ach-agent: WARN no dev.ach.profile; ach-cli's default profile" >&2
   names=$(printf '%s\n' "$info" | sed -n 3p)
   ACH_AGENT_RENDER=$(printf '%s\n' "$info" | sed -n 4p); export ACH_AGENT_RENDER
   set -- -e ACH_AGENT_RENDER

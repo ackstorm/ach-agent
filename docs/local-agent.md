@@ -1,6 +1,6 @@
 # Local agent
 
-`ach-agent run` runs an agent from a short YAML manifest on your machine: the same harness, engine and
+`ach-agent run` runs an Agent CR (`kind: Agent`, with an optional `spec.dev` block) on your machine: the same harness, engine and
 capability (an ACH environment, or a standalone model and MCP servers) as the cluster, in one container,
 with no Kubernetes and no S3. The directory you launch
 it from is the agent's workspace, and the engine's TUI opens on its session.
@@ -15,7 +15,7 @@ install -m 0755 runtime/bin/ach-agent ~/.local/bin/ach-agent
 
 It runs `ghcr.io/ackstorm/ach-agent-local:latest`; set `ACH_AGENT_IMAGE` to use another image.
 
-An agent that needs tools the image lacks (Node, a browser) keeps a `Dockerfile` beside `agent.yaml`.
+An agent that needs tools the image lacks (Node, a browser) keeps a `Dockerfile` beside the Agent CR.
 `ach-agent run` builds it before every run, Docker's cache making an unchanged build take about a second,
 and runs the result. The Dockerfile must start from the runtime image it is given:
 
@@ -32,12 +32,12 @@ FROM ${ACH_AGENT_IMAGE}
    too, and a native-delivery plugin is skipped. The environment's instructions follow the agent's
    prompt, sorted by name; `filter.exclude.instructions` drops one by name.
 2. Get a credential for it: `ach-cli login`, or an `ek-` key in `ACH_KEY` (see Credentials).
-3. Write `agent.yaml` and, optionally, its prompt (`AGENTS.md`).
-4. `cd` into the directory the agent works on, then run `ach-agent run --config <path>/agent.yaml`. Without
+3. `ach-agent init` writes `agent.yaml`, an Agent CR, and its prompt (`AGENTS.md`).
+4. `cd` into the directory the agent works on, then run `ach-agent run --tui --config <path>/agent.yaml`. Without
    `--config` it reads `./agent.yaml`, which makes the agent's own directory its workspace.
-5. Iterate: edit the manifest or prompt, quit the TUI, run again.
+5. Iterate: edit the Agent CR or prompt, quit the TUI, run again.
 
-With `engine: {type: pi}` the TUI is the agent loop itself, so it opens once the warm-up turn has finished and the
+With `spec.engine.type: pi` the TUI is the agent loop itself, so it opens once the warm-up turn has finished and the
 harness has stopped its RPC process; it resumes the same session.
 
 The harness hydrates the environment at boot and warms the session with one turn before the TUI opens,
@@ -58,7 +58,7 @@ prints the agent's final reply on stdout and exits. It exits 0 when the run comp
 (the error and the log tail go to stderr), and 2 on a usage error. No TUI opens and no TTY is needed. The
 request reaches the agent as a webhook message, not through an A2A channel. `limits` apply.
 
-## From an Agent CR
+## The Agent CR
 
 `ach-agent init` writes a first Agent CR to `./agent.yaml` (`--config <path>` picks another) and stops if the
 file exists, and writes a one-line `AGENTS.md` beside it when there is none. It runs no image. Replace every
@@ -95,10 +95,10 @@ spec:
       system: {type: file, file: ./AGENTS.md}
 ```
 
-This is the manifest the cluster runs; `ach-agent run` reads it as it is and is always a dev run. Only `ach-agent run
+This is the Agent CR the cluster runs; `ach-agent run` reads it as it is and is always a dev run. Only `ach-agent run
 --tui`, `--ui` and `--event <text|@file>` take it. The launcher renders it with the operator image
 (`ghcr.io/ackstorm/ach-agent-operator:latest`, `ACH_AGENT_OPERATOR_IMAGE` overrides it), which checks the whole
-Agent and then starts the runtime image as above. A manifest with no `dev` block runs.
+Agent and then starts the runtime image as above. An Agent CR with no `dev` block runs.
 
 `spec.dev` is read only by a dev run, never holds a secret, and restarts nothing in the cluster:
 
@@ -108,7 +108,7 @@ Agent and then starts the runtime image as above. A manifest with no `dev` block
 | `dev.ach.environment` | Replaces `ach.environment`. |
 | `dev.ach.model` | Replaces `ach.model` whole. |
 | `dev.standalone.model` | Replaces `standalone.model` whole. |
-| `dev.prompt.system` | Replaces `prompt.system`: `type: file` only, the path relative to the manifest. |
+| `dev.prompt.system` | Replaces `prompt.system`: `type: file` only, the path relative to the Agent CR file. |
 | `dev.skills[]` (`name`, `path`) | Adds skill folders; one replaces a skill of the same name. |
 
 A Secret is read from the shell: key `K` of Secret `S` is the variable `<S>_<K>`, upper case, anything outside
@@ -121,7 +121,7 @@ A dev run prints two warnings:
 - `WARN memory not loaded in a dev run`: `memory` is off.
 
 Workspace persistence and artifacts are off, there is one workspace and one session, `sandbox` and `expose` are
-not applied, and the engine is opencode only. Check the manifest against the cluster with
+not applied, and the engine is opencode only. Check the Agent CR against the cluster with
 `kubectl apply --dry-run=server -f agent.yaml` before deploying.
 
 ### Channels, ports and the page
@@ -155,166 +155,17 @@ type it in the page.
 | routing | Rendered and shown on the run, not used. |
 | session | Every event, whatever its channel, runs in turn in the TUI's one session. |
 
-## Promote
+## Skills, tools and limits
 
-`ach-agent promote` prints the Agent CR for `agent.yaml` and `deploy.yaml` (beside it, or `--deploy <file>`),
-so `ach-agent promote | kubectl apply -f -` deploys it. `deploy.yaml` holds what only production has: the
-namespace, the identity the agent runs as, its channels and the Secrets they read. `ach-agent promote --init`
-writes a first one: `baseUrl` from the manifest's ach-cli profile, an `openai` channel, commented examples of
-the other channel types, and `CHANGE_ME` for each decision left; `promote` refuses the file until none is left.
-A full one:
-
-```yaml
-metadata: {namespace: achagents}       # metadata.name defaults to the agent's directory name
-secretName: agent-finops               # Secret with every {env: NAME} header value, under key NAME
-spec:                                  # any Agent CR spec field
-  profileRef: {name: default}
-  ach:
-    baseUrl: https://hub.example
-    keyFrom: {tokenExchange: {identity: <service identity>}}
-  channels: [...]
-```
-
-`promote` copies `agent.yaml` as written, under `spec`, with `ach.environment`, `model` and `mcpServers`
-under `spec.ach` and `capabilityServer: ach` set. A manifest with no `ach:` gets `model`, `mcpServers` and `skills`
-under `spec.standalone` and `capabilityServer: standalone`, and needs no `spec.ach` in `deploy.yaml`. It
-drops `ach.profile`, turns each `{env: NAME}` header into a `secretKeyRef`, and inlines a `prompt.system`
-file as text. It copies the lifecycle moments of `hooks` to `spec.hooks` and leaves `hooks.runStart` out: in
-the CR it belongs on a channel, so set it on the channel in `deploy.yaml`. A field set in both files is an error. No environment variable is read, so no secret value
-is printed. Validate the result with `kubectl apply --dry-run=server -f -`, or without a cluster as
-[install.md](install.md#6-a-standalone-agent) shows.
-
-## Manifest
-
-With an `ach:` block the model and tools come from an ACH environment:
-
-```yaml
-ach:
-  profile: default             # optional: ach-cli profile (local only)
-  environment: support-prod    # required
-model:                         # required
-  name: gemini.gemini-flash-latest
-  api: gemini                  # openai | gemini | anthropic; default openai
-  thinking: {enabled: true, effort: medium}   # optional
-  limits: {context: 524288, output: 65536}    # optional: overrides the limits ACH reports
-  params: {temperature: 0.2}                  # optional
-mcpServers:                    # optional: added to the environment's MCP servers
-  - name: github
-    url: https://api.githubcopilot.com/mcp/
-    headers:
-      Authorization: {env: GITHUB_MCP_AUTH}   # export GITHUB_MCP_AUTH="Bearer …"
-prompt:                        # optional
-  system: {type: file, file: ./AGENTS.md}     # text | file | ach (+ achFile)
-  compose: append                             # append (default) | replace
-filter:                        # optional
-  include:
-    tools: [github.get_pull_request]   # <server>.<tool>
-  exclude:
-    mcpServers: [mcp-slack]
-    tools: [zoho_desk_delete_ticket]
-engine: {type: opencode, denyTools: [question]}   # optional
-hooks:                         # optional: the Agent CR's hooks, plus runStart for run's own channel
-  workspaceStart: {sandbox: {script: "npm ci"}}
-  runStart:
-    sandbox: {script: ./precheck.sh, stdout: prompt, "on": {"0": continue, "78": skip}}
-```
-
-Without `ach:` the agent is standalone: it calls the model endpoint directly and has only the
-`mcpServers` and `skills` listed, with no hydration (no prompts or artifacts from an environment):
-
-```yaml
-model:
-  name: claude-sonnet-5-5
-  api: anthropic
-  baseUrl: https://api.anthropic.com/v1        # required without ach
-  headers:
-    x-api-key: {env: ANTHROPIC_API_KEY}
-  limits: {context: 200000, output: 64000}     # optional: enables size-based compaction
-mcpServers:
-  - name: github
-    url: https://api.githubcopilot.com/mcp/
-    headers: {Authorization: {env: GITHUB_MCP_AUTH}}
-prompt: {system: {type: text, text: You review pull requests.}}
-filter: {exclude: {tools: [delete_repository]}}
-skills:
-  - name: toolkit
-    type: gitlab
-    repo: platform/toolkit
-    ref: v1.4.0                              # optional: the default branch, read at start
-    baseUrl: https://gitlab.example.com      # optional: a self-hosted instance
-    headers: {PRIVATE-TOKEN: {env: GITLAB_SKILLS_TOKEN}}
-```
-
-Each `skills` entry is one `.tar.gz` archive. Every directory in it with a `SKILL.md` is a skill and is
-copied whole (references, scripts, subdirectories) to `skills/<directory name>/`; a skill's own directory
-is not searched for nested skills. A `SKILL.md` at the root of a `gitlab`, `github` or `bitbucket` archive
-installs as `skills/<entry name>/`. Skills load once, when the agent starts, so an entry without `ref`
-follows the default branch at the next start. A failed download, an archive with no `SKILL.md` or two
-skills with the same name stop the agent. `filter.exclude.skills` drops skills by name. `headers` go only
-to the archive host, not to a redirect target on another host.
-
-A skill you are still writing is a folder, with or without `ach:`:
-
-```yaml
-skills:
-  - {name: release-notes, type: dir, path: ./skills/release-notes}   # relative to the manifest
-```
-
-The folder must hold a `SKILL.md`; it is copied to `skills/<name>/` at the start of every run, so an
-edit shows at the next `ach-agent run`, and it replaces a skill of the same name from the environment
-or an archive. Every engine loads it the same way. `type: dir` takes only `name` and `path`, and
-`promote` leaves it out of the Agent CR: in production the skill comes from the environment or an
-archive.
-
-| `type` | Archive URL built | Usual header |
-|---|---|---|
-| `url` (default) | `url` as written | any |
-| `gitlab` | `<baseUrl or https://gitlab.com>/api/v4/projects/<repo>/repository/archive.tar.gz?sha=<ref>` | `PRIVATE-TOKEN` |
-| `github` | `<baseUrl or https://api.github.com>/repos/<repo>/tarball/<ref>` | `Authorization: Bearer ...` |
-| `bitbucket` | `https://bitbucket.org/<repo>/get/<ref or HEAD>.tar.gz` (Cloud; use `url` for a server) | `Authorization: Bearer ...` |
+A skill you are still writing is a folder: `dev.skills` takes `{name, path}` entries, `path` relative to the
+Agent CR file. The folder must hold a `SKILL.md`; it is copied to `skills/<name>/` at the start of every run, so
+an edit shows at the next `ach-agent run`, and it replaces a skill of the same name from the environment. Every
+engine loads it the same way. `dev.skills` takes only `name` and `path`, and never reaches the cluster.
 
 A model served on your machine (Ollama, vLLM, LM Studio) is reachable from the container as
-`host.docker.internal`:
+`host.docker.internal`, e.g. `baseUrl: "http://host.docker.internal:11434/v1"` in `standalone.model`.
 
-```yaml
-model: {name: qwen3-coder, api: openai, baseUrl: "http://host.docker.internal:11434/v1",
-        limits: {context: 32000, output: 8000}}
-```
-
-| Field | Required | Default | Becomes |
-|---|---|---|---|
-| `ach.profile` | no | ach-cli's default profile | the Hub URL and credential, read on the host |
-| `ach.environment` | with `ach` | | `capability.ach.environment` |
-| `model` | yes | | `capability.ach.model` (`name`, `api`, `params`, `thinking`, `limits`) or `capability.standalone.model` (also `baseUrl`, `headers`) |
-| `mcpServers` (`name`, `url`, `headers`) | no | none | `capability.ach.mcpServers` or `capability.standalone.mcpServers` |
-| `skills` (`name`, `type`, `url` or `repo`, `ref`, `baseUrl`, `headers`) | no, standalone only | none | `capability.standalone.skills` |
-| `skills` with `type: dir` (`name`, `path`) | no | none | nothing: local runs only |
-| `prompt.system` (`type`: `text`, `file`, `ach`) | no | none | `prompt.system`; a file is read and sent as text |
-| `prompt.compose` | no | `append` | `prompt.compose` |
-| `filter.include` (`tools`) | no | nothing | `capability.filter.include` |
-| `filter.exclude` (`mcpServers`, `tools`, `skills`, `instructions`) | no | nothing | `capability.filter.exclude` |
-| `engine.type` (`opencode` or `pi`) | no | `opencode` | `engine.type` |
-| `engine.denyTools` | no | none | `engine.denyTools` |
-| `limits` (any wire `limits` key, e.g. `maxSteps`, `maxInvocationSeconds`) | no | `maxSteps: 50`, `maxInvocationSeconds: 600` | `limits` |
-
-Every field has the Agent CR's name and shape, so `promote` copies it. `model.api` is the runtime's
-`model.type`. A `prompt.system` file is relative to the manifest; in the Agent CR a `file` is a path the
-runtime reads, so `run` and `promote` send it as text. `limits.maxStallSeconds` is a runtime limit with
-no Agent CR field: `run` takes it, the cluster rejects it in a promoted CR.
-
-`filter.include.tools` entries are `<server>.<tool>`. A server with entries exposes only those tools,
-a server with none exposes all, and `filter.exclude` wins over `include`. An entry for a server the
-agent does not route stops the agent at start.
-
-A header is `{env: NAME}` (a secret read from your shell) or `{value: …}` (a literal). The value of
-`NAME` is sent as is, so an `Authorization` header needs its `Bearer ` prefix inside the variable. With
-`ach:`, an extra MCP server is never sent the ACH credential, and a name the environment already has is
-an error at start.
-
-`model.limits` sets the context and output window the engine compacts against. With `ach:` it
-wins over the limits ACH reports for the model; set it only when the model's real window differs.
-
-`engine.denyTools` hides native engine tools from the model. With opencode a name is a permission action:
+`spec.engine.denyTools` hides native engine tools from the model. With opencode a name is a permission action:
 `read`, `edit`, `glob`, `grep`, `shell`, `webfetch`, `websearch`, `question`, `skill`, `browser`
 (`opencode debug agents` prints the ones in use). The shell is `shell`: `bash` matches nothing there, and
 opencode names are not checked. Subagents are always denied with opencode, and pi has none. With pi the names are `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`,
@@ -322,22 +173,16 @@ opencode names are not checked. Subagents are always denied with opencode, and p
 boundary: `bash` reaches what a denied tool would. With opencode, `execute` (Code Mode) is always denied, so
 MCP tools are called directly.
 
-Unknown keys are an error. Paths resolve relative to the manifest. Compaction and timeouts are
-internal defaults of `run`. `limits.maxSteps` caps the engine steps of one turn: at the cap opencode
-disables tools and the turn ends without a reply (pi: see Engines), so a long task (a report, a multi-deck edit) needs
-a higher value, e.g. `limits: {maxSteps: 400, maxInvocationSeconds: 3600}`. There are no channels:
-paste what a channel would send into the TUI.
+Compaction and timeouts are internal defaults of `run`. `limits.maxSteps` caps the engine steps of one turn: at
+the cap opencode disables tools and the turn ends without a reply (pi: see Engines), so a long task needs a
+higher value, e.g. `limits: {maxSteps: 400, maxInvocationSeconds: 3600}`.
 
-`hooks` takes the lifecycle moments of the Agent CR and `runStart: {control, sandbox}`. That runStart
-applies to `run`'s own channel: the warm-up turn, `--event`, and nothing typed in the TUI. Each field
-works as in [install.md](install.md#hooks). Both places run in the one container. A `control` hook gets
-only the runtime's `ACH_*` variables: the manifest has no `env` and no `sandbox.forwardEnv`. Integer
-`"on"` keys are read as strings, and a bare `on:` is read as `"on"`. A warm-up turn that a hook answers
-or skips leaves no session, so `run` prints that and exits 0 without a TUI.
+A `runStart` hook applies to the warm-up turn and `--event` runs, and to nothing typed in the TUI; a warm-up
+turn that a hook answers or skips leaves no session, so `run` prints that and exits 0 without a TUI.
 
 ## Engines
 
-`engine.type: opencode` (default) and `engine.type: pi` run the same manifest. pi is PiG, a Go build of the pi coding
+`engine.type: opencode` (default) and `engine.type: pi` run the same Agent CR. pi is PiG, a Go build of the pi coding
 agent, shipped as `/opt/pi/pig` in the `ghcr.io/ackstorm/ach-agent-execution-pi:<version>` image (181 MB
 against 368 MB for `execution`). With `engine.type: pi` the TUI is the engine itself, so it opens only after the
 warm-up turn, resumes the same session, and takes over from the harness.
@@ -369,14 +214,14 @@ pi loads no extensions beyond its built-in MCP client, and MCP traffic goes thro
 
 ## Credentials
 
-With `ach:`:
+With `capabilityServer: ach`:
 
 - `ACH_URL` and `ACH_KEY` both set in the environment (CI): used as they are, ach-cli is not called.
-- Otherwise the script reads `ach.profile` from the manifest and takes the Hub URL from
+- Otherwise the script reads `dev.ach.profile` from the Agent CR and takes the Hub URL from
   `ach-cli profile show <profile>` and the credential from `ach-cli token --profile <profile>`.
 
-Standalone manifests need neither ach-cli nor `ACH_*`. In both modes every `{env: NAME}` a header names
-must be set in your shell; `run` stops at start and lists any that are not.
+A standalone Agent CR needs neither ach-cli nor `ACH_*`. In both modes every Secret variable it reads must be
+set in your shell; `run` stops at start and lists any that are not.
 
 Credentials reach the container by variable name only; their values never appear on a command line,
 and the TUI process does not get them.
@@ -399,5 +244,5 @@ warning. There is no token refresh.
 - Files are kept between runs; the conversation starts fresh each run.
 - `.ach-state/` in the workspace holds the hydrated skills, prompts and artifacts. Add it to
   `.gitignore`.
-- The agent can change or delete any file in the directory, including the manifest and prompt when
+- The agent can change or delete any file in the directory, including the Agent CR and prompt when
   they live there. Run it from a working directory, never from `$HOME`.

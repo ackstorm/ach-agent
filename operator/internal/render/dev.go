@@ -12,7 +12,7 @@ import (
 	v1 "github.com/ackstorm/ach-agent/operator/api/v1alpha1"
 )
 
-// LocalProfile is the profile a dev run uses: run's defaults (runtime manifest.py _DEFAULTS).
+// LocalProfile is the profile a dev run uses: run's local defaults.
 func LocalProfile() v1.AgentProfile {
 	return v1.AgentProfile{
 		Spec: v1.AgentProfileSpec{

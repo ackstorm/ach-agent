@@ -29,25 +29,13 @@ def _parser() -> argparse.ArgumentParser:
     agent.add_argument("--host", default="0.0.0.0")
     agent.add_argument("--port", type=int, default=8080)
     agent.add_argument("--data-dir", type=Path, default=Path("/var/lib/ach-runtime"))
-    run = commands.add_parser("run", help="run a manifest-defined agent locally with the TUI attached")
-    run.add_argument("--config", type=Path, required=True, help="the agent.yaml manifest")
+    run = commands.add_parser("run", help="run an Agent CR locally with the TUI attached")
+    run.add_argument("--config", type=Path, required=True, help="the Agent CR file")
     run.add_argument("--workspace", type=Path, default=Path.cwd(), help="the agent's working directory (default: cwd)")
-    run.add_argument("--name", default=None, help="agent name (default: the manifest's directory name)")
     run.add_argument("--data-dir", type=Path, default=Path("/tmp/ach-run"))
     run.add_argument("--event", default=None, help="run this one request instead of opening the TUI")
     run.add_argument("--ui", action="store_true", help="serve the dev page (an Agent CR)")
     run.add_argument("--no-tui", action="store_true", help="with --ui: no TUI and no warm-up turn")
-    inspect = commands.add_parser(
-        "inspect", help="print, one per line: the mode (ach|standalone), ach.profile (empty if unset), "
-                        "then the env names the manifest's headers read")
-    inspect.add_argument("--config", type=Path, required=True, help="the agent.yaml manifest")
-    promote = commands.add_parser("promote", help="print the Agent CR for an agent.yaml and its deploy.yaml")
-    promote.add_argument("--config", type=Path, required=True, help="the agent.yaml manifest")
-    mode = promote.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--deploy", type=Path, help="the deploy.yaml file")
-    mode.add_argument("--init", action="store_true", help="print a deploy.yaml skeleton instead")
-    promote.add_argument("--base-url", default=None, help="with --init: ACH's base URL")
-    promote.add_argument("--name", default=None, help="agent name (default: the manifest's directory name)")
     return parser
 
 
@@ -81,7 +69,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         log_path = args.data_dir / "run.log"
         try:
             return asyncio.run(run_local(
-                args.config, workspace=args.workspace, name=args.name, data_dir=args.data_dir, log_path=log_path,
+                args.config, workspace=args.workspace, data_dir=args.data_dir, log_path=log_path,
                 event_text=args.event, ui=args.ui, with_tui=not args.no_tui,
             ))
         except (ConfigError, HydrationError, ManifestError, RunError) as exc:
@@ -91,30 +79,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             if log_path.is_file():
                 print("ach-agent: last log lines:", file=sys.stderr)
                 print(*log_path.read_text(errors="replace").splitlines()[-20:], sep="\n", file=sys.stderr)
-            return 1
-    elif args.command == "inspect":
-        from ach_runtime.manifest import ManifestError, load_manifest, secret_env_names
-
-        try:
-            manifest = load_manifest(args.config)
-        except ManifestError as exc:
-            print(f"ach-agent: {exc}", file=sys.stderr)
-            return 2
-        print("standalone" if manifest.ach is None else "ach")
-        print((manifest.ach and manifest.ach.profile) or "")
-        for name in secret_env_names(manifest):
-            print(name)
-    elif args.command == "promote":
-        from ach_runtime.manifest import ManifestError
-        from ach_runtime.promote import PromoteError, deploy_skeleton, promote
-
-        try:
-            if args.init:
-                sys.stdout.write(deploy_skeleton(args.config, base_url=args.base_url))
-            else:
-                sys.stdout.write(promote(args.config, args.deploy, name=args.name or args.config.resolve().parent.name))
-        except (ManifestError, PromoteError) as exc:
-            print(f"ach-agent: {exc}", file=sys.stderr)
             return 1
     return 0
 

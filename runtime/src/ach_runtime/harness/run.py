@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The `run` role: a manifest-defined agent in one process, with the engine's TUI attached, or
+"""The `run` role: an Agent CR in one process, with the engine's TUI attached, or
 answering one `--event` request on stdout.
 
 Single-unit topology (see harness/agent.py): not for production. The workspace is the
@@ -17,7 +17,6 @@ import logging
 import os
 import secrets
 import signal
-import socket
 import time
 import uuid
 from collections.abc import MutableMapping, Sequence
@@ -39,13 +38,14 @@ from ach_runtime.config.canonical import compute_config_version
 from ach_runtime.config.schema import parse_config
 from ach_runtime.manifest import (
     _TUI_CHANNEL, KEY_ENV, LOCAL_NAMESPACE, TUI_CHANNEL, TUI_SESSION, TUI_TOKEN_ENV, TUI_WORKSPACE, URL_ENV,
-    load_manifest, local_skill_dirs, manifest_to_wire, secret_env_names,
+    local_skill_dirs,
 )
 
 log = logging.getLogger(__name__)
 
 STARTUP_TIMEOUT_SECONDS = 180  # hydration + first engine start
 SHUTDOWN_TIMEOUT_SECONDS = 60
+INGRESS_PORT = 8080  # the launcher publishes it on the host
 DEV_PORT = 8090
 WARMUP_PROMPT = "A developer attached a local terminal to this session. Reply with one word: ready."
 
@@ -75,12 +75,6 @@ def _outcome_error(outcome: asyncio.Future[Any]) -> str:
         return str(exc) or type(exc).__name__
     status = outcome.result()
     return getattr(status, "error", None) or f"state {getattr(status, 'state', 'unknown')}"
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def rendered_to_wire(
@@ -150,7 +144,7 @@ async def _reply(ticket: Any, control: asyncio.Task[None], stdout: int) -> int:
 
 
 async def run_local(
-    manifest_path: Path, *, workspace: Path, name: str | None = None, data_dir: Path,
+    manifest_path: Path, *, workspace: Path, data_dir: Path,
     tui: Sequence[str] | None = None, log_path: Path | None = None, event_text: str | None = None,
     ui: bool = False, with_tui: bool = True,
     **assembly_kwargs: Any,
@@ -158,37 +152,25 @@ async def run_local(
     """Run the agent with its TUI attached. With `event_text`, the request replaces the warm-up turn,
     no TUI starts, and the final reply is written to stdout. `ui` serves the dev page; without `with_tui`
     there is no TUI and no warm-up turn, and the run lasts until SIGINT/SIGTERM."""
-    if ui and not os.environ.get("ACH_AGENT_RENDER"):
-        raise RunError("--ui needs an Agent CR")
+    if not (rendered := os.environ.get("ACH_AGENT_RENDER")):
+        raise RunError("ach-agent run: start it with the ach-agent launcher")
     generated: dict[str, str] = {}
     base_dir = manifest_path.resolve().parent
     notes: list[str] = []
-    if rendered := os.environ.get("ACH_AGENT_RENDER"):
-        doc = json.loads(rendered)
-        if doc["config"]["capability"]["server"] == "ach" and (not os.environ.get(KEY_ENV) or not os.environ.get(URL_ENV)):
-            raise RunError(f"no ACH credential: set {URL_ENV} and {KEY_ENV} or run `ach-cli login`")
-        wire = rendered_to_wire(doc, base_dir, os.environ, notes, generated)
-        name = wire["agent"]["name"]
-        local_skills = local_skill_dirs([{"type": "dir", **s} for s in doc.get("skills", [])], base_dir)
-        assembly_kwargs["memory_off"] = True
-        hidden = set(doc["secrets"]) | set(doc["secrets"].values())
-        notes.append("WARN profile not loaded; local defaults used")
-        if event_text is None and with_tui:
-            notes += ["NOTE text typed in the TUI while an event runs joins that run",
-                      "NOTE an event waiting behind a typed turn is charged that turn's time"]
-        if "memory" in wire:
-            notes.append("WARN memory not loaded in a dev run")
-    else:
-        manifest = load_manifest(manifest_path)
-        base_url = os.environ.get(URL_ENV)
-        if manifest.ach is not None and (not os.environ.get(KEY_ENV) or not base_url):
-            raise RunError(f"no ACH credential: set {URL_ENV} and {KEY_ENV} or run `ach-cli login`")
-        if missing := [env for env in secret_env_names(manifest) if not os.environ.get(env)]:
-            raise RunError(f"the manifest's headers read unset variables: {', '.join(missing)}")
-        name = name or base_dir.name
-        wire = manifest_to_wire(manifest, base_dir=base_dir, name=name, base_url=base_url)
-        local_skills = local_skill_dirs(manifest.skills, base_dir)
-        hidden = set(secret_env_names(manifest))
+    doc = json.loads(rendered)
+    if doc["config"]["capability"]["server"] == "ach" and (not os.environ.get(KEY_ENV) or not os.environ.get(URL_ENV)):
+        raise RunError(f"no ACH credential: set {URL_ENV} and {KEY_ENV} or run `ach-cli login`")
+    wire = rendered_to_wire(doc, base_dir, os.environ, notes, generated)
+    name = wire["agent"]["name"]
+    local_skills = local_skill_dirs([{"type": "dir", **s} for s in doc.get("skills", [])], base_dir)
+    assembly_kwargs["memory_off"] = True
+    hidden = set(doc["secrets"]) | set(doc["secrets"].values())
+    notes.append("WARN profile not loaded; local defaults used")
+    if event_text is None and with_tui:
+        notes += ["NOTE text typed in the TUI while an event runs joins that run",
+                  "NOTE an event waiting behind a typed turn is charged that turn's time"]
+    if "memory" in wire:
+        notes.append("WARN memory not loaded in a dev run")
     data_dir.mkdir(parents=True, exist_ok=True)
     config_path = data_dir / "config.json"
     config_path.write_text(json.dumps(wire), encoding="utf-8")
@@ -217,7 +199,6 @@ async def run_local(
         for note in notes:
             say(note)
         log.warning(SINGLE_UNIT_WARNING)
-        port = 8080 if rendered else _free_port()
         inner = make_agent_assembly(
             data_dir, LocalRoutingTransport(), created, workspace_dir=workspace, **assembly_kwargs
         )
@@ -225,23 +206,21 @@ async def run_local(
         async def assembly(config):
             controls.append(control := await inner(config))
             control.local_skills = local_skills
-            if rendered:
-                control.single_session = True
-                force_one_session(control, runs)
-                targets = {c.name: (c.delivery.url, {}) for c in config.channels if c.delivery is not None}
-                await control.result_delivery.close()
-                control.result_delivery = ShownDelivery(targets, runs)
+            control.single_session = True
+            force_one_session(control, runs)
+            targets = {c.name: (c.delivery.url, {}) for c in config.channels if c.delivery is not None}
+            await control.result_delivery.close()
+            control.result_delivery = ShownDelivery(targets, runs)
             return control
 
-        # Rendered path: listen like the prod control; the launcher publishes the ports on the host's loopback.
-        bind = {"host": "0.0.0.0", "ingress_port": 8080, "facade_host": "127.0.0.1"} if rendered else {
-            "host": "127.0.0.1", "ingress_port": port, "facade_host": "127.0.0.1"}  # noqa: S104
+        # Listen like the prod control; the launcher publishes the ports on the host's loopback.
+        bind = {"host": "0.0.0.0", "ingress_port": INGRESS_PORT, "facade_host": "127.0.0.1"}  # noqa: S104
         task = asyncio.create_task(run_control(
             config_path, facade_port=AGENT_FACADE_PORT, host_api=False, assembly=assembly,
-            start_sources=not rendered, **bind,
+            start_sources=False, **bind,
         ))
         deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
-        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=10) as client:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{INGRESS_PORT}", timeout=10) as client:
 
             async def ready() -> bool:
                 try:
@@ -250,7 +229,7 @@ async def run_local(
                     return False
 
             await _wait(ready, "the harness to be ready", task, deadline)
-        if rendered and event_text is None:
+        if event_text is None:
             dev = dev_server(dev_app(controls[0], runs, ui=ui, generated=generated), DEV_PORT)
             dev_task = asyncio.create_task(dev.serve())
 

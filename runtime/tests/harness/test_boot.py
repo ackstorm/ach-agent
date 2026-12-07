@@ -628,8 +628,9 @@ async def test_recovered_boot_failure_keeps_ingress_closed(tmp_path: Path, monke
             await asyncio.gather(task, return_exceptions=True)
 
 
+@pytest.mark.parametrize("start_sources", [True, False])
 async def test_all_channel_sources_start_after_discovery_and_stop_before_drain(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, start_sources: bool
 ) -> None:
     import asyncio
     import sys
@@ -741,7 +742,11 @@ async def test_all_channel_sources_start_after_discovery_and_stop_before_drain(
     async def assemble(_config):
         return control
 
-    await boot.run_control(config_path, host_api=False, assembly=assemble)
+    await boot.run_control(config_path, host_api=False, assembly=assemble, start_sources=start_sources)
+    if not start_sources:  # a dev run fires cron and queue events by hand
+        assert not [e for e in events if "instance" in e or e.startswith(("start-", "stop-"))]
+        assert events.index("lifecycle-start") < events.index("listener-stop-8081") < events.index("control-close")
+        return
     assert events.count("cron-instance") == 1
     assert events.count("queue-instance-jobs") == 1
     assert events.count("queue-instance-jobs-secondary") == 1

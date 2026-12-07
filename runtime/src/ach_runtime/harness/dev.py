@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Dev-only helpers of `ach-agent run` on an Agent CR: every channel feeds the one TUI session,
+results are shown instead of delivered, and cron/queue events are fired by hand on the dev port."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from ach_runtime.channels.event import Event
+from ach_runtime.channels.routing import RoutingError, route
+from ach_runtime.harness.admission import AdmissionTicket
+from ach_runtime.harness.result_delivery import ResultDelivery
+from ach_runtime.manifest import TUI_CHANNEL, TUI_SESSION, TUI_WORKSPACE
+
+log = logging.getLogger(__name__)
+
+
+class DevRuns(dict):
+    """invocation_id -> what the dev port reports about that run, in acceptance order."""
+
+
+def _settle(run: dict[str, Any], done: Any) -> None:
+    if done.cancelled():
+        run.update(state="cancelled", error="cancelled")
+    elif (exc := done.exception()) is not None:
+        run.update(state="failed", error=str(exc) or type(exc).__name__)
+    else:
+        status = done.result()
+        result = getattr(status, "result", None)
+        text = result.get("text") if isinstance(result, dict) else None
+        run.update(state=getattr(status, "state", "failed"), text=text, error=getattr(status, "error", None))
+
+
+def force_one_session(control: Any, runs: DevRuns) -> None:
+    """Route every channel but the TUI's into the TUI's workspace and session, and record the runs."""
+    admission = control.admission
+    original = admission.admit
+
+    def admit(routed, *, rate_limited: bool = True):
+        if routed.channel == TUI_CHANNEL:
+            return original(routed, rate_limited=rate_limited)
+        forced = replace(routed, workspace_key=TUI_WORKSPACE, session_key=TUI_SESSION)
+        ticket = original(forced, rate_limited=rate_limited)
+        if isinstance(ticket, AdmissionTicket) and ticket.invocation_id not in runs:
+            log.warning("ach-agent: %s %s workspace=%s session=%s", routed.channel, ticket.invocation_id,
+                        routed.workspace_key, routed.session_key)
+            runs[ticket.invocation_id] = run = {
+                "invocation_id": ticket.invocation_id, "channel": routed.channel,
+                "workspaceKey": routed.workspace_key, "sessionKey": routed.session_key,
+                "state": "running", "text": None, "error": None, "delivery": None,
+                "acceptedAt": datetime.now(UTC).isoformat(),
+            }
+            ticket.completed.add_done_callback(lambda done: _settle(run, done))
+        return ticket
+
+    admission.admit = admit
+
+
+class ShownDelivery(ResultDelivery):
+    """A channel's `delivery` in a dev run: the body is kept for the dev port, nothing is sent."""
+
+    def __init__(self, targets: dict[str, tuple[str, dict[str, str]]], runs: DevRuns) -> None:
+        super().__init__(targets)
+        self._runs = runs
+
+    async def _post(self, channel: str, invocation_id: str, target: tuple[str, dict[str, str]],
+                    body: dict[str, Any]) -> None:
+        url = target[0]
+        if (run := self._runs.get(invocation_id)) is not None:
+            run["delivery"] = {"url": url, "body": body}
+        log.warning("ach-agent: delivery not sent: %s → %s", channel, url)
+
+
+def dev_app(control: Any, runs: DevRuns) -> FastAPI:
+    app = FastAPI()
+    channels = {channel.name: channel for channel in control.config.channels}
+
+    async def fire(name: str, kind: str, event_for) -> JSONResponse:
+        channel = channels.get(name)
+        if channel is None or channel.type != kind:
+            raise HTTPException(404, f"no {kind} channel named {name}")
+        try:
+            ticket = await control.admission.accept(route(event_for(channel), channel))
+        except RoutingError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return JSONResponse({"invocation_id": ticket.invocation_id}, status_code=202)
+
+    @app.post("/cron/{name}")
+    async def cron(name: str) -> JSONResponse:
+        tick = datetime.now(UTC).isoformat()  # as CronScheduler._fire builds it
+
+        def event_for(channel) -> Event:
+            return Event(event_id=f"{channel.name}:{tick}", channel=channel.name, type="cron", source="cron",
+                         payload={"scheduled_tick": tick}, context={"cron": {"scheduledTick": tick}})
+
+        return await fire(name, "cron", event_for)
+
+    @app.post("/queue/{name}")
+    async def queue(name: str, request: Request) -> JSONResponse:
+        try:
+            fields = await request.json()
+        except ValueError:
+            fields = None
+        if not isinstance(fields, dict):
+            raise HTTPException(400, "the body must be a JSON object")
+
+        def event_for(channel) -> Event:  # as QueueConsumer._handle_message builds it
+            return Event(event_id=uuid.uuid4().hex, channel=channel.name, type="queue", source="queue",
+                         payload=dict(fields))
+
+        return await fire(name, "queue", event_for)
+
+    @app.get("/runs")
+    async def list_runs() -> list[dict[str, Any]]:
+        return list(reversed(runs.values()))
+
+    @app.get("/runs/{invocation_id}")
+    async def get_run(invocation_id: str) -> dict[str, Any]:
+        if (run := runs.get(invocation_id)) is None:
+            raise HTTPException(404, "unknown run")
+        return run
+
+    return app
+
+
+class DevServer(uvicorn.Server):
+    @contextmanager
+    def capture_signals(self):
+        yield  # run_control owns SIGINT/SIGTERM
+
+
+def dev_server(app: FastAPI, port: int) -> DevServer:
+    return DevServer(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning"))  # noqa: S104

@@ -32,6 +32,7 @@ from ach_runtime.channels.openai import _retrieve
 from ach_runtime.execution.wire import RunStatus, ended_by_hook
 from ach_runtime.harness.agent import AGENT_FACADE_PORT, SINGLE_UNIT_WARNING, make_agent_assembly
 from ach_runtime.harness.boot import run_control
+from ach_runtime.harness.dev import DevRuns, ShownDelivery, dev_app, dev_server, force_one_session
 from ach_runtime.harness.local import LocalRoutingTransport, LocalSource
 from ach_runtime.harness.refs import session_ref, workspace_name, workspace_ref
 from ach_runtime.config.canonical import compute_config_version
@@ -45,6 +46,7 @@ log = logging.getLogger(__name__)
 
 STARTUP_TIMEOUT_SECONDS = 180  # hydration + first engine start
 SHUTDOWN_TIMEOUT_SECONDS = 60
+DEV_PORT = 8090
 WARMUP_PROMPT = "A developer attached a local terminal to this session. Reply with one word: ready."
 
 
@@ -81,22 +83,32 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def rendered_to_wire(doc: dict, base_dir: Path, environ: MutableMapping[str, str]) -> dict:
-    """The wire config for `operator render --dev`'s output: what only the host knows is added here."""
+def rendered_to_wire(
+    doc: dict, base_dir: Path, environ: MutableMapping[str, str], notes: list[str] | None = None,
+) -> dict:
+    """The wire config for `operator render --dev`'s output: what only the host knows is added here.
+    An `optional` alias whose variable is unset gets a random value, reported in `notes`."""
     wire = doc["config"]
     if wire["capability"]["server"] == "ach":
         wire["capability"]["ach"].update(baseUrl=environ[URL_ENV], key={"env": KEY_ENV})
-    if missing := sorted({var for var in doc["secrets"].values() if not environ.get(var)}):
+    optional = set(doc.get("optional", []))
+    required = {var for alias, var in doc["secrets"].items() if alias not in optional}
+    if missing := sorted(var for var in required if not environ.get(var)):
         raise RunError(f"unset variables: {', '.join(missing)}")
     for alias, var in doc["secrets"].items():
-        environ[alias] = environ[var]
+        if alias in optional and not environ.get(var):
+            environ[alias] = secrets.token_urlsafe(24)
+            if notes is not None:
+                notes.append(f"{var} unset; this run uses {environ[alias]}")
+        else:
+            environ[alias] = environ[var]
     if file := doc.get("promptFile"):
         try:
             text = (base_dir / file).read_text(encoding="utf-8")
         except OSError as exc:
             raise RunError(f"dev.prompt.system.file: {exc}") from exc
         wire["prompt"] = {**wire.get("prompt", {}), "system": {"type": "text", "text": text}}
-    wire["channels"] = [copy.deepcopy(_TUI_CHANNEL)]
+    wire["channels"] = [*wire.get("channels", []), copy.deepcopy(_TUI_CHANNEL)]
     wire.pop("infrastructure", None)  # make_agent_assembly sets the local facade
     wire.pop("configVersion", None)
     wire["configVersion"] = compute_config_version(wire)
@@ -147,12 +159,15 @@ async def run_local(
         doc = json.loads(rendered)
         if doc["config"]["capability"]["server"] == "ach" and (not os.environ.get(KEY_ENV) or not os.environ.get(URL_ENV)):
             raise RunError(f"no ACH credential: set {URL_ENV} and {KEY_ENV} or run `ach-cli login`")
-        wire = rendered_to_wire(doc, base_dir, os.environ)
+        wire = rendered_to_wire(doc, base_dir, os.environ, notes)
         name = wire["agent"]["name"]
         local_skills = local_skill_dirs([{"type": "dir", **s} for s in doc.get("skills", [])], base_dir)
         assembly_kwargs["memory_off"] = True
         hidden = set(doc["secrets"]) | set(doc["secrets"].values())
         notes.append("WARN profile not loaded; local defaults used")
+        if event_text is None:
+            notes += ["NOTE text typed in the TUI while an event runs joins that run",
+                      "NOTE an event waiting behind a typed turn is charged that turn's time"]
         if "memory" in wire:
             notes.append("WARN memory not loaded in a dev run")
     else:
@@ -177,6 +192,9 @@ async def run_local(
 
     created: list[LocalSource] = []
     controls: list[Any] = []
+    runs = DevRuns()
+    dev: Any = None
+    dev_task: asyncio.Task[None] | None = None
     task: asyncio.Task[None] | None = None
     proc: asyncio.subprocess.Process | None = None
     terminal = os.dup(2)
@@ -191,7 +209,7 @@ async def run_local(
         for note in notes:
             say(note)
         log.warning(SINGLE_UNIT_WARNING)
-        port = _free_port()
+        port = 8080 if rendered else _free_port()
         inner = make_agent_assembly(
             data_dir, LocalRoutingTransport(), created, workspace_dir=workspace, **assembly_kwargs
         )
@@ -199,11 +217,20 @@ async def run_local(
         async def assembly(config):
             controls.append(control := await inner(config))
             control.local_skills = local_skills
+            if rendered:
+                control.single_session = True
+                force_one_session(control, runs)
+                targets = {c.name: (c.delivery.url, {}) for c in config.channels if c.delivery is not None}
+                await control.result_delivery.close()
+                control.result_delivery = ShownDelivery(targets, runs)
             return control
 
+        # Rendered path: listen like the prod control; the launcher publishes the ports on the host's loopback.
+        bind = {"host": "0.0.0.0", "ingress_port": 8080, "facade_host": "127.0.0.1"} if rendered else {
+            "host": "127.0.0.1", "ingress_port": port, "facade_host": "127.0.0.1"}  # noqa: S104
         task = asyncio.create_task(run_control(
-            config_path, host="127.0.0.1", ingress_port=port,
-            facade_host="127.0.0.1", facade_port=AGENT_FACADE_PORT, host_api=False, assembly=assembly,
+            config_path, facade_port=AGENT_FACADE_PORT, host_api=False, assembly=assembly,
+            start_sources=not rendered, **bind,
         ))
         deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=10) as client:
@@ -215,6 +242,9 @@ async def run_local(
                     return False
 
             await _wait(ready, "the harness to be ready", task, deadline)
+        if rendered and event_text is None:
+            dev = dev_server(dev_app(controls[0], runs), DEV_PORT)
+            dev_task = asyncio.create_task(dev.serve())
 
         say(f"{name} ready; starting the session")
         event = Event(event_id=f"tui:{uuid.uuid4().hex}", channel=TUI_CHANNEL, type="webhook",
@@ -281,6 +311,9 @@ async def run_local(
                 await asyncio.wait_for(proc.wait(), 10)
             except TimeoutError:
                 proc.kill()
+        if dev is not None:
+            dev.should_exit = True
+            await asyncio.gather(dev_task, return_exceptions=True)
         if task is not None and not task.done():
             os.kill(os.getpid(), signal.SIGTERM)  # run_control owns SIGTERM: graceful drain
             try:

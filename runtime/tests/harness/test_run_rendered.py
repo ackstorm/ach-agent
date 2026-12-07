@@ -34,7 +34,7 @@ def test_rendered_to_wire(tmp_path) -> None:
     assert wire["capability"]["ach"]["key"] == {"env": "ACH_KEY"}
     assert environ["ACH_AGENT_MCP_GITLAB_H0"] == "tok-value-1"
     assert wire["prompt"]["system"] == {"type": "text", "text": "be brief"}
-    assert [c["name"] for c in wire["channels"]] == ["tui"]
+    assert [c["name"] for c in wire["channels"]] == [c["name"] for c in _doc()["config"]["channels"]] + ["tui"]
     assert "infrastructure" not in wire
     assert wire["configVersion"] == compute_config_version({k: v for k, v in wire.items() if k != "configVersion"})
     parse_config(copy.deepcopy(wire))
@@ -66,3 +66,37 @@ async def test_assemble_memory_off() -> None:
         assert "serper" not in json.dumps(control._catalog_for(endpoint), default=str)
     finally:
         await control.close()
+
+
+def _optional_doc() -> dict:
+    doc = _doc()
+    doc["secrets"]["ACH_SECRET_WEBHOOK_WEBHOOK"] = "CLASSIFIER_WEBHOOK_SECRET"
+    doc["optional"] = ["ACH_SECRET_WEBHOOK_WEBHOOK"]
+    return doc
+
+
+def test_rendered_to_wire_gives_an_unset_optional_variable_a_value(tmp_path) -> None:
+    (tmp_path / "AGENTS.md").write_text("x", encoding="utf-8")
+    environ = {"ACH_URL": "https://ach.example", "ACH_KEY": "key-value-1", "GITLAB_RW_TOKEN": "tok-value-1"}
+    notes: list[str] = []
+    rendered_to_wire(_optional_doc(), tmp_path, environ, notes)
+    value = environ["ACH_SECRET_WEBHOOK_WEBHOOK"]
+    assert len(value) >= 32
+    assert notes == [f"CLASSIFIER_WEBHOOK_SECRET unset; this run uses {value}"]
+
+
+def test_rendered_to_wire_keeps_a_set_optional_variable(tmp_path) -> None:
+    (tmp_path / "AGENTS.md").write_text("x", encoding="utf-8")
+    environ = {"ACH_URL": "https://ach.example", "ACH_KEY": "key-value-1", "GITLAB_RW_TOKEN": "tok-value-1",
+               "CLASSIFIER_WEBHOOK_SECRET": "mine-1"}
+    notes: list[str] = []
+    rendered_to_wire(_optional_doc(), tmp_path, environ, notes)
+    assert environ["ACH_SECRET_WEBHOOK_WEBHOOK"] == "mine-1"
+    assert notes == []
+
+
+def test_rendered_to_wire_still_requires_a_required_variable_beside_an_optional(tmp_path) -> None:
+    (tmp_path / "AGENTS.md").write_text("x", encoding="utf-8")
+    with pytest.raises(RunError, match="GITLAB_RW_TOKEN") as err:
+        rendered_to_wire(_optional_doc(), tmp_path, {"ACH_URL": "https://ach.example", "ACH_KEY": "key-value-1"})
+    assert "CLASSIFIER_WEBHOOK_SECRET" not in str(err.value)

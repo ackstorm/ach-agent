@@ -7,13 +7,14 @@ set -eu
 usage() {
   cat >&2 <<'USAGE'
 usage: ach-agent run [--config <agent.yaml>] [--event <text|@file>]
-       ach-agent run --tui [--config <agent.yaml|agent-cr.yaml>]
+       ach-agent run --tui [--config <agent.yaml|agent-cr.yaml>] [--port N] [--dev-port N]
        ach-agent init [--config <agent-cr.yaml>]
        ach-agent promote [--config <agent.yaml>] [--deploy <deploy.yaml>] [--init]
 --config defaults to ./agent.yaml, --deploy to deploy.yaml beside it.
 init writes a first Agent CR (never over an existing file); replace every CHANGE_ME.
 --init writes a deploy.yaml skeleton to fill in instead of printing the Agent CR.
 A file holding an Agent CR (kind: Agent) needs --tui or --event; promote takes agent.yaml only.
+An Agent CR run publishes its channels on 127.0.0.1:--port (8080) and dev calls on --dev-port (8090).
 USAGE
   exit 2
 }
@@ -24,10 +25,14 @@ event=""
 deploy=""
 init=""
 tui=""
+port=8080
+devport=8090
 while [ $# -gt 0 ]; do
   case "$cmd:$1" in
     *:--config) [ $# -ge 2 ] || usage; config=$2; shift 2 ;;
     run:--tui) tui=1; shift ;;
+    run:--port) [ $# -ge 2 ] || usage; port=$2; shift 2 ;;
+    run:--dev-port) [ $# -ge 2 ] || usage; devport=$2; shift 2 ;;
     run:--event) [ $# -ge 2 ] && [ -n "$2" ] || usage; event=$2; shift 2 ;;
     promote:--deploy) [ $# -ge 2 ] || usage; deploy=$2; shift 2 ;;
     promote:--init) init=1; shift ;;
@@ -149,6 +154,10 @@ fi
 # host.docker.internal reaches a model served on this machine (Docker Desktop has it built in).
 # --event runs with no TTY (CI); the TUI needs one.
 if [ -n "$event" ]; then tty=""; else tty="-it"; fi
+if [ -n "$cr" ] && [ -z "$event" ]; then
+  set -- "$@" -p "127.0.0.1:$port:8080" -p "127.0.0.1:$devport:8090"
+  echo "ach-agent: channels on http://127.0.0.1:$port, dev calls on http://127.0.0.1:$devport" >&2
+fi
 exec docker run --rm $tty --user "$(id -u):$(id -g)" "$@" --add-host=host.docker.internal:host-gateway \
   -v "$PWD:$PWD" -w "$PWD" -v "$dir:/agent:ro" "$image" \
   run --config "/agent/$file" --workspace "$PWD" --name "$(basename "$dir")" --data-dir /tmp/ach-run \

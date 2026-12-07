@@ -459,7 +459,7 @@ def build_openai_app(
         except RequestError as exc:
             return _fail(str(exc), exc.status)
         found = await store.take(parsed.messages[:-1])
-        continued = await _continues(control, found)
+        continued = found is not None and (control.single_session or await _continues(control, found))
         session_key = found.session_key if continued and found is not None else uuid.uuid4().hex
         payload: dict[str, Any] = {"text": prompt_text(parsed, continued=continued)}
         if parsed.attachments:

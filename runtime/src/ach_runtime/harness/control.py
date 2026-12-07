@@ -239,6 +239,8 @@ class Control:
     runs_outlive_control: bool = False
     lifecycle: Lifecycle | None = None
     result_delivery: ResultDelivery | None = None
+    # `ach-agent run` on an Agent CR: every channel shares the one session, so history is never replayed.
+    single_session: bool = False
     _private_env: dict[str, str] = field(default_factory=dict, repr=False)
     ach_key: KeySource | None = field(default=None, repr=False)
     _memory_auth: Any = field(default=None, repr=False)

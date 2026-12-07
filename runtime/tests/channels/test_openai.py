@@ -235,11 +235,12 @@ def _done(ticket, text: str, state: str = "completed") -> RunStatus:
 
 
 def _client(runner, *, files: bool = True, persistence: str = "none", storage=None,
-            monkeypatch) -> tuple[httpx.AsyncClient, SimpleNamespace]:
+            single_session: bool = False, monkeypatch) -> tuple[httpx.AsyncClient, SimpleNamespace]:
     monkeypatch.setenv("CHAT_KEY", KEY)
     channel = ChannelConfig.model_validate({"name": "chat", "type": "openai", "openai": {"auth": {"env": "CHAT_KEY"}}})
     endpoints = {"w": SimpleNamespace(ref=SimpleNamespace(workspace_ref=WORKSPACE), instance_id="pod-1")}
     control = SimpleNamespace(
+        single_session=single_session,
         config=SimpleNamespace(
             agent=SimpleNamespace(name="test-agent"), channels=[channel],
             artifacts=SimpleNamespace(max_artifact_bytes=1024),
@@ -317,6 +318,24 @@ async def test_completion_continues_the_session_with_the_last_message(monkeypatc
     assert first.json()["model"] == "x"
     assert second.json()["model"] == "test-agent"
     assert seen[1] == (seen[0][0], "two")
+
+
+async def test_single_session_continues_even_when_the_sandbox_instance_is_unknown(monkeypatch) -> None:
+    seen = []
+
+    async def runner(control, routed, ticket):
+        ticket.mark_started()
+        seen.append(routed.event.payload["text"])
+        return _done(ticket, f"reply-{len(seen)}")
+
+    client, control = _client(runner, single_session=True, monkeypatch=monkeypatch)
+    async with client:
+        await client.post("/openai/chat/v1/chat/completions", headers=AUTH,
+                          json={"model": "x", "messages": [_user("one")]})
+        control.endpoints.clear()  # a dev run's forced session has no stored instance to match
+        await client.post("/openai/chat/v1/chat/completions", headers=AUTH, json={"messages": [
+            _user("one"), {"role": "assistant", "content": "reply-1"}, _user("two")]})
+    assert seen[1] == "two"
 
 
 async def test_unknown_history_replays_in_a_new_session(monkeypatch) -> None:

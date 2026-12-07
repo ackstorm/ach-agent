@@ -111,6 +111,7 @@ case "$event" in @*) event=$(cat -- "${event#@}") || exit 2; [ -n "$event" ] || 
 # / and /tmp would cover the container's own /tmp/ach-run state when mounted at the same path.
 case "$PWD" in /|/tmp) echo "ach-agent: refusing to use $PWD as the workspace" >&2; exit 2 ;; esac
 
+[ -z "$ui" ] || [ -z "$event" ] || { echo "ach-agent: --ui and --event do not go together" >&2; usage; }
 [ -z "$ui" ] || [ -n "$cr" ] || { echo "ach-agent: --ui needs an Agent CR" >&2; usage; }
 if [ -n "$cr" ]; then
   # An Agent CR: the operator image renders it. Line 1: ach|standalone, 2: ach profile (may be empty),

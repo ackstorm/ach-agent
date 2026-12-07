@@ -136,12 +136,12 @@ template, and dev calls on `127.0.0.1:8090` (`--dev-port N`):
 | `POST /cron/<name>` | Runs the cron channel now, with the time of the call as its tick. |
 | `POST /queue/<name>` | Submits the JSON object body as a message of the queue channel. |
 | `GET /runs`, `GET /runs/<id>` | Every accepted run, newest first: channel, rendered keys, state, reply, delivery. |
-| `GET /channels` | The channels, their auth header and, only for a secret this run generated, its value. |
+| `GET /channels` | The channels, their auth header and scheme and, only for a secret this run generated, its value. |
 | `POST /ingress/<path>` | Forwards to the channels port, so the page needs no CORS. |
 
 `--ui` also serves a page at `http://127.0.0.1:8090/`: a form per channel (webhook headers and JSON body with a
 fresh `idempotency-key` per send, an A2A or OpenAI chat box, "run now" for cron, JSON for queue) and the runs,
-refreshed every 2 s. `--ui` alone starts no TUI and no warm-up turn and runs until Ctrl-C; `--ui --tui` does both.
+refreshed every 2 s. An `hmac` webhook is signed by the page (HMAC-SHA256 of the body in `x-hub-signature-256`). `POST /cron`, `/queue` and `/ingress` answer 415 unless the content type is `application/json`. `--ui` alone starts no TUI and no warm-up turn and runs until Ctrl-C; `--ui --tui` does both.
 
 A secret for inbound auth (webhook `secretRef`, A2A and OpenAI bearer) or for a delivery header that is unset in
 your shell gets a random value for the run; `run` prints it. A value you set is never shown by `GET /channels`:

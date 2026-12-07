@@ -19,7 +19,12 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from ach_runtime.channels.event import Event
 from ach_runtime.channels.routing import RoutingError, route
-from ach_runtime.harness.admission import AdmissionTicket
+from ach_runtime.harness.admission import (
+    AdmissionClosedError,
+    AdmissionQueueFullError,
+    AdmissionRateLimitedError,
+    AdmissionTicket,
+)
 from ach_runtime.harness.result_delivery import ResultDelivery
 from ach_runtime.manifest import TUI_CHANNEL, TUI_SESSION, TUI_WORKSPACE
 
@@ -86,19 +91,19 @@ INGRESS = "http://127.0.0.1:8080"  # the control's ingress port inside the conta
 _HOP = {"host", "content-length", "connection", "accept-encoding"}
 
 
-def _auth(channel: Any, generated: dict[str, str]) -> tuple[str, str]:
-    """The header name that carries the channel's secret and, only when this run made it up, the value."""
+def _auth(channel: Any, generated: dict[str, str]) -> tuple[str, str, str, bool]:
+    """The header that carries the channel's secret, its scheme prefix, the value only when this run
+    made it up, and whether the page signs the body with the secret (hmac) instead of sending it."""
     if channel.type == "webhook" and channel.webhook is not None:
         auth = channel.webhook.auth
-        header = {"gitlab_token": "x-gitlab-token", "header_token": auth.header}.get(auth.type, "")
-        # an hmac secret signs the body: the page cannot send it as a header, so it is never offered
-        return header, generated.get(auth.env, "") if header else ""
+        header = {"gitlab_token": "x-gitlab-token", "header_token": auth.header,
+                  "hmac": "x-hub-signature-256"}.get(auth.type, "")
+        return header, "", generated.get(auth.env, "") if header else "", auth.type == "hmac"
     if channel.type == "a2a" and channel.a2a is not None:
-        return channel.a2a.auth.header, generated.get(channel.a2a.auth.env, "")
+        return channel.a2a.auth.header, "", generated.get(channel.a2a.auth.env, ""), False
     if channel.type == "openai" and channel.openai is not None:
-        value = generated.get(channel.openai.auth.env, "")
-        return "authorization", f"Bearer {value}" if value else ""
-    return "", ""
+        return "authorization", "Bearer", generated.get(channel.openai.auth.env, ""), False
+    return "", "", "", False
 
 
 def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[str, str] | None = None,
@@ -106,6 +111,11 @@ def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[st
     app = FastAPI()
     channels = {channel.name: channel for channel in control.config.channels}
     generated = generated or {}
+
+    def json_only(request: Request) -> None:
+        # a cross-site simple request cannot set this type without a preflight, which fails without CORS
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise HTTPException(415, "send content-type: application/json")
 
     async def fire(name: str, kind: str, event_for) -> JSONResponse:
         channel = channels.get(name)
@@ -115,10 +125,15 @@ def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[st
             ticket = await control.admission.accept(route(event_for(channel), channel))
         except RoutingError as exc:
             raise HTTPException(422, str(exc)) from exc
+        except AdmissionRateLimitedError as exc:
+            raise HTTPException(429, str(exc)) from exc
+        except (AdmissionQueueFullError, AdmissionClosedError) as exc:
+            raise HTTPException(503, "the request could not be admitted") from exc
         return JSONResponse({"invocation_id": ticket.invocation_id}, status_code=202)
 
     @app.post("/cron/{name}")
-    async def cron(name: str) -> JSONResponse:
+    async def cron(name: str, request: Request) -> JSONResponse:
+        json_only(request)
         tick = datetime.now(UTC).isoformat()  # as CronScheduler._fire builds it
 
         def event_for(channel) -> Event:
@@ -129,6 +144,7 @@ def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[st
 
     @app.post("/queue/{name}")
     async def queue(name: str, request: Request) -> JSONResponse:
+        json_only(request)
         try:
             fields = await request.json()
         except ValueError:
@@ -155,14 +171,16 @@ def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[st
         for channel in channels.values():
             if channel.name == TUI_CHANNEL:
                 continue
-            header, value = _auth(channel, generated)
+            header, scheme, value, sign = _auth(channel, generated)
             out.append({"name": channel.name, "type": channel.type, "source": channel.source,
-                        "authHeader": header, "authValue": value})
+                        "authHeader": header, "authScheme": scheme, "authValue": value, "sign": sign})
         return out
 
     @app.api_route("/ingress/{path:path}", methods=["GET", "POST"])
     async def ingress(path: str, request: Request) -> Response:
         # ponytail: buffered, no streaming; the page never asks for a stream
+        if request.method == "POST":
+            json_only(request)
         headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP}
         async with httpx.AsyncClient(base_url=INGRESS, transport=transport, timeout=900) as client:
             try:
@@ -193,4 +211,5 @@ class DevServer(uvicorn.Server):
 
 
 def dev_server(app: FastAPI, port: int) -> DevServer:
-    return DevServer(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning"))  # noqa: S104
+    return DevServer(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning",
+                                      timeout_graceful_shutdown=5))  # noqa: S104

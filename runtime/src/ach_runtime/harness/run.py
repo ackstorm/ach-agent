@@ -257,7 +257,10 @@ async def run_local(
         if not with_tui and event_text is None:  # the page and the channels are the whole run
             say(f"{name} ready")
             await asyncio.wait({task})
-            return 0 if task.cancelled() or task.exception() is None else 1
+            if not task.cancelled() and task.exception() is not None:
+                say(f"the agent stopped: {task.exception()}")
+                return 1
+            return 0
         say(f"{name} ready; starting the session")
         event = Event(event_id=f"tui:{uuid.uuid4().hex}", channel=TUI_CHANNEL, type="webhook",
                       source="generic", payload={"text": WARMUP_PROMPT if event_text is None else event_text})

@@ -14,9 +14,14 @@ from ach_runtime.channels.event import Event, RoutedEvent
 from ach_runtime.config.canonical import compute_config_version
 from ach_runtime.config.schema import parse_config
 from ach_runtime.execution.wire import RunStatus
-from ach_runtime.harness.admission import AdmissionTicket
+from ach_runtime.harness.admission import (
+    AdmissionClosedError,
+    AdmissionQueueFullError,
+    AdmissionRateLimitedError,
+    AdmissionTicket,
+)
 from ach_runtime.harness.control import assemble
-from ach_runtime.harness.dev import DevRuns, ShownDelivery, dev_app, force_one_session
+from ach_runtime.harness.dev import DevRuns, ShownDelivery, _auth, dev_app, force_one_session
 from ach_runtime.manifest import TUI_CHANNEL, TUI_SESSION, TUI_WORKSPACE
 
 FIXTURES = Path(__file__).parents[1] / "config" / "fixtures"
@@ -120,7 +125,7 @@ async def test_dev_app_fires_cron_and_queue_and_lists_runs() -> None:
         force_one_session(control, runs)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=dev_app(control, runs)),
                                      base_url="http://dev") as client:
-            cron = await client.post("/cron/morning")
+            cron = await client.post("/cron/morning", json={})
             assert cron.status_code == 202
             queue = await client.post("/queue/jobs", json={"a": "1"})
             assert queue.status_code == 202
@@ -130,10 +135,14 @@ async def test_dev_app_fires_cron_and_queue_and_lists_runs() -> None:
             assert [r["channel"] for r in listed] == ["jobs", "morning"]
             assert (await client.get("/runs/inv-1")).json()["workspaceKey"] == "cron:morning"
             assert (await client.post("/queue/jobs", json=["x"])).status_code == 400
-            assert (await client.post("/queue/jobs", content=b"nope")).status_code == 400
-            assert (await client.post("/cron/nope")).status_code == 404
+            assert (await client.post("/queue/jobs", content=b"nope", headers={"content-type": "application/json"})).status_code == 400
+            assert (await client.post("/cron/nope", json={})).status_code == 404
             assert (await client.post("/queue/morning", json={})).status_code == 404
             assert (await client.get("/runs/unknown")).status_code == 404
+            # M6: a simple cross-site request (no JSON content type) is refused
+            assert (await client.post("/cron/morning")).status_code == 415
+            assert (await client.post("/queue/jobs", content=b"{}", headers={"content-type": "text/plain"})).status_code == 415
+            assert (await client.post("/ingress/x", content=b"{}", headers={"content-type": "text/plain"})).status_code == 415
     finally:
         await control.close()
 
@@ -150,11 +159,27 @@ async def test_dev_app_answers_422_for_a_routing_error() -> None:
         await control.close()
 
 
+async def test_dev_app_answers_429_and_503_for_admission_errors() -> None:
+    control = await _control()
+    try:
+        runs = DevRuns()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=dev_app(control, runs)),
+                                     base_url="http://dev") as client:
+            for exc, status in ((AdmissionRateLimitedError("slow down"), 429), (AdmissionQueueFullError("full"), 503),
+                                (AdmissionClosedError("closed"), 503)):
+                async def accept(routed, exc=exc):
+                    raise exc
+                control.admission.accept = accept
+                assert (await client.post("/queue/jobs", json={})).status_code == status
+    finally:
+        await control.close()
+
+
 async def test_channels_show_a_generated_value_and_hide_a_supplied_one() -> None:
     control = await _control()
     try:
         runs = DevRuns()
-        hook = {"name": "hook", "type": "webhook", "source": "generic", "authHeader": "x-t"}
+        hook = {"name": "hook", "type": "webhook", "source": "generic", "authHeader": "x-t", "authScheme": "", "sign": False}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=dev_app(control, runs)),
                                      base_url="http://dev") as client:
             supplied = (await client.get("/channels")).json()
@@ -169,6 +194,16 @@ async def test_channels_show_a_generated_value_and_hide_a_supplied_one() -> None
         await control.close()
 
 
+def test_auth_scheme_is_returned_apart_from_the_value() -> None:
+    from types import SimpleNamespace as NS
+
+    chat = NS(type="openai", openai=NS(auth=NS(env="ACH_SECRET_CHAT")))
+    assert _auth(chat, {}) == ("authorization", "Bearer", "", False)
+    assert _auth(chat, {"ACH_SECRET_CHAT": "made-up-for-test"}) == ("authorization", "Bearer", "made-up-for-test", False)
+    sig = NS(type="webhook", webhook=NS(auth=NS(type="hmac", env="ACH_SECRET_SIG", header=None)))
+    assert _auth(sig, {"ACH_SECRET_SIG": "s"}) == ("x-hub-signature-256", "", "s", True)
+
+
 async def test_ingress_forwards_method_body_and_headers_to_the_control() -> None:
     control = await _control()
     try:
@@ -181,7 +216,7 @@ async def test_ingress_forwards_method_body_and_headers_to_the_control() -> None
         app = dev_app(control, DevRuns(), transport=httpx.MockTransport(answer))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://dev") as client:
             sent = await client.post("/ingress/channels/hook/events?x=1", content=b'{"a":1}',
-                                     headers={"x-t": "tok", "idempotency-key": "k1"})
+                                     headers={"x-t": "tok", "idempotency-key": "k1", "content-type": "application/json"})
         assert (sent.status_code, sent.json()) == (202, {"ok": True})
         got = seen[0]
         assert (got.method, got.url) == ("POST", httpx.URL("http://127.0.0.1:8080/channels/hook/events?x=1"))

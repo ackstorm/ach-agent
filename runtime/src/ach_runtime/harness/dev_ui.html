@@ -99,7 +99,7 @@ function renderChannels() {
 
 function authField(c, f) {
   if (!c.authHeader) return "";
-  return `<div class="field"><label for="f-auth">${esc(c.authHeader)} <span class="hint">${c.authValue ? "generated for this run" : "your secret: type its value"}</span></label>
+  return `<div class="field"><label for="f-auth">${esc(c.authHeader)} <span class="hint">${c.sign ? "secret (signs the body)" : c.authValue ? "generated for this run" : "your secret: type its value"}</span></label>
     <input type="text" id="f-auth" value="${esc(f.authValue)}" autocomplete="off"></div>`;
 }
 
@@ -146,7 +146,14 @@ async function send() {
   const c = current(), f = form(c), err = $("f-err");
   err.textContent = "";
   const fail = (m) => { err.textContent = m; };
-  const authHeaders = c.authHeader && f.authValue ? { [c.authHeader]: f.authValue } : {};
+  const authHeaders = c.authHeader && f.authValue && !c.sign
+    ? { [c.authHeader]: c.authScheme ? c.authScheme + " " + f.authValue : f.authValue } : {};
+  if (c.sign && f.authValue) {  // hmac: sha256=<hex HMAC-SHA256 of the body>, as the runtime verifies it
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", enc.encode(f.authValue), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = await crypto.subtle.sign("HMAC", key, enc.encode(f.body));
+    authHeaders[c.authHeader] = "sha256=" + [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
   let r;
   if (c.type === "webhook" || c.type === "queue") {
     try { JSON.parse(f.body); } catch (e) { return fail("The body is not valid JSON: " + e.message); }
@@ -157,7 +164,7 @@ async function send() {
       r = await post(`/ingress/channels/${c.name}/events`, f.body, { ...extra, ...authHeaders, "idempotency-key": uuid() });
     }
   } else if (c.type === "cron") {
-    r = await post(`/cron/${c.name}`, "");
+    r = await post(`/cron/${c.name}`, "{}");
   } else {
     const text = f.text.trim(); if (!text) return fail("Write a message first.");
     const thread = state.threads[c.name];
@@ -168,9 +175,9 @@ async function send() {
       const messages = [...thread.map((m) => ({ role: m.me ? "user" : "assistant", content: m.text })), { role: "user", content: text }];
       r = await post(`/ingress/openai/${c.name}/v1/chat/completions`, JSON.stringify({ model: "agent", messages }), authHeaders);
     }
-    thread.push({ me: true, text });
-    f.text = "";
     if (r.ok) {
+      thread.push({ me: true, text });
+      f.text = "";
       let reply = "";
       try {
         const j = JSON.parse(r.text);

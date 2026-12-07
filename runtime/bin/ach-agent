@@ -7,14 +7,15 @@ set -eu
 usage() {
   cat >&2 <<'USAGE'
 usage: ach-agent run [--config <agent.yaml>] [--event <text|@file>]
-       ach-agent run --tui [--config <agent.yaml|agent-cr.yaml>] [--port N] [--dev-port N]
+       ach-agent run --tui|--ui [--config <agent-cr.yaml>] [--port N] [--dev-port N]
        ach-agent init [--config <agent-cr.yaml>]
        ach-agent promote [--config <agent.yaml>] [--deploy <deploy.yaml>] [--init]
 --config defaults to ./agent.yaml, --deploy to deploy.yaml beside it.
 init writes a first Agent CR (never over an existing file); replace every CHANGE_ME.
 --init writes a deploy.yaml skeleton to fill in instead of printing the Agent CR.
-A file holding an Agent CR (kind: Agent) needs --tui or --event; promote takes agent.yaml only.
-An Agent CR run publishes its channels on 127.0.0.1:--port (8080) and dev calls on --dev-port (8090).
+A file holding an Agent CR (kind: Agent) needs --tui, --ui or --event; promote takes agent.yaml only.
+An Agent CR run publishes its channels on 127.0.0.1:--port (8080) and dev calls on --dev-port (8090);
+--ui serves a page there that drives the channels (with --tui too, or alone until Ctrl-C).
 USAGE
   exit 2
 }
@@ -25,12 +26,14 @@ event=""
 deploy=""
 init=""
 tui=""
+ui=""
 port=8080
 devport=8090
 while [ $# -gt 0 ]; do
   case "$cmd:$1" in
     *:--config) [ $# -ge 2 ] || usage; config=$2; shift 2 ;;
     run:--tui) tui=1; shift ;;
+    run:--ui) ui=1; shift ;;
     run:--port) [ $# -ge 2 ] || usage; port=$2; shift 2 ;;
     run:--dev-port) [ $# -ge 2 ] || usage; devport=$2; shift 2 ;;
     run:--event) [ $# -ge 2 ] && [ -n "$2" ] || usage; event=$2; shift 2 ;;
@@ -108,10 +111,11 @@ case "$event" in @*) event=$(cat -- "${event#@}") || exit 2; [ -n "$event" ] || 
 # / and /tmp would cover the container's own /tmp/ach-run state when mounted at the same path.
 case "$PWD" in /|/tmp) echo "ach-agent: refusing to use $PWD as the workspace" >&2; exit 2 ;; esac
 
+[ -z "$ui" ] || [ -n "$cr" ] || { echo "ach-agent: --ui needs an Agent CR" >&2; usage; }
 if [ -n "$cr" ]; then
   # An Agent CR: the operator image renders it. Line 1: ach|standalone, 2: ach profile (may be empty),
   # 3: the shell variables to pass, 4: the runtime config as JSON (handed over in ACH_AGENT_RENDER).
-  [ -n "$tui$event" ] || { echo "ach-agent: an Agent CR needs --tui or --event" >&2; usage; }
+  [ -n "$tui$ui$event" ] || { echo "ach-agent: an Agent CR needs --tui, --ui or --event" >&2; usage; }
   op=${ACH_AGENT_OPERATOR_IMAGE:-ghcr.io/ackstorm/ach-agent-operator:latest}
   info=$(docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/agent:ro" "$op" render --dev -f "/agent/$file") || exit 2
   mode=$(printf '%s\n' "$info" | sed -n 1p)
@@ -153,12 +157,15 @@ fi
 
 # host.docker.internal reaches a model served on this machine (Docker Desktop has it built in).
 # --event runs with no TTY (CI); the TUI needs one.
-if [ -n "$event" ]; then tty=""; else tty="-it"; fi
+notui=""  # the page alone: no TUI, so no TTY
+if [ -n "$ui" ] && [ -z "$tui" ]; then notui=1; fi
+if [ -n "$event" ] || [ -n "$notui" ]; then tty=""; else tty="-it"; fi
 if [ -n "$cr" ] && [ -z "$event" ]; then
   set -- "$@" -p "127.0.0.1:$port:8080" -p "127.0.0.1:$devport:8090"
   echo "ach-agent: channels on http://127.0.0.1:$port, dev calls on http://127.0.0.1:$devport" >&2
+  [ -z "$ui" ] || echo "ach-agent: page on http://127.0.0.1:$devport/" >&2
 fi
 exec docker run --rm $tty --user "$(id -u):$(id -g)" "$@" --add-host=host.docker.internal:host-gateway \
   -v "$PWD:$PWD" -w "$PWD" -v "$dir:/agent:ro" "$image" \
   run --config "/agent/$file" --workspace "$PWD" --name "$(basename "$dir")" --data-dir /tmp/ach-run \
-  ${event:+"--event=$event"}
+  ${event:+"--event=$event"} ${ui:+--ui} ${notui:+--no-tui}

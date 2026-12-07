@@ -6,14 +6,16 @@ from __future__ import annotations
 
 import logging
 import uuid
+from importlib import resources
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from ach_runtime.channels.event import Event
 from ach_runtime.channels.routing import RoutingError, route
@@ -80,9 +82,30 @@ class ShownDelivery(ResultDelivery):
         log.warning("ach-agent: delivery not sent: %s → %s", channel, url)
 
 
-def dev_app(control: Any, runs: DevRuns) -> FastAPI:
+INGRESS = "http://127.0.0.1:8080"  # the control's ingress port inside the container is always 8080
+_HOP = {"host", "content-length", "connection", "accept-encoding"}
+
+
+def _auth(channel: Any, generated: dict[str, str]) -> tuple[str, str]:
+    """The header name that carries the channel's secret and, only when this run made it up, the value."""
+    if channel.type == "webhook" and channel.webhook is not None:
+        auth = channel.webhook.auth
+        header = {"gitlab_token": "x-gitlab-token", "header_token": auth.header}.get(auth.type, "")
+        # an hmac secret signs the body: the page cannot send it as a header, so it is never offered
+        return header, generated.get(auth.env, "") if header else ""
+    if channel.type == "a2a" and channel.a2a is not None:
+        return channel.a2a.auth.header, generated.get(channel.a2a.auth.env, "")
+    if channel.type == "openai" and channel.openai is not None:
+        value = generated.get(channel.openai.auth.env, "")
+        return "authorization", f"Bearer {value}" if value else ""
+    return "", ""
+
+
+def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[str, str] | None = None,
+            transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     app = FastAPI()
     channels = {channel.name: channel for channel in control.config.channels}
+    generated = generated or {}
 
     async def fire(name: str, kind: str, event_for) -> JSONResponse:
         channel = channels.get(name)
@@ -118,6 +141,37 @@ def dev_app(control: Any, runs: DevRuns) -> FastAPI:
                          payload=dict(fields))
 
         return await fire(name, "queue", event_for)
+
+    if ui:
+        page = resources.files("ach_runtime.harness").joinpath("dev_ui.html").read_text(encoding="utf-8")
+
+        @app.get("/", response_class=HTMLResponse)
+        async def index() -> str:
+            return page
+
+    @app.get("/channels")
+    async def list_channels() -> list[dict[str, Any]]:
+        out = []
+        for channel in channels.values():
+            if channel.name == TUI_CHANNEL:
+                continue
+            header, value = _auth(channel, generated)
+            out.append({"name": channel.name, "type": channel.type, "source": channel.source,
+                        "authHeader": header, "authValue": value})
+        return out
+
+    @app.api_route("/ingress/{path:path}", methods=["GET", "POST"])
+    async def ingress(path: str, request: Request) -> Response:
+        # ponytail: buffered, no streaming; the page never asks for a stream
+        headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP}
+        async with httpx.AsyncClient(base_url=INGRESS, transport=transport, timeout=900) as client:
+            try:
+                answer = await client.request(request.method, "/" + path, content=await request.body(),
+                                              headers=headers, params=request.query_params)
+            except httpx.HTTPError as exc:
+                raise HTTPException(502, f"the ingress did not answer: {exc}") from exc
+        return Response(answer.content, status_code=answer.status_code,
+                        media_type=answer.headers.get("content-type"))
 
     @app.get("/runs")
     async def list_runs() -> list[dict[str, Any]]:

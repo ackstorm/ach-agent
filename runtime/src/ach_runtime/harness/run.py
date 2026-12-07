@@ -85,6 +85,7 @@ def _free_port() -> int:
 
 def rendered_to_wire(
     doc: dict, base_dir: Path, environ: MutableMapping[str, str], notes: list[str] | None = None,
+    generated: dict[str, str] | None = None,
 ) -> dict:
     """The wire config for `operator render --dev`'s output: what only the host knows is added here.
     An `optional` alias whose variable is unset gets a random value, reported in `notes`."""
@@ -98,6 +99,8 @@ def rendered_to_wire(
     for alias, var in doc["secrets"].items():
         if alias in optional and not environ.get(var):
             environ[alias] = secrets.token_urlsafe(24)
+            if generated is not None:
+                generated[alias] = environ[alias]
             if notes is not None:
                 notes.append(f"{var} unset; this run uses {environ[alias]}")
         else:
@@ -149,23 +152,28 @@ async def _reply(ticket: Any, control: asyncio.Task[None], stdout: int) -> int:
 async def run_local(
     manifest_path: Path, *, workspace: Path, name: str | None = None, data_dir: Path,
     tui: Sequence[str] | None = None, log_path: Path | None = None, event_text: str | None = None,
+    ui: bool = False, with_tui: bool = True,
     **assembly_kwargs: Any,
 ) -> int:
     """Run the agent with its TUI attached. With `event_text`, the request replaces the warm-up turn,
-    no TUI starts, and the final reply is written to stdout."""
+    no TUI starts, and the final reply is written to stdout. `ui` serves the dev page; without `with_tui`
+    there is no TUI and no warm-up turn, and the run lasts until SIGINT/SIGTERM."""
+    if ui and not os.environ.get("ACH_AGENT_RENDER"):
+        raise RunError("--ui needs an Agent CR")
+    generated: dict[str, str] = {}
     base_dir = manifest_path.resolve().parent
     notes: list[str] = []
     if rendered := os.environ.get("ACH_AGENT_RENDER"):
         doc = json.loads(rendered)
         if doc["config"]["capability"]["server"] == "ach" and (not os.environ.get(KEY_ENV) or not os.environ.get(URL_ENV)):
             raise RunError(f"no ACH credential: set {URL_ENV} and {KEY_ENV} or run `ach-cli login`")
-        wire = rendered_to_wire(doc, base_dir, os.environ, notes)
+        wire = rendered_to_wire(doc, base_dir, os.environ, notes, generated)
         name = wire["agent"]["name"]
         local_skills = local_skill_dirs([{"type": "dir", **s} for s in doc.get("skills", [])], base_dir)
         assembly_kwargs["memory_off"] = True
         hidden = set(doc["secrets"]) | set(doc["secrets"].values())
         notes.append("WARN profile not loaded; local defaults used")
-        if event_text is None:
+        if event_text is None and with_tui:
             notes += ["NOTE text typed in the TUI while an event runs joins that run",
                       "NOTE an event waiting behind a typed turn is charged that turn's time"]
         if "memory" in wire:
@@ -243,9 +251,13 @@ async def run_local(
 
             await _wait(ready, "the harness to be ready", task, deadline)
         if rendered and event_text is None:
-            dev = dev_server(dev_app(controls[0], runs), DEV_PORT)
+            dev = dev_server(dev_app(controls[0], runs, ui=ui, generated=generated), DEV_PORT)
             dev_task = asyncio.create_task(dev.serve())
 
+        if not with_tui and event_text is None:  # the page and the channels are the whole run
+            say(f"{name} ready")
+            await asyncio.wait({task})
+            return 0 if task.cancelled() or task.exception() is None else 1
         say(f"{name} ready; starting the session")
         event = Event(event_id=f"tui:{uuid.uuid4().hex}", channel=TUI_CHANNEL, type="webhook",
                       source="generic", payload={"text": WARMUP_PROMPT if event_text is None else event_text})

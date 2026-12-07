@@ -35,6 +35,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--name", default=None, help="agent name (default: the manifest's directory name)")
     run.add_argument("--data-dir", type=Path, default=Path("/tmp/ach-run"))
     run.add_argument("--event", default=None, help="run this one request instead of opening the TUI")
+    run.add_argument("--ui", action="store_true", help="serve the dev page (an Agent CR)")
+    run.add_argument("--no-tui", action="store_true", help="with --ui: no TUI and no warm-up turn")
     inspect = commands.add_parser(
         "inspect", help="print, one per line: the mode (ach|standalone), ach.profile (empty if unset), "
                         "then the env names the manifest's headers read")
@@ -80,7 +82,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             return asyncio.run(run_local(
                 args.config, workspace=args.workspace, name=args.name, data_dir=args.data_dir, log_path=log_path,
-                event_text=args.event,
+                event_text=args.event, ui=args.ui, with_tui=not args.no_tui,
             ))
         except (ConfigError, HydrationError, ManifestError, RunError) as exc:
             # run_local has restored the terminal's stderr by now (its finally block). The log

@@ -11,8 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ach-agent run --tui|--event` runs an Agent CR (`kind: Agent`) as a dev run, rendered by `operator render --dev`,
   with the new `spec.dev` block (`ach.profile|environment|model`, `standalone.model`, `prompt.system`, `skills`)
-  that only a local run reads. `ach-agent init` writes a first Agent CR and never overwrites a file. Channels are
-  checked, not loaded. An `agent.yaml` keeps working.
+  that only a local run reads. `ach-agent init` writes a first Agent CR and never overwrites a file.
+  An `agent.yaml` keeps working.
+- A dev run loads the Agent CR's channels into one session and listens like the control (channels on 8080, dev
+  calls on 8090: cron and queue by hand, runs, delivery shown not sent). `ach-agent run --ui` serves a page on
+  the dev port that drives the channels; alone it starts no TUI and runs until Ctrl-C.
 
 ## [0.8.24] - 2026-12-05
 

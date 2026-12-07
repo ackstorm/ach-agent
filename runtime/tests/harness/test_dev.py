@@ -148,3 +148,57 @@ async def test_dev_app_answers_422_for_a_routing_error() -> None:
             assert (await client.post("/queue/jobs", json={})).status_code == 422
     finally:
         await control.close()
+
+
+async def test_channels_show_a_generated_value_and_hide_a_supplied_one() -> None:
+    control = await _control()
+    try:
+        runs = DevRuns()
+        hook = {"name": "hook", "type": "webhook", "source": "generic", "authHeader": "x-t"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=dev_app(control, runs)),
+                                     base_url="http://dev") as client:
+            supplied = (await client.get("/channels")).json()
+        assert {"authValue": "", **hook} in supplied
+        assert [c["name"] for c in supplied] == ["hook", "morning", "jobs"]  # the TUI's channel is not offered
+        generated = {"ACH_SECRET_HOOK": "made-up-for-test"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=dev_app(control, runs, generated=generated)),
+                                     base_url="http://dev") as client:
+            shown = (await client.get("/channels")).json()
+        assert {"authValue": "made-up-for-test", **hook} in shown
+    finally:
+        await control.close()
+
+
+async def test_ingress_forwards_method_body_and_headers_to_the_control() -> None:
+    control = await _control()
+    try:
+        seen: list[httpx.Request] = []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(202, json={"ok": True})
+
+        app = dev_app(control, DevRuns(), transport=httpx.MockTransport(answer))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://dev") as client:
+            sent = await client.post("/ingress/channels/hook/events?x=1", content=b'{"a":1}',
+                                     headers={"x-t": "tok", "idempotency-key": "k1"})
+        assert (sent.status_code, sent.json()) == (202, {"ok": True})
+        got = seen[0]
+        assert (got.method, got.url) == ("POST", httpx.URL("http://127.0.0.1:8080/channels/hook/events?x=1"))
+        assert got.content == b'{"a":1}' and got.headers["x-t"] == "tok" and got.headers["idempotency-key"] == "k1"
+    finally:
+        await control.close()
+
+
+async def test_the_page_is_served_only_with_ui() -> None:
+    control = await _control()
+    try:
+        for ui, status in ((False, 404), (True, 200)):
+            app = dev_app(control, DevRuns(), ui=ui)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://dev") as client:
+                page = await client.get("/")
+            assert page.status_code == status
+            if ui:
+                assert page.headers["content-type"].startswith("text/html") and "<title>ach-agent dev page" in page.text
+    finally:
+        await control.close()

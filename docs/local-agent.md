@@ -96,10 +96,9 @@ spec:
 ```
 
 This is the manifest the cluster runs; `ach-agent run` reads it as it is and is always a dev run. Only `ach-agent run
---tui` and `ach-agent run --event <text|@file>` take it. The launcher renders it with the operator image
+--tui`, `--ui` and `--event <text|@file>` take it. The launcher renders it with the operator image
 (`ghcr.io/ackstorm/ach-agent-operator:latest`, `ACH_AGENT_OPERATOR_IMAGE` overrides it), which checks the whole
-Agent, channels included, and then starts the runtime image as above. The channels are checked, not loaded:
-nothing listens and nothing fires. A manifest with no `dev` block runs.
+Agent and then starts the runtime image as above. A manifest with no `dev` block runs.
 
 `spec.dev` is read only by a dev run, never holds a secret, and restarts nothing in the cluster:
 
@@ -124,6 +123,37 @@ A dev run prints two warnings:
 Workspace persistence and artifacts are off, there is one workspace and one session, `sandbox` and `expose` are
 not applied, and the engine is opencode only. Check the manifest against the cluster with
 `kubectl apply --dry-run=server -f agent.yaml` before deploying.
+
+### Channels, ports and the page
+
+With `--tui` or `--ui` the Agent's channels are loaded into the one session. The runtime listens like the
+deployed control: channels on `127.0.0.1:8080` (`--port N` moves it) at their real paths
+(`/channels/<name>/events`, `/a2a/<name>/`, `/openai/<name>/v1/...`), with their real auth, routing and prompt
+template, and dev calls on `127.0.0.1:8090` (`--dev-port N`):
+
+| Call | What it does |
+|---|---|
+| `POST /cron/<name>` | Runs the cron channel now, with the time of the call as its tick. |
+| `POST /queue/<name>` | Submits the JSON object body as a message of the queue channel. |
+| `GET /runs`, `GET /runs/<id>` | Every accepted run, newest first: channel, rendered keys, state, reply, delivery. |
+| `GET /channels` | The channels, their auth header and, only for a secret this run generated, its value. |
+| `POST /ingress/<path>` | Forwards to the channels port, so the page needs no CORS. |
+
+`--ui` also serves a page at `http://127.0.0.1:8090/`: a form per channel (webhook headers and JSON body with a
+fresh `idempotency-key` per send, an A2A or OpenAI chat box, "run now" for cron, JSON for queue) and the runs,
+refreshed every 2 s. `--ui` alone starts no TUI and no warm-up turn and runs until Ctrl-C; `--ui --tui` does both.
+
+A secret for inbound auth (webhook `secretRef`, A2A and OpenAI bearer) or for a delivery header that is unset in
+your shell gets a random value for the run; `run` prints it. A value you set is never shown by `GET /channels`:
+type it in the page.
+
+| Rule | In a dev run |
+|---|---|
+| cron | The schedule does not tick; fire it by hand. |
+| queue | No consumer starts; submit a message by hand. |
+| delivery | Shown on the run, never sent. |
+| routing | Rendered and shown on the run, not used. |
+| session | Every event, whatever its channel, runs in turn in the TUI's one session. |
 
 ## Promote
 

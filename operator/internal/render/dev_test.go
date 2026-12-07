@@ -3,6 +3,7 @@
 package render
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,7 +36,8 @@ func TestRenderDev(t *testing.T) {
 	a.Spec.Workspace = &v1.WorkspaceSpec{Persistence: &v1.WorkspacePersistenceSpec{Type: "s3"}}
 	a.Spec.Artifacts = &v1.ArtifactsSpec{Enabled: ptr(true)}
 	a.Spec.Memory = &v1.MemorySpec{Type: "ach-memory", AchMemory: &v1.AchMemorySpec{Endpoint: "https://memory.example.com/mcp/"}}
-	a.Spec.Channels = append(a.Spec.Channels, v1.ChannelSpec{Name: "c2", Type: "cron", Cron: &v1.CronSpec{Schedule: "0 * * * *"}})
+	a.Spec.Channels = append(a.Spec.Channels, v1.ChannelSpec{Name: "hook", Type: "webhook", Source: "generic", Webhook: &v1.WebhookSpec{Auth: v1.WebhookAuthSpec{Type: "header_token", Header: "X-Token", SecretRef: &v1.SecretKeyRef{Name: "hook-auth", Key: "secret"}}}},
+		v1.ChannelSpec{Name: "c2", Type: "cron", Cron: &v1.CronSpec{Schedule: "0 * * * *"}})
 	a.Spec.Dev = &v1.DevSpec{
 		Ach:    &v1.DevAchSpec{Profile: "default", Environment: "dev-env", Model: &v1.AchModelSpec{Name: "dev-model"}},
 		Prompt: &v1.DevPromptSpec{System: v1.DevSystemPrompt{Type: "file", File: "./AGENTS.md"}},
@@ -55,8 +57,12 @@ func TestRenderDev(t *testing.T) {
 	if c.Artifacts.Enabled {
 		t.Error("artifacts on")
 	}
-	if len(c.Channels) != 0 {
+	if len(c.Channels) != len(a.Spec.Channels) {
 		t.Errorf("channels %v", c.Channels)
+	}
+	hook := channelSecretEnvName(&a.Spec.Channels[len(a.Spec.Channels)-2])
+	if r.Secrets[hook] != DevEnvName("hook-auth", "secret") || !slices.Equal(r.Optional, []string{hook}) {
+		t.Errorf("webhook alias %q: secrets %v optional %v", hook, r.Secrets, r.Optional)
 	}
 	if c.Memory == nil {
 		t.Error("memory dropped")

@@ -4,6 +4,8 @@ package render
 
 import (
 	"errors"
+	"slices"
+	"strings"
 
 	kptr "k8s.io/utils/ptr"
 
@@ -44,6 +46,7 @@ func DevEnvName(secret, key string) string { return sanitizeEnvSegment(secret + 
 type DevRender struct {
 	Config     WSConfig          `json:"config"`
 	Secrets    map[string]string `json:"secrets"`
+	Optional   []string          `json:"optional,omitempty"`
 	PromptFile string            `json:"promptFile,omitempty"`
 	Skills     []v1.DevSkill     `json:"skills,omitempty"`
 }
@@ -88,7 +91,6 @@ func RenderDev(a v1.Agent) (DevRender, error) {
 	a.Spec.Workspace, a.Spec.Artifacts = local.Spec.Workspace, local.Spec.Artifacts
 	a.Spec.Limits.MaxActiveWorkspaces = local.Spec.Limits.MaxActiveWorkspaces
 	a.Spec.Limits.MaxConcurrentInvocations = local.Spec.Limits.MaxConcurrentInvocations
-	a.Spec.Channels = nil
 
 	cfg, bindings, err := Render(p, a)
 	if err != nil {
@@ -98,8 +100,18 @@ func RenderDev(a v1.Agent) (DevRender, error) {
 	for _, b := range bindings {
 		if b.Name != AchKeyEnv {
 			out.Secrets[b.Name] = DevEnvName(b.SecretKeyRef.Name, b.SecretKeyRef.Key)
+			if strings.HasPrefix(b.Name, "ACH_AGENT_DELIVERY_") {
+				out.Optional = append(out.Optional, b.Name)
+			}
 		}
 	}
+	for _, e := range ChannelSecretEnv(p, a) {
+		out.Secrets[e.EnvName] = DevEnvName(e.SecretName, e.Key)
+		if !strings.HasPrefix(e.EnvName, "ACH_SECRET_CONTROL_ENV_") {
+			out.Optional = append(out.Optional, e.EnvName)
+		}
+	}
+	slices.Sort(out.Optional)
 	if dev.Prompt != nil {
 		out.PromptFile = dev.Prompt.System.File
 	}

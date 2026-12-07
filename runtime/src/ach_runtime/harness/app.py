@@ -104,8 +104,10 @@ def create_app(control: Control) -> FastAPI:
             if event is None:
                 return Response(status_code=200)
             routed = route(event, configured)
+        except RoutingError as exc:  # the sender passed auth; the reason names a template field, no value
+            return JSONResponse({"detail": f"invalid webhook event: {exc}"}, status_code=422)
         except (ValueError, TypeError, AttributeError, UnicodeDecodeError, json.JSONDecodeError,
-                MalformedGitlabEventError, RoutingError):
+                MalformedGitlabEventError):
             return JSONResponse({"detail": "invalid webhook event"}, status_code=422)
         try:
             CHANNEL_INBOUND.labels(channel=configured.name, type=configured.type).inc()

@@ -143,7 +143,7 @@ button.sm { background: transparent; color: var(--ink); border: 1px solid var(--
     <p class="hint">Totals since this <code>ach-agent run</code> started, from each finished run's completion record.</p>
     <div class="obench">
       <div class="oruns" id="oruns" aria-label="Runs"></div>
-      <article class="detail" id="detail" tabindex="-1" aria-live="polite"><p class="hint">Pick a run.</p></article>
+      <article class="detail" id="detail" tabindex="-1"><p class="hint">Pick a run.</p></article>
     </div>
     <section class="col" aria-label="Log">
       <div class="row"><h3>Log</h3><button type="button" class="sm" id="pause" aria-pressed="false">Pause</button></div>
@@ -301,6 +301,7 @@ const fmtN = (n) => Number(n || 0).toLocaleString("en-US");
 const obs = { runs: [], selected: null, trace: [], logOpen: false, lines: [], after: 0, paused: false };
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const obsVisible = () => !$("p-obs").hidden;
+const setHTML = (el, html) => { if (el._html !== html) el.innerHTML = el._html = html; };  // keeps focus, scroll and selection when nothing changed
 const getJSON = async (path) => JSON.parse((await call(path)).text);
 
 function selectTab(t) {
@@ -323,31 +324,32 @@ function renderTotals() {
   $("t-runs").textContent = `${obs.runs.length} (${obs.runs.filter((r) => r.state === "failed").length})`;
   $("t-p50").textContent = fmtMs(mid);
   $("t-tok").textContent = `${fmtN(tin)} / ${fmtN(sum("usage_output"))}`;
-  $("t-cache").textContent = tin ? `${Math.round(100 * sum("usage_cache_read") / tin)} %` : "…";
+  const cr = sum("usage_cache_read");
+  $("t-cache").textContent = tin + cr ? `${Math.round(100 * cr / (tin + cr))} %` : "…";
   $("t-cost").textContent = sum("usage_cost_usd").toFixed(4);
 }
 
 function renderRunList() {
-  $("oruns").innerHTML = obs.runs.map((r) => `<button type="button" class="runrow" data-run="${esc(r.invocation_id)}" aria-pressed="${r.invocation_id === obs.selected}">
+  setHTML($("oruns"), obs.runs.map((r) => `<button type="button" class="runrow" data-run="${esc(r.invocation_id)}" aria-pressed="${r.invocation_id === obs.selected}">
     <span class="top"><span class="ch">${esc(r.channel)}</span><span class="chip ${esc(r.state)}">${esc(r.state)}</span></span>
     <span class="meta">${fmtMs(r.duration_ms)} · $${Number(r.usage_cost_usd || 0).toFixed(4)} · ${esc((r.acceptedAt || "").slice(11, 19))}</span>
-    <span class="meta mono">${esc(r.workspaceKey)} / ${esc(r.sessionKey)}</span></button>`).join("") || '<p class="hint">No runs yet.</p>';
+    <span class="meta mono">${esc(r.workspaceKey)} / ${esc(r.sessionKey)}</span></button>`).join("") || '<p class="hint">No runs yet.</p>');
 }
 
 function renderDetail() {
   const r = obs.runs.find((x) => x.invocation_id === obs.selected), el = $("detail");
-  if (!r) { el.innerHTML = '<p class="hint">Pick a run.</p>'; return; }
+  if (!r) { setHTML(el, '<p class="hint">Pick a run.</p>'); return; }
   const t0 = Date.parse(r.acceptedAt), rows = [], anomalies = [];
   const steps = obs.trace.filter((e) => e.message === "run step");
   let end = 0, started = null;
   for (const e of obs.trace) {
     const dur = e.duration_ms || 0;
-    if (e.message === "run started") { started = e; end = Math.max(end, dur); rows.push({ kind: "start", label: "start (sandbox, engine, MCP)", at: 0, dur }); }
+    if (e.message === "run started") { started = e; end = Math.max(end, dur); rows.push({ kind: "start", label: "queued + start", at: 0, dur }); }
     else if (e.message === "run step" || e.message === "run tool") {
       const at = Math.max(0, Date.parse(e.time) - t0 - dur);  // the record is written as the step ends
       end = Math.max(end, at + dur);
       if (e.message === "run step") rows.push({ kind: "model", label: `model call ${steps.indexOf(e) + 1} · ${fmtN(e.usage_input)}→${fmtN(e.usage_output)} tok`, at, dur, ttft: e.ttft_ms });
-      else rows.push({ kind: e.outcome === "ok" ? "tool" : "err", label: `${e.tool}${e.outcome === "ok" ? "" : " · " + e.outcome}`, at, dur });
+      else { const bad = e.outcome === "failed"; rows.push({ kind: bad ? "err" : "tool", label: `${e.tool}${bad ? " · failed" : ""}`, at, dur }); }
     } else if (e.message === "ACH operational anomaly") anomalies.push(e.kind);
   }
   if (r.duration_ms != null) end = Math.max(end, r.duration_ms);
@@ -356,7 +358,7 @@ function renderDetail() {
   const wf = rows.map((x) => `<div class="wfrow"><span class="lbl">${esc(x.label)}</span><span class="lane"><span class="bar ${x.kind}" style="left:${pct(x.at)};width:${pct(x.dur)}"></span>${x.ttft != null ? `<span class="ttft" title="first token" style="left:${pct(x.at + x.ttft)}"></span>` : ""}</span><span class="dur">${fmtMs(x.dur)}</span></div>`);
   const sum = (k) => steps.reduce((a, e) => a + (e[k] || 0), 0);
   const done = obs.trace.find((e) => e.message === "invocation completed");
-  el.innerHTML = `<div class="dhead"><h2>${esc(r.channel)}</h2><span class="chip ${esc(r.state)}">${esc(r.state)}</span><span class="id">${esc(r.invocation_id)}</span></div>
+  setHTML(el, `<div class="dhead"><h2>${esc(r.channel)}</h2><span class="chip ${esc(r.state)}">${esc(r.state)}</span><span class="id">${esc(r.invocation_id)}</span></div>
     <dl class="kv"><div><dt>Run time</dt><dd>${fmtMs(r.duration_ms)}</dd></div><div><dt>Start</dt><dd>${fmtMs(started && started.duration_ms)}</dd></div>
       <div><dt>Tokens in / out</dt><dd>${fmtN(sum("usage_input"))} / ${fmtN(sum("usage_output"))}</dd></div><div><dt>From cache</dt><dd>${fmtN(sum("usage_cache_read"))}</dd></div>
       <div><dt>Cost, USD</dt><dd>${sum("usage_cost_usd").toFixed(4)}</dd></div><div><dt>Model</dt><dd class="mono">${esc(done && done.model)}</dd></div></dl>
@@ -364,7 +366,7 @@ function renderDetail() {
     <div class="legend" aria-hidden="true"><span><i style="background:var(--start)"></i>start</span><span><i style="background:var(--model)"></i>model call</span><span><i style="background:var(--tool)"></i>tool call</span><span><i style="background:var(--ink);width:2px"></i>first token</span></div>
     <div class="wf">${wf.join("") || '<p class="hint">No records yet.</p>'}</div>
     ${r.state === "running" ? '<p class="hint">Running: the timeline grows as records arrive.</p>' : ""}
-    <details id="rawlog" ${obs.logOpen ? "open" : ""}><summary>Log lines of this run (${obs.trace.length})</summary><pre class="logbox">${esc(obs.trace.map((e) => JSON.stringify(e)).join("\n"))}</pre></details>`;
+    <details id="rawlog" ${obs.logOpen ? "open" : ""}><summary>Log lines of this run (${obs.trace.length})</summary><pre class="logbox">${esc(obs.trace.map((e) => JSON.stringify(e)).join("\n"))}</pre></details>`);
 }
 
 let obsBusy = false;
@@ -377,6 +379,7 @@ async function obsPoll() {
     renderTotals(); renderRunList(); renderDetail();
     if (!obs.paused) {
       const r = await getJSON(`/logs?after=${obs.after}`);
+      if (r.next < obs.after) { obs.lines = []; obs.after = r.next; }  // the agent restarted: its log counts from 1 again
       if (r.lines.length) {
         obs.after = r.next;
         obs.lines = obs.lines.concat(r.lines.map((l) => l.line)).slice(-2000);
@@ -398,7 +401,7 @@ async function metricsPoll() {
       const m = /^([a-z_]+)(\{.*\})? (\S+)$/.exec(line);
       if (m && COUNTERS.includes(m[1])) rows.push(`<tr><td>${esc(m[1])}</td><td>${esc((m[2] || "").slice(1, -1))}</td><td>${esc(m[3])}</td></tr>`);
     }
-    $("metrics").innerHTML = rows.length ? `<table class="mtable"><thead><tr><th>Counter</th><th>Labels</th><th>Value</th></tr></thead><tbody>${rows.join("")}</tbody></table>` : '<p class="hint">No samples yet.</p>';
+    setHTML($("metrics"), rows.length ? `<table class="mtable"><thead><tr><th>Counter</th><th>Labels</th><th>Value</th></tr></thead><tbody>${rows.join("")}</tbody></table>` : '<p class="hint">No samples yet.</p>');
   } catch (e) { /* the next tick retries */ }
 }
 

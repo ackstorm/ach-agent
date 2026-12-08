@@ -35,6 +35,7 @@ from ach_runtime.harness.local import LocalRoutingTransport, LocalSource
 from ach_runtime.harness.refs import session_ref, workspace_name, workspace_ref
 from ach_runtime.config.canonical import compute_config_version
 from ach_runtime.config.schema import parse_config
+from ach_runtime.observability.runs import configure_logging
 from ach_runtime.manifest import (
     _TUI_CHANNEL, KEY_ENV, LOCAL_NAMESPACE, TUI_CHANNEL, TUI_SESSION, TUI_TOKEN_ENV, TUI_WORKSPACE, URL_ENV,
     local_skill_dirs,
@@ -182,6 +183,7 @@ async def run_local(
     runs = DevRuns()
     devlog = DevLog(runs) if event_text is None else None
     if devlog is not None:
+        configure_logging()  # first, or the handler on root hides the warning from lastResort
         logging.getLogger().addHandler(devlog)
     dev: Any = None
     dev_task: asyncio.Task[None] | None = None

@@ -249,6 +249,8 @@ def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[st
 
     @app.get("/logs")
     async def get_logs(after: int = 0) -> dict[str, Any]:
+        if after > devlog._seq:  # a cursor from a previous process
+            after = 0
         lines = [{"seq": n, "line": line} for n, line in list(devlog.lines) if n > after][:500]
         return {"lines": lines, "next": lines[-1]["seq"] if lines else after}
 

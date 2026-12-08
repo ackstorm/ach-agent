@@ -265,7 +265,7 @@ def test_devlog_keeps_run_records_copies_totals_and_caps_the_ring() -> None:
         handler.handle(_record("noise"))
     assert len(handler.lines) == 2000 and handler.lines[-1][0] == 2104
     for _ in range(600):
-        handler.handle(_record("run tool", invocation_id="inv-2", tool="t", outcome="ok", duration_ms=1))
+        handler.handle(_record("run tool", invocation_id="inv-2", tool="t", outcome="success", duration_ms=1))
     assert len(handler.trace["inv-2"]) == 500
 
 

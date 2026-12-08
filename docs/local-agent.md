@@ -131,10 +131,17 @@ template, and dev calls on `127.0.0.1:8090` (`--dev-port N`):
 | `GET /runs`, `GET /runs/<id>` | Every accepted run, newest first: channel, rendered keys, state, reply, delivery. |
 | `GET /channels` | The channels, their auth header and scheme and, only for a secret this run generated, its value. |
 | `POST /ingress/<path>` | Forwards to the channels port, so the page needs no CORS. |
+| `GET /runs/<id>/trace` | The run's own records: start, each model call (tokens, cost, time to first token), each tool call, completion, anomalies. |
+| `GET /logs?after=<n>` | The log lines after line `n` (the last 2000 are kept), as the log file has them. |
+| `GET /metrics` | The Prometheus counters the control serves. |
 
 `--ui` also serves a page at `http://127.0.0.1:8090/`: a form per channel (webhook headers and JSON body with a
 fresh `idempotency-key` per send, an A2A or OpenAI chat box, "run now" for cron, JSON for queue) and the runs,
 refreshed every 2 s. An `hmac` webhook is signed by the page (HMAC-SHA256 of the body in `x-hub-signature-256`). `POST /cron`, `/queue` and `/ingress` answer 415 unless the content type is `application/json`. `--ui` alone starts no TUI and no warm-up turn and runs until Ctrl-C; `--ui --tui` does both.
+
+The page's Observability tab shows totals for the dev run (runs, median run time, tokens, share of input read
+from the cache, cost), a timeline per run (queued + start, model calls with their first token, tool calls) with the
+run's log lines, a live tail of the log and the counters. All of it is in memory and goes with the run.
 
 A secret for inbound auth (webhook `secretRef`, A2A and OpenAI bearer) or for a delivery header that is unset in
 your shell gets a random value for the run; `run` prints it. A value you set is never shown by `GET /channels`:

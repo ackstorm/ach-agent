@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The `ach-agent run --ui` page has an Observability tab: totals for the dev run, a timeline per run (queued +
+  start, model calls with time to first token, tool calls) with its log lines, a live log tail and the Prometheus
+  counters, served by `GET /runs/<id>/trace`, `GET /logs` and `GET /metrics` on the dev port.
+
 ## [0.9.0] - 2026-12-07
 
 ### Added

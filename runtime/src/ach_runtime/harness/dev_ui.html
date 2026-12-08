@@ -90,7 +90,7 @@ button.go:hover { filter: brightness(1.1); }
 .runrow .meta { font-size: .8125rem; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .chip { font: 600 .75rem/1 var(--ui); padding: 3px 6px; border: 1px solid currentColor; text-transform: lowercase; }
 .chip.completed { color: var(--ok); } .chip.failed, .chip.cancelled { color: var(--bad); } .chip.running { color: var(--run); }
-.detail { background: var(--surface); border: 1px solid var(--line); padding: 16px; display: grid; gap: 16px; min-width: 0; }
+.detail { background: var(--surface); border: 1px solid var(--line); padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .dhead { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
 .dhead .id { font-family: var(--mono); font-size: .8125rem; color: var(--muted); overflow-wrap: anywhere; }
 .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 16px; margin: 0; }

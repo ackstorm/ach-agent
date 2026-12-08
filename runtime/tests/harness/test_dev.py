@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from ach_runtime.harness.admission import (
     AdmissionTicket,
 )
 from ach_runtime.harness.control import assemble
-from ach_runtime.harness.dev import DevRuns, ShownDelivery, _auth, dev_app, force_one_session
+from ach_runtime.harness.dev import DevLog, DevRuns, ShownDelivery, _auth, dev_app, force_one_session
 from ach_runtime.manifest import TUI_CHANNEL, TUI_SESSION, TUI_WORKSPACE
 
 FIXTURES = Path(__file__).parents[1] / "config" / "fixtures"
@@ -235,5 +236,58 @@ async def test_the_page_is_served_only_with_ui() -> None:
             assert page.status_code == status
             if ui:
                 assert page.headers["content-type"].startswith("text/html") and "<title>ach-agent dev page" in page.text
+    finally:
+        await control.close()
+
+
+def _record(message: str, **extra) -> logging.LogRecord:
+    record = logging.LogRecord("ach_runtime.x", logging.INFO, __file__, 1, message, (), None)
+    record.__dict__.update(extra)
+    return record
+
+
+def test_devlog_keeps_run_records_copies_totals_and_caps_the_ring() -> None:
+    runs = DevRuns()
+    runs["inv-1"] = {"invocation_id": "inv-1", "state": "running"}
+    handler = DevLog(runs)
+    handler.handle(_record("run step", invocation_id="inv-1", duration_ms=5, usage_input=7))
+    handler.handle(_record("something else", invocation_id="inv-1"))
+    handler.handle(_record("run step", invocation_id="other", duration_ms=1))
+    handler.handle(_record("invocation completed", invocation_id="inv-1", duration_ms=90, usage_input=7,
+                           usage_output=2, usage_cache_read=3, usage_cost_usd=0.5))
+    assert [e["message"] for e in handler.trace["inv-1"]] == ["run step", "invocation completed"]
+    assert handler.trace["inv-1"][0]["usage_input"] == 7 and "time" in handler.trace["inv-1"][0]
+    assert "other" in handler.trace
+    assert runs["inv-1"]["duration_ms"] == 90 and runs["inv-1"]["usage_cache_read"] == 3
+    assert runs["inv-1"]["usage_cost_usd"] == 0.5 and "usage_output" in runs["inv-1"]
+    assert [n for n, _ in handler.lines] == [1, 2, 3, 4]
+    for _ in range(2100):
+        handler.handle(_record("noise"))
+    assert len(handler.lines) == 2000 and handler.lines[-1][0] == 2104
+    for _ in range(600):
+        handler.handle(_record("run tool", invocation_id="inv-2", tool="t", outcome="success", duration_ms=1))
+    assert len(handler.trace["inv-2"]) == 500
+
+
+async def test_trace_logs_and_metrics_routes() -> None:
+    control = await _control()
+    try:
+        runs = DevRuns()
+        runs["inv-1"] = {"invocation_id": "inv-1"}
+        runs["inv-2"] = {"invocation_id": "inv-2"}
+        handler = DevLog(runs)
+        for n in range(3):
+            handler.handle(_record("run step", invocation_id="inv-1", duration_ms=n))
+        app = dev_app(control, runs, devlog=handler)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://dev") as client:
+            assert len((await client.get("/runs/inv-1/trace")).json()) == 3
+            assert (await client.get("/runs/inv-2/trace")).json() == []
+            assert (await client.get("/runs/nope/trace")).status_code == 404
+            assert [x["seq"] for x in (await client.get("/logs")).json()["lines"]] == [1, 2, 3]
+            newer = (await client.get("/logs", params={"after": 1})).json()
+            assert [x["seq"] for x in newer["lines"]] == [2, 3] and newer["next"] == 3
+            assert (await client.get("/logs", params={"after": 3})).json() == {"lines": [], "next": 3}
+            metrics = await client.get("/metrics")
+            assert metrics.headers["content-type"].startswith("text/plain") and "ach_agent_" in metrics.text
     finally:
         await control.close()

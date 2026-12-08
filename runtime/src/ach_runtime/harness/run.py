@@ -30,11 +30,12 @@ from ach_runtime.channels.event import Event, RoutedEvent
 from ach_runtime.channels.openai import _retrieve
 from ach_runtime.harness.agent import AGENT_FACADE_PORT, SINGLE_UNIT_WARNING, make_agent_assembly
 from ach_runtime.harness.boot import run_control
-from ach_runtime.harness.dev import DevRuns, ShownDelivery, dev_app, dev_server, force_one_session
+from ach_runtime.harness.dev import DevLog, DevRuns, ShownDelivery, dev_app, dev_server, force_one_session
 from ach_runtime.harness.local import LocalRoutingTransport, LocalSource
 from ach_runtime.harness.refs import session_ref, workspace_name, workspace_ref
 from ach_runtime.config.canonical import compute_config_version
 from ach_runtime.config.schema import parse_config
+from ach_runtime.observability.runs import configure_logging
 from ach_runtime.manifest import (
     _TUI_CHANNEL, KEY_ENV, LOCAL_NAMESPACE, TUI_CHANNEL, TUI_SESSION, TUI_TOKEN_ENV, TUI_WORKSPACE, URL_ENV,
     local_skill_dirs,
@@ -180,6 +181,10 @@ async def run_local(
     created: list[LocalSource] = []
     controls: list[Any] = []
     runs = DevRuns()
+    devlog = DevLog(runs) if event_text is None else None
+    if devlog is not None:
+        configure_logging()  # first, or the handler on root hides the warning from lastResort
+        logging.getLogger().addHandler(devlog)
     dev: Any = None
     dev_task: asyncio.Task[None] | None = None
     task: asyncio.Task[None] | None = None
@@ -227,7 +232,7 @@ async def run_local(
 
             await _wait(ready, "the harness to be ready", task, deadline)
         if event_text is None:
-            dev = dev_server(dev_app(controls[0], runs, ui=ui, generated=generated, ingress_url=f"http://127.0.0.1:{INGRESS_PORT}"), DEV_PORT)
+            dev = dev_server(dev_app(controls[0], runs, ui=ui, generated=generated, devlog=devlog, ingress_url=f"http://127.0.0.1:{INGRESS_PORT}"), DEV_PORT)
             dev_task = asyncio.create_task(dev.serve())
 
         if not with_tui and event_text is None:  # the page and the channels are the whole run
@@ -301,6 +306,8 @@ async def run_local(
                 task.cancel()
         for source in created:  # stops engine processes; the workspace directory is kept
             await source.aclose()
+        if devlog is not None:
+            logging.getLogger().removeHandler(devlog)
         say("stopped")
         if log_path is not None:
             os.dup2(terminal, 2)

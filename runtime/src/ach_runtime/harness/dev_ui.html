@@ -8,6 +8,7 @@
 :root {
   --bg: #eaf0f1; --surface: #ffffff; --ink: #14272b; --muted: #52666b; --line: #cbd7da;
   --accent: #0b6b78; --accent-ink: #ffffff; --ok: #1c7447; --warn: #8f5400; --bad: #b3261e; --run: #2553c4;
+  --model: #0b6b78; --tool: #8a5a00; --start: #6b7c80;
   --ui: system-ui, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   color-scheme: light;
@@ -16,6 +17,7 @@
   :root {
     --bg: #0e191c; --surface: #16252a; --ink: #e3eef0; --muted: #9ab0b5; --line: #2c4046;
     --accent: #62c6d3; --accent-ink: #05252a; --ok: #62d09a; --warn: #e8b45c; --bad: #f28d83; --run: #93b3ff;
+    --model: #62c6d3; --tool: #e8b45c; --start: #7d9297;
     color-scheme: dark;
   }
 }
@@ -67,17 +69,88 @@ button.go:hover { filter: brightness(1.1); }
 .run dl { margin: 0; padding: 0 12px 12px; display: flex; flex-direction: column; gap: 8px; }
 .run dt { font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
 .run dd { margin: 0; overflow-wrap: anywhere; font-size: .9375rem; white-space: pre-wrap; }
+.tabs { display: flex; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.tabs button { font: 600 .9375rem/1.3 var(--ui); padding: 8px 16px; background: none; border: 0;
+  border-bottom: 3px solid transparent; color: var(--muted); cursor: pointer; }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.tabpanel { display: flex; flex-direction: column; gap: 24px; }
+.tabpanel[hidden] { display: none; }
+.totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.tot { background: var(--surface); border: 1px solid var(--line); padding: 12px; min-width: 0; }
+.tot b { display: block; font: 600 1.375rem/1.2 var(--ui); font-variant-numeric: tabular-nums; }
+.tot span { font-size: .8125rem; color: var(--muted); }
+.obench { display: grid; grid-template-columns: minmax(0, 320px) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .obench { grid-template-columns: minmax(0, 1fr); } }
+.oruns { display: grid; gap: 8px; }
+.runrow { text-align: left; background: var(--surface); border: 1px solid var(--line); padding: 8px 12px;
+  cursor: pointer; display: grid; gap: 2px; font: inherit; color: inherit; min-width: 0; }
+.runrow[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.runrow .top { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
+.runrow .ch { font: 600 .875rem/1.3 var(--mono); overflow-wrap: anywhere; }
+.runrow .meta { font-size: .8125rem; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.chip { font: 600 .75rem/1 var(--ui); padding: 3px 6px; border: 1px solid currentColor; text-transform: lowercase; }
+.chip.completed { color: var(--ok); } .chip.failed, .chip.cancelled { color: var(--bad); } .chip.running { color: var(--run); }
+.detail { background: var(--surface); border: 1px solid var(--line); padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.dhead { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.dhead .id { font-family: var(--mono); font-size: .8125rem; color: var(--muted); overflow-wrap: anywhere; }
+.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 16px; margin: 0; }
+.kv div { min-width: 0; } .kv dt { font-size: .75rem; color: var(--muted); } .kv dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: .8125rem; color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; }
+.wf { display: grid; gap: 6px; }
+.wfrow { display: grid; grid-template-columns: minmax(0, 230px) minmax(0, 1fr) 64px; gap: 8px; align-items: center; font-size: .8125rem; }
+@media (max-width: 560px) { .wfrow { grid-template-columns: minmax(0, 1fr) 56px; } .wfrow .lane { grid-column: 1 / -1; grid-row: 2; } }
+.wfrow .lbl { font-family: var(--mono); overflow-wrap: anywhere; }
+.wfrow .dur { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.lane { position: relative; height: 16px; background: color-mix(in srgb, var(--line) 35%, transparent); }
+.bar { position: absolute; top: 2px; bottom: 2px; min-width: 2px; }
+.bar.start { background: var(--start); } .bar.model { background: var(--model); } .bar.tool { background: var(--tool); } .bar.err { background: var(--bad); }
+.ttft { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); }
+.anom { border-left: 3px solid var(--bad); padding: 8px 12px; background: color-mix(in srgb, var(--bad) 8%, transparent); font-size: .875rem; }
+details > summary { cursor: pointer; font-weight: 600; font-size: .9375rem; }
+.logbox { margin: 8px 0 0; padding: 12px; background: var(--bg); border: 1px solid var(--line); overflow: auto;
+  font: 400 .75rem/1.6 var(--mono); white-space: pre; }
+.tail { max-height: 360px; }
+.mtable { border-collapse: collapse; width: 100%; font-size: .8125rem; }
+.mtable th, .mtable td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.mtable td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+button.sm { background: transparent; color: var(--ink); border: 1px solid var(--line); padding: 4px 12px; font: inherit; font-size: .875rem; cursor: pointer; }
 </style>
 </head>
 <body>
 <div class="page">
   <h1>ach-agent dev page</h1>
   <p class="hint">Every call goes through the real ingress, so auth, routing and the prompt template are the ones a deployed agent uses. All events run in turn in the one session.</p>
-  <div class="bench">
-    <nav class="col" aria-label="Channels"><h3>Channels</h3><div id="channels"></div></nav>
-    <main class="col"><h3>Send an event</h3><div class="panel" id="form"></div></main>
-    <section class="col" aria-label="Runs"><h3>Runs</h3><ol class="runs" id="runs"></ol></section>
+  <div class="tabs" role="tablist" aria-label="Dev page sections">
+    <button type="button" role="tab" id="tab-send" aria-controls="p-send" aria-selected="true" tabindex="0">Send events</button>
+    <button type="button" role="tab" id="tab-obs" aria-controls="p-obs" aria-selected="false" tabindex="-1">Observability</button>
   </div>
+  <section class="tabpanel" id="p-send" role="tabpanel" aria-labelledby="tab-send">
+    <div class="bench">
+      <nav class="col" aria-label="Channels"><h3>Channels</h3><div id="channels"></div></nav>
+      <main class="col"><h3>Send an event</h3><div class="panel" id="form"></div></main>
+      <section class="col" aria-label="Runs"><h3>Runs</h3><ol class="runs" id="runs"></ol></section>
+    </div>
+  </section>
+  <section class="tabpanel" id="p-obs" role="tabpanel" aria-labelledby="tab-obs" hidden>
+    <div class="totals" aria-label="This dev run">
+      <div class="tot"><b id="t-runs"></b><span>runs (failed)</span></div>
+      <div class="tot"><b id="t-p50"></b><span>median run time</span></div>
+      <div class="tot"><b id="t-tok"></b><span>tokens in / out</span></div>
+      <div class="tot"><b id="t-cache"></b><span>input read from cache</span></div>
+      <div class="tot"><b id="t-cost"></b><span>cost, USD</span></div>
+    </div>
+    <p class="hint">Totals since this <code>ach-agent run</code> started, from each finished run's completion record.</p>
+    <div class="obench">
+      <div class="oruns" id="oruns" aria-label="Runs"></div>
+      <article class="detail" id="detail" tabindex="-1"><p class="hint">Pick a run.</p></article>
+    </div>
+    <section class="col" aria-label="Log">
+      <div class="row"><h3>Log</h3><button type="button" class="sm" id="pause" aria-pressed="false">Pause</button></div>
+      <pre class="logbox tail" id="tail" tabindex="0"></pre>
+    </section>
+    <section class="col" aria-label="Metrics"><h3>Metrics</h3><div id="metrics"></div></section>
+  </section>
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -221,6 +294,125 @@ document.addEventListener("toggle", (e) => {
   if (d) d.open ? state.open.add(d.dataset.id) : state.open.delete(d.dataset.id);
 }, true);
 document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "f-text") send(); });
+
+// ---- Observability tab
+const fmtMs = (ms) => ms == null ? "…" : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+const fmtN = (n) => Number(n || 0).toLocaleString("en-US");
+const obs = { runs: [], selected: null, trace: [], logOpen: false, lines: [], after: 0, paused: false };
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+const obsVisible = () => !$("p-obs").hidden;
+const setHTML = (el, html) => { if (el._html !== html) el.innerHTML = el._html = html; };  // keeps focus, scroll and selection when nothing changed
+const getJSON = async (path) => JSON.parse((await call(path)).text);
+
+function selectTab(t) {
+  tabs.forEach((x) => { const on = x === t; x.setAttribute("aria-selected", on); x.tabIndex = on ? 0 : -1; $(x.getAttribute("aria-controls")).hidden = !on; });
+  t.focus();
+  if (obsVisible()) { obsPoll(); metricsPoll(); }
+}
+tabs.forEach((t, i) => {
+  t.addEventListener("click", () => selectTab(t));
+  t.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); selectTab(tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]); }
+  });
+});
+
+function renderTotals() {
+  const sum = (k) => obs.runs.reduce((a, r) => a + (r[k] || 0), 0);
+  const times = obs.runs.map((r) => r.duration_ms).filter((d) => d != null).sort((a, b) => a - b), n = times.length;
+  const mid = n ? (n % 2 ? times[(n - 1) / 2] : (times[n / 2 - 1] + times[n / 2]) / 2) : null;
+  const tin = sum("usage_input");
+  $("t-runs").textContent = `${obs.runs.length} (${obs.runs.filter((r) => r.state === "failed").length})`;
+  $("t-p50").textContent = fmtMs(mid);
+  $("t-tok").textContent = `${fmtN(tin)} / ${fmtN(sum("usage_output"))}`;
+  const cr = sum("usage_cache_read");
+  $("t-cache").textContent = tin + cr ? `${Math.round(100 * cr / (tin + cr))} %` : "…";
+  $("t-cost").textContent = sum("usage_cost_usd").toFixed(4);
+}
+
+function renderRunList() {
+  setHTML($("oruns"), obs.runs.map((r) => `<button type="button" class="runrow" data-run="${esc(r.invocation_id)}" aria-pressed="${r.invocation_id === obs.selected}">
+    <span class="top"><span class="ch">${esc(r.channel)}</span><span class="chip ${esc(r.state)}">${esc(r.state)}</span></span>
+    <span class="meta">${fmtMs(r.duration_ms)} · $${Number(r.usage_cost_usd || 0).toFixed(4)} · ${esc((r.acceptedAt || "").slice(11, 19))}</span>
+    <span class="meta mono">${esc(r.workspaceKey)} / ${esc(r.sessionKey)}</span></button>`).join("") || '<p class="hint">No runs yet.</p>');
+}
+
+function renderDetail() {
+  const r = obs.runs.find((x) => x.invocation_id === obs.selected), el = $("detail");
+  if (!r) { setHTML(el, '<p class="hint">Pick a run.</p>'); return; }
+  const t0 = Date.parse(r.acceptedAt), rows = [], anomalies = [];
+  const steps = obs.trace.filter((e) => e.message === "run step");
+  let end = 0, started = null;
+  for (const e of obs.trace) {
+    const dur = e.duration_ms || 0;
+    if (e.message === "run started") { started = e; end = Math.max(end, dur); rows.push({ kind: "start", label: "queued + start", at: 0, dur }); }
+    else if (e.message === "run step" || e.message === "run tool") {
+      const at = Math.max(0, Date.parse(e.time) - t0 - dur);  // the record is written as the step ends
+      end = Math.max(end, at + dur);
+      if (e.message === "run step") rows.push({ kind: "model", label: `model call ${steps.indexOf(e) + 1} · ${fmtN(e.usage_input)}→${fmtN(e.usage_output)} tok`, at, dur, ttft: e.ttft_ms });
+      else { const bad = e.outcome === "failed"; rows.push({ kind: bad ? "err" : "tool", label: `${e.tool}${bad ? " · failed" : ""}`, at, dur }); }
+    } else if (e.message === "ACH operational anomaly") anomalies.push(e.kind);
+  }
+  if (r.duration_ms != null) end = Math.max(end, r.duration_ms);
+  end = end || 1;
+  const pct = (v) => `${(100 * v / end).toFixed(2)}%`;
+  const wf = rows.map((x) => `<div class="wfrow"><span class="lbl">${esc(x.label)}</span><span class="lane"><span class="bar ${x.kind}" style="left:${pct(x.at)};width:${pct(x.dur)}"></span>${x.ttft != null ? `<span class="ttft" title="first token" style="left:${pct(x.at + x.ttft)}"></span>` : ""}</span><span class="dur">${fmtMs(x.dur)}</span></div>`);
+  const sum = (k) => steps.reduce((a, e) => a + (e[k] || 0), 0);
+  const done = obs.trace.find((e) => e.message === "invocation completed");
+  setHTML(el, `<div class="dhead"><h2>${esc(r.channel)}</h2><span class="chip ${esc(r.state)}">${esc(r.state)}</span><span class="id">${esc(r.invocation_id)}</span></div>
+    <dl class="kv"><div><dt>Run time</dt><dd>${fmtMs(r.duration_ms)}</dd></div><div><dt>Start</dt><dd>${fmtMs(started && started.duration_ms)}</dd></div>
+      <div><dt>Tokens in / out</dt><dd>${fmtN(sum("usage_input"))} / ${fmtN(sum("usage_output"))}</dd></div><div><dt>From cache</dt><dd>${fmtN(sum("usage_cache_read"))}</dd></div>
+      <div><dt>Cost, USD</dt><dd>${sum("usage_cost_usd").toFixed(4)}</dd></div><div><dt>Model</dt><dd class="mono">${esc(done && done.model)}</dd></div></dl>
+    ${anomalies.map((k) => `<p class="anom">${esc(k)}</p>`).join("")}
+    <div class="legend" aria-hidden="true"><span><i style="background:var(--start)"></i>start</span><span><i style="background:var(--model)"></i>model call</span><span><i style="background:var(--tool)"></i>tool call</span><span><i style="background:var(--ink);width:2px"></i>first token</span></div>
+    <div class="wf">${wf.join("") || '<p class="hint">No records yet.</p>'}</div>
+    ${r.state === "running" ? '<p class="hint">Running: the timeline grows as records arrive.</p>' : ""}
+    <details id="rawlog" ${obs.logOpen ? "open" : ""}><summary>Log lines of this run (${obs.trace.length})</summary><pre class="logbox">${esc(obs.trace.map((e) => JSON.stringify(e)).join("\n"))}</pre></details>`);
+}
+
+let obsBusy = false;
+async function obsPoll() {
+  if (obsBusy || !obsVisible()) return;
+  obsBusy = true;
+  try {
+    obs.runs = await getJSON("/runs");
+    if (obs.selected) obs.trace = await getJSON(`/runs/${encodeURIComponent(obs.selected)}/trace`);
+    renderTotals(); renderRunList(); renderDetail();
+    if (!obs.paused) {
+      const r = await getJSON(`/logs?after=${obs.after}`);
+      if (r.next < obs.after) { obs.lines = []; obs.after = r.next; }  // the agent restarted: its log counts from 1 again
+      if (r.lines.length) {
+        obs.after = r.next;
+        obs.lines = obs.lines.concat(r.lines.map((l) => l.line)).slice(-2000);
+        const box = $("tail"), atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
+        box.textContent = obs.lines.join("\n");
+        if (atEnd) box.scrollTop = box.scrollHeight;
+      }
+    }
+  } catch (e) { /* the next tick retries */ }
+  obsBusy = false;
+}
+
+const COUNTERS = ["ach_agent_turns_total", "ach_agent_turn_tokens_total", "ach_agent_turn_cost_usd_total", "ach_agent_runs_total"];
+async function metricsPoll() {
+  if (!obsVisible()) return;
+  try {
+    const rows = [];
+    for (const line of (await call("/metrics")).text.split("\n")) {
+      const m = /^([a-z_]+)(\{.*\})? (\S+)$/.exec(line);
+      if (m && COUNTERS.includes(m[1])) rows.push(`<tr><td>${esc(m[1])}</td><td>${esc((m[2] || "").slice(1, -1))}</td><td>${esc(m[3])}</td></tr>`);
+    }
+    setHTML($("metrics"), rows.length ? `<table class="mtable"><thead><tr><th>Counter</th><th>Labels</th><th>Value</th></tr></thead><tbody>${rows.join("")}</tbody></table>` : '<p class="hint">No samples yet.</p>');
+  } catch (e) { /* the next tick retries */ }
+}
+
+document.addEventListener("click", (e) => {
+  const run = e.target.closest("[data-run]");
+  if (run) { obs.selected = run.dataset.run; obs.trace = []; obsPoll(); $("detail").focus(); }
+  if (e.target.id === "pause") { obs.paused = !obs.paused; e.target.textContent = obs.paused ? "Resume" : "Pause"; e.target.setAttribute("aria-pressed", obs.paused); }
+});
+document.addEventListener("toggle", (e) => { if (e.target.id === "rawlog") obs.logOpen = e.target.open; }, true);
+setInterval(obsPoll, 2000);
+setInterval(metricsPoll, 5000);
 
 (async () => {
   state.channels = JSON.parse((await call("/channels")).text);

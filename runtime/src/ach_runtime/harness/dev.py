@@ -4,8 +4,10 @@ results are shown instead of delivered, and cron/queue events are fired by hand 
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
+from collections import deque
 from importlib import resources
 from contextlib import contextmanager
 from dataclasses import replace
@@ -14,6 +16,7 @@ from typing import Any
 
 import httpx
 import uvicorn
+from prometheus_client import generate_latest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
@@ -27,12 +30,47 @@ from ach_runtime.harness.admission import (
 )
 from ach_runtime.harness.result_delivery import ResultDelivery
 from ach_runtime.manifest import TUI_CHANNEL, TUI_SESSION, TUI_WORKSPACE
+from ach_runtime.observability.runs import _SafeRecordFormatter
 
 log = logging.getLogger(__name__)
 
 
 class DevRuns(dict):
     """invocation_id -> what the dev port reports about that run, in acceptance order."""
+
+
+_TRACED = {"run started", "run step", "run tool", "invocation completed", "ACH operational anomaly"}
+_TOTALS = ("duration_ms", "usage_input", "usage_output", "usage_cache_read", "usage_cost_usd")
+
+
+class DevLog(logging.Handler):
+    """The dev page's view of the log: a ring of every line the log file gets, and the run records
+    of each invocation, in memory only."""
+
+    def __init__(self, runs: DevRuns) -> None:
+        super().__init__()
+        self.runs = runs
+        self.setFormatter(_SafeRecordFormatter())  # the redacted JSON line of the log file
+        self.lines: deque[tuple[int, str]] = deque(maxlen=2000)
+        self.trace: dict[str, list[dict[str, Any]]] = {}
+        self._seq = 0
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            line = self.format(record)
+            self._seq += 1
+            self.lines.append((self._seq, line))
+            fields = json.loads(line)
+            if fields["message"] not in _TRACED or not (inv := fields.get("invocation_id")):
+                return
+            entry = {**fields, "time": datetime.fromtimestamp(record.created, UTC).isoformat()}
+            entries = self.trace.setdefault(inv, [])
+            if len(entries) < 500:
+                entries.append(entry)
+            if fields["message"] == "invocation completed" and (run := self.runs.get(inv)) is not None:
+                run.update({k: fields.get(k) for k in _TOTALS})
+        except Exception:  # noqa: BLE001 - a log handler never breaks the run
+            self.handleError(record)
 
 
 def _settle(run: dict[str, Any], done: Any) -> None:
@@ -107,8 +145,10 @@ def _auth(channel: Any, generated: dict[str, str]) -> tuple[str, str, str, bool]
 
 
 def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[str, str] | None = None,
-            transport: httpx.AsyncBaseTransport | None = None, ingress_url: str = INGRESS) -> FastAPI:
+            transport: httpx.AsyncBaseTransport | None = None, ingress_url: str = INGRESS,
+            devlog: DevLog | None = None) -> FastAPI:
     app = FastAPI()
+    devlog = devlog or DevLog(runs)
     channels = {channel.name: channel for channel in control.config.channels}
     generated = generated or {}
 
@@ -200,6 +240,21 @@ def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[st
         if (run := runs.get(invocation_id)) is None:
             raise HTTPException(404, "unknown run")
         return run
+
+    @app.get("/runs/{invocation_id}/trace")
+    async def get_trace(invocation_id: str) -> list[dict[str, Any]]:
+        if invocation_id not in runs:
+            raise HTTPException(404, "unknown run")
+        return devlog.trace.get(invocation_id, [])
+
+    @app.get("/logs")
+    async def get_logs(after: int = 0) -> dict[str, Any]:
+        lines = [{"seq": n, "line": line} for n, line in list(devlog.lines) if n > after][:500]
+        return {"lines": lines, "next": lines[-1]["seq"] if lines else after}
+
+    @app.get("/metrics")
+    async def metrics() -> Response:  # the registry the ingress serves at /metrics
+        return Response(generate_latest(), media_type="text/plain")
 
     return app
 

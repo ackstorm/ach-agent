@@ -19,6 +19,8 @@ Each run starts a new session; files in the workspace stay.
   completes can still be wrong.
 - A request that writes (a ticket comment, a message, a file in a shared drive) writes for real. Point it
   at a test item, or tell the user before running it.
+- A run signed in with `ach-cli login` lasts as long as that token, 60 minutes: after that, model and tool
+  calls fail. Restart `ach-agent run`; files in the workspace stay.
 - Locally the agent acts with the user's own identity and permissions. In the cluster it acts with the
   identity its `keyFrom` gives it, which may see less: anything it must read or edit has to be shared with
   that identity.

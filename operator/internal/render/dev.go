@@ -46,11 +46,13 @@ func DevEnvName(secret, key string) string { return sanitizeEnvSegment(secret + 
 
 // DevRender is the output of RenderDev; it marshals to line 4 of the contract.
 type DevRender struct {
-	Config     WSConfig          `json:"config"`
-	Secrets    map[string]string `json:"secrets"`
-	Optional   []string          `json:"optional,omitempty"`
-	PromptFile string            `json:"promptFile,omitempty"`
-	Skills     []v1.DevSkill     `json:"skills,omitempty"`
+	Config   WSConfig          `json:"config"`
+	Secrets  map[string]string `json:"secrets"`
+	Optional []string          `json:"optional,omitempty"`
+	// Environments are hydrated after the config's own, merged into one catalog.
+	Environments []string      `json:"environments,omitempty"`
+	PromptFile   string        `json:"promptFile,omitempty"`
+	Skills       []v1.DevSkill `json:"skills,omitempty"`
 }
 
 // RenderDev checks the Agent as written, then renders it for a dev run. The caller has
@@ -72,8 +74,8 @@ func RenderDev(a v1.Agent) (DevRender, error) {
 		if a.Spec.Ach == nil {
 			return DevRender{}, errors.New("dev.ach needs capabilityServer ach")
 		}
-		if dev.Ach.Environment != "" {
-			a.Spec.Ach.Environment = dev.Ach.Environment
+		if len(dev.Ach.Environments) > 0 {
+			a.Spec.Ach.Environment = dev.Ach.Environments[0]
 		}
 		if dev.Ach.Model != nil {
 			a.Spec.Ach.Model = *dev.Ach.Model
@@ -99,6 +101,9 @@ func RenderDev(a v1.Agent) (DevRender, error) {
 		return DevRender{}, err
 	}
 	out := DevRender{Config: cfg, Secrets: map[string]string{}, Skills: dev.Skills}
+	if dev.Ach != nil && len(dev.Ach.Environments) > 1 {
+		out.Environments = dev.Ach.Environments[1:]
+	}
 	for _, b := range bindings {
 		if b.Name != AchKeyEnv {
 			out.Secrets[b.Name] = DevEnvName(b.SecretKeyRef.Name, b.SecretKeyRef.Key)

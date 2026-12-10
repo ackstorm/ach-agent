@@ -1401,6 +1401,7 @@ async def assemble(
     facade_transport: httpx.AsyncBaseTransport | None = None,
     source_factory: Callable[[ExecutionBootstrap, str], WorkspaceSource] | None = None,
     memory_off: bool = False,  # a dev run: the memory block stays in the config, no facade is built
+    extra_environments: tuple[str, ...] = (),  # a dev run: further Environments merged into the catalog
 ) -> Control:
     facade_endpoint = config.infrastructure.facade_endpoint
     if facade_endpoint is None:
@@ -1420,7 +1421,7 @@ async def assemble(
         ach_client = httpx.AsyncClient(transport=ach_transport, timeout=30)
         hydrator = Hydrator(resolve_ek=ach_key.current, client=ach_client)
         try:
-            catalog = await hydrator.load(HydrationInput.from_config(config))
+            catalog = await hydrator.load(replace(HydrationInput.from_config(config), environments=extra_environments))
             if clash := sorted(extra.keys() & {item.id for item in catalog.mcp_servers}):
                 raise WorkspaceAssemblyUnavailable(
                     f"capability.ach.mcpServers {', '.join(clash)}: the ACH environment already has that MCP server"

@@ -672,8 +672,15 @@ spec:
                   ach:
                     description: DevAchSpec replaces the ACH settings of a local run.
                     properties:
-                      environment:
-                        type: string
+                      environments:
+                        description: |-
+                          Environments are the ACH Environments a local run hydrates together, as a folder that
+                          hydrated them does; the first replaces ach.environment. Several need a signed-in profile:
+                          an ek- key is bound to one Environment.
+                        items:
+                          type: string
+                        minItems: 1
+                        type: array
                       model:
                         description: AchModelSpec selects the ACH-served model.
                         properties:

@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `skills/ach-agent-builder`: a skill that takes a working session or a new folder to an agent in its own
   repository (install, `ach-agent init`, `spec.dev`, `run --tui|--ui|--event`, commit). It stops before deploying.
 
+### Changed
+
+- **BREAKING (dev runs only):** `spec.dev.ach.environment` becomes `spec.dev.ach.environments`, a list. A local run
+  hydrates them all and merges their models, MCP servers, skills, plugins and instructions, as a folder that
+  hydrated several Environments does; no Environment has to be created to build an agent. Move a single value
+  into a one-item list.
+
 ## [0.9.1] - 2026-12-08
 
 ### Added

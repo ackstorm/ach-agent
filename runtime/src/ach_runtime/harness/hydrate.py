@@ -332,6 +332,8 @@ class HydrationInput:
     environment: str
     model: str
     limits: tuple[int, int] | None = None  # (context, output); wins over model info
+    # A dev run's further Environments, hydrated with the same credential and merged after this one.
+    environments: tuple[str, ...] = ()
 
     @classmethod
     def from_config(cls, config: RuntimeConfig) -> HydrationInput:
@@ -381,6 +383,16 @@ class Hydrator:
         manifest = await fetch_hydration_manifest(
             source.base_url, ek, source.environment, identity=identity, client=self._client
         )
+        for environment in source.environments:
+            try:
+                more = await fetch_hydration_manifest(
+                    source.base_url, ek, environment,
+                    identity=ProcessIdentity(agent=source.agent, environment=environment), client=self._client,
+                )
+            except HydrationError as exc:
+                raise HydrationError(f"{environment}: {exc} (several Environments need a signed-in "
+                                     "profile, `ach-cli login`: an ek- key is bound to one)") from exc
+            manifest = _merge(manifest, more)
         entry = resolve_model(manifest, source.model)
         metadata = await fetch_model_metadata(source.base_url, ek, source.model, client=self._client)
         if source.limits is not None:
@@ -399,6 +411,21 @@ class Hydrator:
             plugins=tuple(manifest.context.plugins),
             instructions=tuple(manifest.context.instructions),
         )
+
+
+def _merge(first: HydrationManifest, more: HydrationManifest) -> HydrationManifest:
+    """`first` plus what `more` adds; an item already in `first` (same id, or name) keeps first's."""
+    def union(a: list[Any], b: list[Any]) -> list[Any]:
+        seen = {item.id or getattr(item, "name", "") for item in a}
+        return a + [item for item in b if (item.id or getattr(item, "name", "")) not in seen]
+
+    runtime = _RuntimeBlock.model_construct(**{
+        field: union(getattr(first.runtime, field), getattr(more.runtime, field))
+        for field in _RuntimeBlock.model_fields})
+    context = _ContextBlock.model_construct(**{
+        field: union(getattr(first.context, field), getattr(more.context, field))
+        for field in _ContextBlock.model_fields})
+    return first.model_copy(update={"runtime": runtime, "context": context})
 
 
 async def stage_context(

@@ -62,7 +62,7 @@ spec:
   dev:
     ach:
       profile: default                   # ach-cli profile: my identity and Hub URL
-      environment: CHANGE_ME
+      environments: [CHANGE_ME]          # the Environments this folder hydrated (ls .ach/), one granting the model
     prompt:
       system: {type: file, file: ./AGENTS.md}
 MANIFEST

@@ -40,7 +40,7 @@ func TestRenderDev(t *testing.T) {
 		v1.ChannelSpec{Name: "c2", Type: "cron", Cron: &v1.CronSpec{Schedule: "0 * * * *"},
 			Delivery: &v1.DeliverySpec{URL: "https://example.com/d", Headers: map[string]v1.HeaderValue{"X-Key": {SecretKeyRef: &v1.SecretKeyRef{Name: "dl-key", Key: "k"}}}}})
 	a.Spec.Dev = &v1.DevSpec{
-		Ach:    &v1.DevAchSpec{Profile: "default", Environment: "dev-env", Model: &v1.AchModelSpec{Name: "dev-model"}},
+		Ach:    &v1.DevAchSpec{Profile: "default", Environments: []string{"dev-env", "tools-a", "tools-b"}, Model: &v1.AchModelSpec{Name: "dev-model"}},
 		Prompt: &v1.DevPromptSpec{System: v1.DevSystemPrompt{Type: "file", File: "./AGENTS.md"}},
 		Skills: []v1.DevSkill{{Name: "triage", Path: "./skills/triage"}},
 	}
@@ -51,6 +51,9 @@ func TestRenderDev(t *testing.T) {
 	c := r.Config
 	if c.Capability.Ach == nil || c.Capability.Ach.Environment != "dev-env" || c.Capability.Ach.Model.Name != "dev-model" {
 		t.Errorf("capability: %+v", c.Capability.Ach)
+	}
+	if !slices.Equal(r.Environments, []string{"tools-a", "tools-b"}) {
+		t.Errorf("environments %v", r.Environments)
 	}
 	if c.Workspace.Persistence.Type != "none" {
 		t.Errorf("persistence %q", c.Workspace.Persistence.Type)
@@ -102,7 +105,7 @@ func TestRenderDevRefusesPi(t *testing.T) {
 
 func TestRenderDevWrongBlock(t *testing.T) {
 	_, sa := minimalFixture()
-	sa.Spec.Dev = &v1.DevSpec{Ach: &v1.DevAchSpec{Environment: "x"}}
+	sa.Spec.Dev = &v1.DevSpec{Ach: &v1.DevAchSpec{Environments: []string{"x"}}}
 	if _, err := RenderDev(sa); err == nil {
 		t.Error("dev.ach on standalone accepted")
 	}

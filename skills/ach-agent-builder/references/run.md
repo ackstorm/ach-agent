@@ -1,0 +1,29 @@
+# Run it locally
+
+From the agent's folder:
+
+- `ach-agent run --tui`: the engine's terminal UI on the agent's session. Quit with `ctrl+c` twice.
+- `ach-agent run --tui --ui`: also the page at `http://127.0.0.1:8090/`. "Send events" calls the agent the way
+  its channels will ([channels](channels.md)); "Observability" shows each run's timeline (start, model calls
+  with time to first token, tool calls), tokens, cost and the log.
+- `ach-agent run --ui`: the page alone, no terminal needed.
+- `ach-agent run --event "<request>"` (or `@file`): one request, the reply on stdout; exit 0 when it
+  completed, 1 when it failed, 2 on a usage error. Use it from scripts and from an agent, which cannot drive
+  the TUI.
+
+Each run starts a new session; files in the workspace stay.
+
+## Test
+
+- Use the requests the agent will really get, the hardest one included, and read the reply: a run that
+  completes can still be wrong.
+- A request that writes (a ticket comment, a message, a file in a shared drive) writes for real. Point it
+  at a test item, or tell the user before running it.
+- Locally the agent acts with the user's own identity and permissions. In the cluster it acts with the
+  identity its `keyFrom` gives it, which may see less: anything it must read or edit has to be shared with
+  that identity.
+- The local run starts warnings that are expected: the profile is not loaded (local defaults apply) and
+  memory is off.
+
+When it gives the right answer to the hardest request, the agent is ready: commit if the user wants it
+(`SKILL.md`), and say that deployment is the next step.

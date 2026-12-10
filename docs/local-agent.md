@@ -58,7 +58,7 @@ request reaches the agent as a webhook message, not through an A2A channel. `lim
 
 `ach-agent init` writes a first Agent CR to `./agent.yaml` (`--config <path>` picks another) and stops if the
 file exists, and writes a one-line `AGENTS.md` beside it when there is none. It runs no image. Replace every
-`CHANGE_ME` (`ach.environment`, the token-exchange `identity`, `dev.ach.environment`) and the rest with your agent:
+`CHANGE_ME` (`ach.environment`, the token-exchange `identity`, `dev.ach.environments`) and the rest with your agent:
 
 ```yaml
 apiVersion: ach-agent.ackstorm.ai/v1alpha1
@@ -86,7 +86,7 @@ spec:
   dev:
     ach:
       profile: default                   # ach-cli profile: my identity and Hub URL
-      environment: CHANGE_ME
+      environments: [CHANGE_ME]          # the Environments this folder hydrated (ls .ach/), one granting the model
     prompt:
       system: {type: file, file: ./AGENTS.md}
 ```
@@ -101,7 +101,7 @@ Agent and then starts the runtime image as above. An Agent CR with no `dev` bloc
 | Key | In a dev run |
 |---|---|
 | `dev.ach.profile` | The ach-cli profile whose URL and credential replace `ach.baseUrl` and `ach.keyFrom`. Unset: ach-cli's default profile, with a warning. |
-| `dev.ach.environment` | Replaces `ach.environment`. |
+| `dev.ach.environments` | The Environments the run hydrates together, as a folder that hydrated them does: their models, MCP servers, skills, plugins and instructions merge (the first one wins on a name both have), and the first replaces `ach.environment`. One of them must grant the model (`tools-*` Environments grant none). Several need a signed-in profile (`ach-cli login`): an `ek-` key is bound to one Environment. |
 | `dev.ach.model` | Replaces `ach.model` whole. |
 | `dev.standalone.model` | Replaces `standalone.model` whole. |
 | `dev.prompt.system` | Replaces `prompt.system`: `type: file` only, the path relative to the Agent CR file. |

@@ -37,6 +37,9 @@ FROM ${ACH_AGENT_IMAGE}
    `--config` it reads `./agent.yaml`, which makes the agent's own directory its workspace.
 5. Iterate: edit the Agent CR or prompt, quit the TUI, run again.
 
+The skill [`ach-agent-builder`](../skills/ach-agent-builder/SKILL.md) walks an agent (or a person) through these
+steps, from a folder that already works in a session to the agent's own repository.
+
 The harness hydrates the environment at boot and warms the session with one turn before the TUI opens,
 so a bad environment, model or credential fails before you type anything.
 

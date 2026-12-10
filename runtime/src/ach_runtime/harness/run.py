@@ -162,6 +162,7 @@ async def run_local(
     name = wire["agent"]["name"]
     local_skills = local_skill_dirs(doc.get("skills", []), base_dir)
     assembly_kwargs["memory_off"] = True
+    assembly_kwargs["extra_environments"] = tuple(doc.get("environments", ()))
     hidden = set(doc["secrets"]) | set(doc["secrets"].values())
     notes.append("WARN profile not loaded; local defaults used")
     if event_text is None and with_tui:

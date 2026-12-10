@@ -798,8 +798,12 @@ type DevAchSpec struct {
 	// Profile is the ACH profile the local run hydrates.
 	// +optional
 	Profile string `json:"profile,omitempty"`
+	// Environments are the ACH Environments a local run hydrates together, as a folder that
+	// hydrated them does; the first replaces ach.environment. Several need a signed-in profile:
+	// an ek- key is bound to one Environment.
 	// +optional
-	Environment string `json:"environment,omitempty"`
+	// +kubebuilder:validation:MinItems=1
+	Environments []string `json:"environments,omitempty"`
 	// +optional
 	Model *AchModelSpec `json:"model,omitempty"`
 }

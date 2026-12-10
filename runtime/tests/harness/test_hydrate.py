@@ -887,3 +887,49 @@ def test_stage_context_stages_instructions_except_excluded_ones() -> None:
 
     assert fetched == ["/content/instruction/rules"]
     assert (root / "instructions" / "rules" / "rules.md").read_bytes() == b"Be brief.\n"
+
+
+async def test_hydrator_merges_further_environments_of_a_dev_run() -> None:
+    tools = {
+        "environment": "tools-gitlab",
+        "runtime": {"models": [], "mcpServers": [
+            {"id": "mcp-gitlab", "endpoint": "https://ach.example.com/mcp/mcp-gitlab"},
+            {"id": "mcp-google-calendar-ro", "endpoint": "https://other.example/mcp"},
+        ]},
+        "context": {"skills": [{"name": "triage", "id": "triage", "downloadUrl": "https://ach.example.com/content/skill/triage"}]},
+    }
+    asked: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/platform/hydrate":
+            env = httpx.Request("POST", "x", content=request.content).read().decode()
+            asked.append((request.headers["x-ach-environment"], env))
+            return httpx.Response(200, json=tools if "tools-gitlab" in env else MANIFEST)
+        return httpx.Response(200, json={"data": []})
+
+    client = httpx.AsyncClient(transport=_transport(handler))
+    catalog = await Hydrator(resolve_ek=lambda: "ek-abc", client=client).load(
+        dataclasses.replace(SOURCE, environments=("tools-gitlab",)))
+    await client.aclose()
+
+    assert [h for h, _ in asked] == ["platform", "tools-gitlab"]
+    assert catalog.environment == "platform"
+    assert catalog.model.id == "gemini.gemini-flash-latest"  # granted by the first one only
+    assert [(m.id, m.endpoint) for m in catalog.mcp_servers] == [
+        ("mcp-google-calendar-ro", "https://ach.example.com/mcp/mcp-google-calendar-ro"),  # the first keeps its own
+        ("mcp-gitlab", "https://ach.example.com/mcp/mcp-gitlab"),
+    ]
+    assert [s.name for s in catalog.skills] == ["frontend-design@anthropics-skills", "triage"]
+
+
+async def test_hydrator_names_the_environment_a_bound_key_cannot_hydrate() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/platform/hydrate":
+            return httpx.Response(200, json=MANIFEST)  # an ek- key answers with its own Environment
+        return httpx.Response(200, json={"data": []})
+
+    client = httpx.AsyncClient(transport=_transport(handler))
+    with pytest.raises(HydrationError, match=r"tools-gitlab: .*ach-cli login"):
+        await Hydrator(resolve_ek=lambda: "ek-abc", client=client).load(
+            dataclasses.replace(SOURCE, environments=("tools-gitlab",)))
+    await client.aclose()

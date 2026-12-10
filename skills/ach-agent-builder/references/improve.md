@@ -28,7 +28,8 @@ files inside its sandbox) and overstates gains.
 
 ## 3. Fix at the source
 
-- Skill or prompt: in the agent's repository. A local run reads them from its folder; a deployed agent
+- Skill or prompt: in the agent's repository. Write the fix as a general rule ("use only documentation
+  for the ticket's exact domain"), never with the case's customer, domain or ticket number. A local run reads them from its folder; a deployed agent
   picks them up when its deployment is updated.
 - Tool behaviour: to the MCP server's owner (its feedback tool, if it has one).
 - Tools the agent never uses: limit the server with `spec.filter.include.tools` in `agent.yaml`

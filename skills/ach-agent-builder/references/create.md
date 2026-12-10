@@ -92,3 +92,5 @@ A prompt written during a session assumes a person is watching. Make `AGENTS.md`
   credentials, so `git clone` and CLIs that need a login fail.
 - Keep each search to its subject (one customer, one ticket); never mix results from others.
 - Every optional part says what to write when there is nothing.
+- The result is the final answer, never a file: nobody is there to open it, and in a local run the
+  workspace is this folder. "Show the report" becomes "answer with the report".

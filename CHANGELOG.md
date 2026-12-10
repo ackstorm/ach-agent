@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 
 - A local run signed in with `ach-cli login` stops working when that token expires (60 minutes); restart it.
+- `ach-agent-builder` skill: an unattended agent answers with its report instead of writing a file; a run's output is never committed; prompt fixes are written as general rules, without the case's customer; the `--ui` page on a remote workspace needs port 8090 forwarded.
 
 ## [0.9.2] - 2026-12-10
 

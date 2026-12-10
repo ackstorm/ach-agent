@@ -41,6 +41,8 @@ Only when the user asks for it.
 
 - `.gitignore` keeps the block `ach-cli` added when it hydrated tools (`.ach/`, `.agents/`, agent config
   with credentials). Never commit those or a file holding a token.
+- Never commit what a run produced (reports, files the agent wrote): in a local run the workspace is this
+  folder, and that output holds the data of real requests. Add it to `.gitignore`.
 - Commit `agent.yaml`, `AGENTS.md`, `skills/` and the `Dockerfile` if there is one.
 - Before every push run `gitleaks git --log-opts="HEAD --not --remotes" --redact --no-banner`. Any finding:
   stop.

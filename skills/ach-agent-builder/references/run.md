@@ -5,7 +5,8 @@ From the agent's folder:
 - `ach-agent run --tui`: the engine's terminal UI on the agent's session. Quit with `ctrl+c` twice.
 - `ach-agent run --tui --ui`: also the page at `http://127.0.0.1:8090/`. "Send events" calls the agent the way
   its channels will ([channels](channels.md)); "Observability" shows each run's timeline (start, model calls
-  with time to first token, tool calls), tokens, cost and the log.
+  with time to first token, tool calls), tokens, cost and the log. The page listens on the machine that runs
+  the agent: on a remote workspace, forward port 8090.
 - `ach-agent run --ui`: the page alone, no terminal needed.
 - `ach-agent run --event "<request>"` (or `@file`): one request, the reply on stdout; exit 0 when it
   completed, 1 when it failed, 2 on a usage error. Use it from scripts and from an agent, which cannot drive

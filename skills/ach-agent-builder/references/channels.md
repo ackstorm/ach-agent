@@ -34,8 +34,8 @@ Name each Secret after the agent and its use (`<agent>-webhook`). Its value neve
 
 `ach-agent run --tui --ui`, then the page at `http://127.0.0.1:8090/`, tab "Send events":
 
-- **webhook**: paste a real body (one sample event from the source system, with its ids); the page sends the
-  auth header for you. A body the routing cannot read is rejected with the reason.
+- **webhook**: paste a real body (one sample event from the source system, with its ids); for a secret the run
+  generated the page fills the auth header; a value set in your shell you type in the page. A body the routing cannot read is rejected with the reason.
 - **a2a** / **openai**: type in the chat box.
 - **cron**: "run now". It does not tick on its own locally.
 - **queue**: a JSON message. No consumer starts locally.

@@ -390,8 +390,8 @@ class Hydrator:
                     identity=ProcessIdentity(agent=source.agent, environment=environment), client=self._client,
                 )
             except HydrationError as exc:
-                raise HydrationError(f"{environment}: {exc} (several Environments need a signed-in "
-                                     "profile, `ach-cli login`: an ek- key is bound to one)") from exc
+                hint = " (several Environments need `ach-cli login`: an ek- key is bound to one)" if ek.startswith("ek-") else ""
+                raise HydrationError(f"{environment}: {exc}{hint}") from exc
             manifest = _merge(manifest, more)
         entry = resolve_model(manifest, source.model)
         metadata = await fetch_model_metadata(source.base_url, ek, source.model, client=self._client)

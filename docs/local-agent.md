@@ -26,12 +26,13 @@ FROM ${ACH_AGENT_IMAGE}
 
 ## Authoring flow
 
-1. Create an ACH environment in the Hub with the MCPs, skills, plugins, instructions, prompts and
-   artifacts the agent needs. From a plugin the agent gets only its skills, named `<plugin>-<skill>` as
+1. Hydrate in the agent's folder the ACH Environments that hold the MCPs, skills, plugins and
+   instructions the agent needs (`ach-cli environment hydrate <env>`), and list them in
+   `dev.ach.environments`; the agent's own Environment is created only when it is deployed. From a plugin the agent gets only its skills, named `<plugin>-<skill>` as
    `ach-cli hydrate` names them for opencode and pi; a plugin's MCP servers must be in the environment
    too, and a native-delivery plugin is skipped. The environment's instructions follow the agent's
    prompt, sorted by name; `filter.exclude.instructions` drops one by name.
-2. Get a credential for it: `ach-cli login`, or an `ek-` key in `ACH_KEY` (see Credentials).
+2. Sign in: `ach-cli login`. An `ek-` key in `ACH_KEY` (see Credentials) works only with a single Environment.
 3. `ach-agent init` writes `agent.yaml`, an Agent CR, and its prompt (`AGENTS.md`).
 4. `cd` into the directory the agent works on, then run `ach-agent run --tui --config <path>/agent.yaml`. Without
    `--config` it reads `./agent.yaml`, which makes the agent's own directory its workspace.
@@ -101,7 +102,7 @@ Agent and then starts the runtime image as above. An Agent CR with no `dev` bloc
 | Key | In a dev run |
 |---|---|
 | `dev.ach.profile` | The ach-cli profile whose URL and credential replace `ach.baseUrl` and `ach.keyFrom`. Unset: ach-cli's default profile, with a warning. |
-| `dev.ach.environments` | The Environments the run hydrates together, as a folder that hydrated them does: their models, MCP servers, skills, plugins and instructions merge (the first one wins on a name both have), and the first replaces `ach.environment`. One of them must grant the model (`tools-*` Environments grant none). Several need a signed-in profile (`ach-cli login`): an `ek-` key is bound to one Environment. |
+| `dev.ach.environments` | The Environments the run hydrates together, as a folder that hydrated them does: their models, MCP servers, skills, plugins and instructions merge (the first one wins on a name both have), and the first replaces `ach.environment`. One of them must grant the model (`ach-cli environment describe <env>` lists it). Several need a signed-in profile (`ach-cli login`): an `ek-` key is bound to one Environment. |
 | `dev.ach.model` | Replaces `ach.model` whole. |
 | `dev.standalone.model` | Replaces `standalone.model` whole. |
 | `dev.prompt.system` | Replaces `prompt.system`: `type: file` only, the path relative to the Agent CR file. |

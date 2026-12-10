@@ -19,8 +19,8 @@
 The folder is the agent's repository. Give it the agent's name (lowercase, digits and `-`).
 
 - **From a folder that already works in a session** (an `AGENTS.md` written while doing the job by hand,
-  ACH tools hydrated in it): keep `AGENTS.md` as the prompt. `ls .ach/` lists the Environments the folder
-  hydrated; those are the agent's tools.
+  ACH tools hydrated in it): keep `AGENTS.md` as the prompt; the agent's tools are what the folder
+  hydrated (see `dev.ach.environments` below).
 - **From nothing:** make the folder, hydrate the Environments the job needs (`ach-cli environment list`,
   `ach-cli environment hydrate <env>`), and write `AGENTS.md` with the user.
 
@@ -34,7 +34,7 @@ Replace every `CHANGE_ME` and the example parts:
 - `metadata.name`: the agent's name.
 - `spec.ach.environment`, `spec.ach.keyFrom`, `spec.ach.model`: what the cluster will use. Leave the
   `CHANGE_ME` values when the user does not know them yet, with a comment; a local run does not read them.
-- `spec.ach.model.name`: the model, e.g. `ackstorm.smart`, or a cheaper one for short jobs.
+- `spec.ach.model.name`: the model; `ach-cli environment describe <env>` lists the ones an Environment grants. A cheaper one fits short jobs.
 - `spec.channels`: how the agent is called, from [channels](channels.md). Remove the example channel until
   then.
 - `spec.dev`, for the local run:
@@ -42,24 +42,31 @@ Replace every `CHANGE_ME` and the example parts:
   dev:
     ach:
       profile: default                  # the ach-cli profile (identity and Hub URL)
-      environments:                     # what `ls .ach/` lists, plus one that grants the model
-        - ackstorm                      # tools-* Environments grant no model
-        - tools-zoho-rw
-        - tools-gitlab-rw
+      environments:                     # filled in from what is hydrated, below
+        - <environment granting the model>
+        - <tools environment>
+        - <another tools environment>
     prompt:
       system: {type: file, file: ./AGENTS.md}
     skills:                             # only for the agent's own skill folders
       - {name: <skill>, path: ./skills/<skill>}
   ```
-  The run hydrates every Environment in the list and merges their tools; check with
-  `ach-cli environment describe <env>` that one of them lists the model.
+  Fill in `environments` from what is hydrated, without asking the user to pick:
+  1. Every directory in the folder's `.ach/` (one per Environment hydrated there), except the one that
+     brought this skill (its only content is this skill, as `ach-cli environment describe <env>` shows).
+  2. If none of those grants the model (`ach-cli environment describe <env>` lists the models; tools
+     Environments usually grant none), add the one hydrated globally, in `~/.ach/`, that grants it. Only
+     that one: other global Environments would give the agent tools its job does not use.
+  3. Show the user the list and what each Environment brings.
+
+  The run hydrates every Environment in the list and merges their tools.
 
 More, when the agent needs it:
 
 - A chat agent adds `spec.engine.denyTools: [question]`: nobody answers a blocking question over a chat
   channel, so questions go in the reply.
 - `spec.filter.include.tools` (entries `<server>.<tool>`) limits a server to the tools the agent uses;
-  `spec.filter.exclude.tools` denies a call but leaves the tool in the model's list.
+  `spec.filter.exclude.tools` removes the listed ones.
 - `spec.limits.maxSteps` and `maxInvocationSeconds`: run the heaviest real request, note turns and minutes,
   and set the limit above that with a comment saying what was measured.
 - A `Dockerfile` only when the agent needs binaries the runtime image lacks (a browser, Node); see the

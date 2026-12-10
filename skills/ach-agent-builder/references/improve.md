@@ -17,7 +17,7 @@ twice, a file read again, a tool called to learn what the skill should have said
 | Ambiguous prompt or skill | Two readings were possible and the agent took the wrong one ("the second report": by date or by list order?) | Make the skill say which, and when to ask the user |
 | Wrong order in a procedure | A step needs a result a later step produces | Reorder the steps in the skill |
 | Contradictory instructions | Two files order opposite things | Keep one, delete the other |
-| Silent or wrong tool description | The agent used a tool as described and it did something else (a filter parameter that is ignored, a limit the description never mentions) | Say it in the skill now; report it with that MCP's `send_feedback` tool |
+| Silent or wrong tool description | The agent used a tool as described and it did something else (a filter parameter that is ignored, a limit the description never mentions) | Say it in the skill now; report it to the MCP server's owner (its feedback tool, if it has one) |
 | Missing script | The agent rebuilt the same shell or JSON work by hand, got it wrong more than once, or broke a rule because no tool could do the job the rule's way | A script in the skill's `scripts/`, with a test |
 | Missing capability | No tool can do it | ach-agent or MCP feature request; do not fake it in the prompt |
 | Model noise | A one-off slip the instructions already cover | Leave it alone: more rules for it make the prompt worse |
@@ -30,8 +30,7 @@ files inside its sandbox) and overstates gains.
 
 - Skill or prompt: in the agent's repository. A local run reads them from its folder; a deployed agent
   picks them up when its deployment is updated.
-- Tool behaviour: the MCP's own `send_feedback` tool when it has one, otherwise the platform
-  feedback skill.
+- Tool behaviour: to the MCP server's owner (its feedback tool, if it has one).
 - Tools the agent never uses: limit the server with `spec.filter.include.tools` in `agent.yaml`
   ([create](create.md)).
 - A changed tool flow (a new way to upload, publish or share): prove it on a scratch resource
@@ -41,6 +40,5 @@ files inside its sandbox) and overstates gains.
 
 Re-run the request that failed (`ach-agent run --event`, or from the page of `ach-agent run --ui`)
 and confirm the fixed steps no longer stall. A request that writes (a deck, a ticket, a message)
-runs against a copy, never the user's live data. What the agent creates in the copy belongs to
-its identity, so you cannot delete it: end with a request to the agent naming the IDs to delete.
+runs against a copy, never the user's live data; delete what it created there afterwards.
 Note what the fix removed: turns, calls, tokens.

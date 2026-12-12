@@ -32,13 +32,18 @@ Name each Secret after the agent and its use (`<agent>-webhook`). Its value neve
 
 ## Try it locally
 
-`ach-agent run --tui --ui`, then the page at `http://127.0.0.1:8090/`, tab "Send events":
+With `ach-agent run --ui` running ([run](run.md)), send each channel what its source will send, with `curl`
+(`-H 'content-type: application/json'` on every POST):
 
-- **webhook**: paste a real body (one sample event from the source system, with its ids); for a secret the run
-  generated the page fills the auth header; a value set in your shell you type in the page. A body the routing cannot read is rejected with the reason.
-- **a2a** / **openai**: type in the chat box.
-- **cron**: "run now". It does not tick on its own locally.
-- **queue**: a JSON message. No consumer starts locally.
+- **webhook**: `POST http://127.0.0.1:8080/channels/<channel>/events` with a real body (one sample event from
+  the source system, with its ids) and the auth header. `GET http://127.0.0.1:8090/channels` gives the header
+  and, for a secret this run generated, its value; a value set in your shell is that one. A body the routing
+  cannot read is rejected with the reason.
+- **a2a** / **openai**: `ach-agent run --event "<a question a person would ask>"`.
+- **cron**: `POST http://127.0.0.1:8090/cron/<channel>` runs it now. It does not tick on its own locally.
+- **queue**: `POST http://127.0.0.1:8090/queue/<channel>` with a JSON message. No consumer starts locally.
+
+The user can do the same from the page, `http://127.0.0.1:8090/`, tab "Send events".
 
 `delivery` (sending the result somewhere) is shown on the run, never sent. An inbound secret left unset in
 your shell gets a random value for the run, printed at start.

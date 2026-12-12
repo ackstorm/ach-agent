@@ -11,11 +11,8 @@
 
 The folder is the agent's repository. Give it the agent's name (lowercase, digits and `-`).
 
-- **From a folder that already works in a session** (an `AGENTS.md` written while doing the job by hand,
-  ACH tools hydrated in it): keep `AGENTS.md` as the prompt; the agent's tools are what the folder
-  hydrated (see `dev.ach.environments` below).
-- **From nothing:** make the folder, hydrate the Environments the job needs (`ach-cli environment list`,
-  `ach-cli environment hydrate <env>`), and write `AGENTS.md` with the user.
+It is the built folder (`SKILL.md`): keep `AGENTS.md` as the prompt; the agent's tools are what the folder
+hydrated (see `dev.ach.environments` below).
 
 Then `ach-agent init` in the folder: it writes `agent.yaml`, never over an existing file, and a one-line
 `AGENTS.md` only when there is none.
@@ -26,8 +23,11 @@ Replace every `CHANGE_ME` and the example parts:
 
 - `metadata.name`: the agent's name.
 - `spec.ach.environment`, `spec.ach.keyFrom`, `spec.ach.model`: what the cluster will use. The Environment
-  is `agents-<name>`, the one [environment](environment.md) drafts. Leave the
-  `CHANGE_ME` values when the user does not know them yet, with a comment; a local run does not read them.
+  is `agents-<name>`, the one [environment](environment.md) drafts.
+- `spec.prompt.system`: in the cluster the agent reads its prompt from ACH, `{type: ach, ach: agent-<name>}`, a
+  Prompt the deployer creates from `AGENTS.md`. `spec.dev.prompt` reads the file in a local run.
+- What only the deployer knows stays `CHANGE_ME`, with a comment: the identity in `spec.ach.keyFrom`, and the
+  teams and budget of the Environment. Never guess them; a local run does not read them.
 - `spec.ach.model.name`: the model; `ach-cli environment describe <env>` lists the ones an Environment grants. A cheaper one fits short jobs.
 - `spec.channels`: how the agent is called, from [channels](channels.md). Remove the example channel until
   then.

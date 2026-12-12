@@ -9,8 +9,19 @@ From the agent's folder:
   the agent: on a remote workspace, forward port 8090.
 - `ach-agent run --ui`: the page alone, no terminal needed.
 - `ach-agent run --event "<request>"` (or `@file`): one request, the reply on stdout; exit 0 when it
-  completed, 1 when it failed, 2 on a usage error. Use it from scripts and from an agent, which cannot drive
-  the TUI.
+  completed, 1 when it failed, 2 on a usage error.
+
+The TUI and the page are for the user. Tell the user the page's address; never open or drive it, nor the
+TUI. Test yourself with `curl`, as the page does:
+
+- Start `ach-agent run --ui` in the background, its output in a file; it is up when that file says `ready`.
+  The file also prints the token of each channel secret not set in the shell.
+- Send an event: `curl -sS -X POST http://127.0.0.1:8080/channels/<channel>/events -H 'content-type:
+  application/json' -H '<auth header>: <token>' -d '<the body the sender will send>'`. It answers `202`, or
+  `422` with the reason (a key the body lacks).
+- Follow it: `curl -sS http://127.0.0.1:8090/runs` lists the runs, newest first, with state and reply;
+  `/runs/<id>/trace` has each model and tool call. Ask again every 15 seconds until the state is final.
+- An agent with no channel: `ach-agent run --event`.
 
 Each run starts a new session; files in the workspace stay.
 

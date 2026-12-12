@@ -1,14 +1,24 @@
 ---
 name: ach-agent-builder
-description: Turn a working session into an ach-agent agent and run it locally. Use when the user wants to build an agent with ach-agent, has a folder with an AGENTS.md and hydrated ACH tools that should become an agent, writes or edits an Agent CR (agent.yaml with spec.dev), decides how an agent will be called (webhook, chat, cron, queue), runs one with `ach-agent run` (--tui, --ui, --event), improves one from a transcript, or asks how to install ach-agent. It does not deploy to a cluster.
+description: Package a built agent as an ach-agent agent and run it locally. Built means a folder where a working session hydrated and authorized ACH tools and wrote the prompt (AGENTS.md). Use when the user wants to package or turn such a folder into an agent with ach-agent, make an agent with ach-agent, writes or edits an Agent CR (agent.yaml with spec.dev), decides how an agent will be called (webhook, chat, cron, queue), runs one with `ach-agent run` (--tui, --ui, --event), improves one from a transcript, or asks how to install ach-agent. It neither builds the agent nor deploys it.
 ---
 
 # ACH agent builder
 
 An agent is a folder: an Agent CR (`agent.yaml`), its prompt (`AGENTS.md`) and, when it needs them, skill
 folders and a `Dockerfile`. `ach-agent run` runs that folder on this machine as the cluster would, with the
-tools of the ACH Environments the folder hydrated; `spec.dev` says what differs locally. Building one needs
-no cluster access and creates no Environment.
+tools of the ACH Environments the folder hydrated; `spec.dev` says what differs locally.
+
+An agent goes through three phases. This skill is the second:
+
+1. **Build**: in a working session, hydrate and authorize the tools and skills the job needs, do the job by
+   hand and write what worked into `AGENTS.md`.
+2. **Package**: turn that folder into an agent: the Agent CR, its channels, a local run, a draft of its
+   Environment. No cluster access, no Environment created.
+3. **Deploy**: put it in production through ACH and GitOps. It needs authorization.
+
+A folder that is not built yet (no ACH tools hydrated in it, or no `AGENTS.md` that did the job in a session)
+is not packaged: say that building comes first, and stop.
 
 The reference for every field and flag is
 https://github.com/ackstorm/ach-agent/blob/main/docs/local-agent.md. Read only the section a step needs.
@@ -29,11 +39,11 @@ chmod 0755 ~/.local/bin/ach-agent
 
 `~/.local/bin` must be on the PATH. It is a shell script; Docker pulls the images it runs on first use.
 
-## Phases
+## Packaging steps
 
 Work in order, check each step before the next, and when a check fails stop and say what is missing.
 
-| Phase | Read | Ends when |
+| Step | Read | Ends when |
 |---|---|---|
 | Create | [create](references/create.md) | `agent.yaml` renders and `AGENTS.md` is written for an unattended agent |
 | Channels | [channels](references/channels.md) | the user chose how the agent is called and the channel is in `agent.yaml` |
@@ -49,9 +59,11 @@ Work in order, check each step before the next, and when a check fails stop and 
 - Never write a channel the user has not chosen. Read what the agent does, propose one with the reason
   (an event in another system: `webhook`; people asking in a chat: `a2a`; a schedule: `cron`; queued
   messages: `queue`), ask, and wait for the answer.
+- Basic tools only: a shell, `curl`, `docker`, `ach-cli` and `ach-agent`. No browser, `jq` or Python: some
+  machines have none. Read JSON as it comes.
 - Agents are engine-agnostic: `AGENTS.md` and skills never name an engine's tools or paths.
 - Copy what works: an existing agent close to this one, the channel examples in the reference.
-- Deploying to a cluster is not part of this skill. It needs authorization to change production, the
+- Deploying is not part of this skill. It needs authorization to change production, the
   agent's own Environment and the cluster's manifests. When the agent runs right locally, say it is ready
   and that deployment is the next step, for whoever is authorized to do it.
 

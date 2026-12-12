@@ -59,8 +59,8 @@ Work in order, check each step before the next, and when a check fails stop and 
 - Never write a channel the user has not chosen. Read what the agent does, propose one with the reason
   (an event in another system: `webhook`; people asking in a chat: `a2a`; a schedule: `cron`; queued
   messages: `queue`), ask, and wait for the answer.
-- Basic tools only: a shell, `curl`, `docker`, `ach-cli` and `ach-agent`. No browser, `jq` or Python: some
-  machines have none. Read JSON as it comes.
+- Basic tools only: a shell, `curl`, `docker`, `ach-cli`, `ach-agent`, and Python or `jq` when installed.
+  Never a browser (Chrome, Playwright, a headless browser): many machines have none.
 - Agents are engine-agnostic: `AGENTS.md` and skills never name an engine's tools or paths.
 - Copy what works: an existing agent close to this one, the channel examples in the reference.
 - Deploying is not part of this skill. It needs authorization to change production, the

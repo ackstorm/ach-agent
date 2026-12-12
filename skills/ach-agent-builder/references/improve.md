@@ -7,7 +7,7 @@ what the agent did, what it should have done. Count wasted turns, not only error
 twice, a file read again, a tool called to learn what the skill should have said.
 
 - A pasted TUI capture of a local run hides collapsed output; ask for the expanded parts you need. The
-  page of `ach-agent run --ui` keeps each run's records and log lines (Observability).
+  dev port of `ach-agent run --ui` keeps each run's records (`/runs/<id>/trace`) and log lines (`/logs`).
 - Date the run, then `git log --since=<date>` the agent repo: a failure may already be fixed.
 
 ## 2. Classify each one
@@ -39,7 +39,7 @@ files inside its sandbox) and overstates gains.
 
 ## 4. Check
 
-Re-run the request that failed (`ach-agent run --event`, or from the page of `ach-agent run --ui`)
+Re-run the request that failed (`ach-agent run --event`, or with `curl` to its channel, [run](run.md))
 and confirm the fixed steps no longer stall. A request that writes (a deck, a ticket, a message)
 runs against a copy, never the user's live data; delete what it created there afterwards.
 Note what the fix removed: turns, calls, tokens.

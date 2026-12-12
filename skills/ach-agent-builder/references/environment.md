@@ -10,10 +10,10 @@ Only what the agent uses, not everything the folder hydrated (the Environment th
 grants many models, tools and plugins the agent never touches):
 
 - `models`: the model in `spec.ach.model.name`, and any other the agent calls.
-- `mcpServers`: the servers whose tools the agent called. The page's Observability tab lists each run's
-  tool calls, and an MCP tool's name starts with its server's; run the real requests first.
+- `mcpServers`: the servers whose tools the agent called. `curl http://127.0.0.1:8090/runs/<id>/trace` lists
+  each run's tool calls, and an MCP tool's name starts with its server's; run the real requests first.
 - `skills` and `plugins`: the ones `AGENTS.md` tells it to load.
-- `prompts`: the prompt the Agent CR's `spec.prompt` reads from ACH, if it reads one.
+- `prompts`: `agent-<name>`, the Prompt `spec.prompt` reads, created from `AGENTS.md`.
 
 Take the exact ids from `ach-cli environment describe <env> -o json` for each Environment in
 `dev.ach.environments` (`runtime.models[].id`, `runtime.mcp_servers[].id`, `context.skills[].id`,
@@ -32,12 +32,12 @@ spec:
     mcpServers: [<server>, <server>]
     a2aAgents: []
   context:
-    prompts: [<prompt>]           # leave out when the Agent CR reads its prompt from a file
+    prompts: [agent-<name>]       # created from AGENTS.md by the deployer
     skills: [<skill>]
     plugins: [<plugin>]
   authorizedTeams: [CHANGE_ME]    # the team that runs the agent's identity; the deployer knows it
   budget:
-    maxBudget: CHANGE_ME          # spend limit; the run's cost on the page helps estimate it
+    maxBudget: CHANGE_ME          # the deployer sets it; a run's cost is in its trace
     budgetDuration: 30d
   description: |
     Agent <name>: <what it does, in one line>.

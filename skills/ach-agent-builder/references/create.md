@@ -23,8 +23,11 @@ Replace every `CHANGE_ME` and the example parts:
 
 - `metadata.name`: the agent's name.
 - `spec.ach.environment`, `spec.ach.keyFrom`, `spec.ach.model`: what the cluster will use. The Environment
-  is `agents-<name>`, the one [environment](environment.md) drafts. Leave the
-  `CHANGE_ME` values when the user does not know them yet, with a comment; a local run does not read them.
+  is `agents-<name>`, the one [environment](environment.md) drafts.
+- `spec.prompt.system`: in the cluster the agent reads its prompt from ACH, `{type: ach, ach: agent-<name>}`, a
+  Prompt the deployer creates from `AGENTS.md`. `spec.dev.prompt` reads the file in a local run.
+- What only the deployer knows stays `CHANGE_ME`, with a comment: the identity in `spec.ach.keyFrom`, and the
+  teams and budget of the Environment. Never guess them; a local run does not read them.
 - `spec.ach.model.name`: the model; `ach-cli environment describe <env>` lists the ones an Environment grants. A cheaper one fits short jobs.
 - `spec.channels`: how the agent is called, from [channels](channels.md). Remove the example channel until
   then.

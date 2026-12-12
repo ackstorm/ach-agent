@@ -62,7 +62,9 @@ More, when the agent needs it:
 - `spec.filter.include.tools` (entries `<server>.<tool>`) limits a server to the tools the agent uses;
   `spec.filter.exclude.tools` removes the listed ones.
 - `spec.limits.maxSteps` and `maxInvocationSeconds`: run the heaviest real request, note turns and minutes,
-  and set the limit above that with a comment saying what was measured.
+  and set the limit above that. The comment beside it gives only the numbers and how heavy the request was
+  ("12 steps, 105 s on a ticket with 10 threads"), never which request or customer. No notes file: what a run
+  measured or produced stays out of the repository.
 - A `Dockerfile` only when the agent needs binaries the runtime image lacks (a browser, Node); see the
   reference.
 

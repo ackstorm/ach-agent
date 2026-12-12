@@ -11,11 +11,8 @@
 
 The folder is the agent's repository. Give it the agent's name (lowercase, digits and `-`).
 
-- **From a folder that already works in a session** (an `AGENTS.md` written while doing the job by hand,
-  ACH tools hydrated in it): keep `AGENTS.md` as the prompt; the agent's tools are what the folder
-  hydrated (see `dev.ach.environments` below).
-- **From nothing:** make the folder, hydrate the Environments the job needs (`ach-cli environment list`,
-  `ach-cli environment hydrate <env>`), and write `AGENTS.md` with the user.
+It is the built folder (`SKILL.md`): keep `AGENTS.md` as the prompt; the agent's tools are what the folder
+hydrated (see `dev.ach.environments` below).
 
 Then `ach-agent init` in the folder: it writes `agent.yaml`, never over an existing file, and a one-line
 `AGENTS.md` only when there is none.

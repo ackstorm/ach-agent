@@ -14,7 +14,7 @@
 ## Invariants
 - The runtime never calls the Kubernetes API or the OpenShell gateway API.
 - Use `/usr/bin/git` for every git command.
-- A change to how an agent is built or run (a flag, a manifest field, a channel, a page) updates `skills/ach-agent-builder` in the same PR: the right `references/<topic>.md`, and `SKILL.md` only when a phase or rule changes.
+- A change to how an agent is built or run (a flag, a manifest field, a channel, a page) updates `skills/ach-agent-builder` in the same PR: the right `references/<topic>.md`, and `SKILL.md` only when a step or rule changes.
 
 ## Runtime tests (from `runtime/`)
 ```bash

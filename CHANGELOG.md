@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ach-agent-builder` skill: an unattended agent answers with its report instead of writing a file; a run's output is never committed; prompt fixes are written as general rules, without the case's customer; the `--ui` page on a remote workspace needs port 8090 forwarded.
 - `ach-agent-builder` skill: checks and installs `ach-agent` before anything else; never writes a channel the user has not chosen; drafts the agent's own ACH Environment (`environment.yaml`, only what the agent uses) unless the user opts out.
 - `ach-agent-builder` skill: spots an `ach-agent` older than the Agent CR it writes (its `init` has no `environments:`); a limit's comment gives the measured numbers without naming the request or customer, and no run notes go into the agent's repository.
+- `ach-agent-builder` skill: names an agent's three phases (build, package, deploy) and does only the second; a folder not built yet (no tools hydrated, no working `AGENTS.md`) is sent back to build.
 
 ## [0.9.2] - 2026-12-10
 

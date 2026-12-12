@@ -28,5 +28,6 @@ Each run starts a new session; files in the workspace stay.
 - The local run starts warnings that are expected: the profile is not loaded (local defaults apply) and
   memory is off.
 
-When it gives the right answer to the hardest request, the agent is ready: commit if the user wants it
-(`SKILL.md`), and say that deployment is the next step.
+When it gives the right answer to the hardest request, the agent is ready: draft its Environment
+([environment](environment.md)), commit if the user wants it (`SKILL.md`), and say that deployment is the
+next step.

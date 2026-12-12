@@ -5,14 +5,7 @@
 - Docker running: `docker info`.
 - ach-cli signed in: `ach-cli whoami`. If not, `ach-cli login`. A signed-in profile can hydrate several
   Environments; an `ek-` key is bound to one.
-- ach-agent on the PATH and current: `ach-agent` prints a usage that lists `run --tui|--ui|--event` and
-  `init`. Missing, or older (it lists `promote`): ask the user before installing, then
-  ```sh
-  v=$(curl -fsSL https://api.github.com/repos/ackstorm/ach-agent/releases/latest | sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p')
-  curl -fsSL "https://raw.githubusercontent.com/ackstorm/ach-agent/$v/runtime/bin/ach-agent" -o ~/.local/bin/ach-agent
-  chmod 0755 ~/.local/bin/ach-agent
-  ```
-  It is a shell script; Docker pulls the images it runs on first use.
+- ach-agent installed and current: the first step of `SKILL.md`.
 
 ## The folder
 
@@ -32,7 +25,8 @@ Then `ach-agent init` in the folder: it writes `agent.yaml`, never over an exist
 Replace every `CHANGE_ME` and the example parts:
 
 - `metadata.name`: the agent's name.
-- `spec.ach.environment`, `spec.ach.keyFrom`, `spec.ach.model`: what the cluster will use. Leave the
+- `spec.ach.environment`, `spec.ach.keyFrom`, `spec.ach.model`: what the cluster will use. The Environment
+  is `agents-<name>`, the one [environment](environment.md) drafts. Leave the
   `CHANGE_ME` values when the user does not know them yet, with a comment; a local run does not read them.
 - `spec.ach.model.name`: the model; `ach-cli environment describe <env>` lists the ones an Environment grants. A cheaper one fits short jobs.
 - `spec.channels`: how the agent is called, from [channels](channels.md). Remove the example channel until

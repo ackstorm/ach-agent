@@ -224,6 +224,10 @@ With `capabilityServer: ach`:
 A standalone Agent CR needs neither ach-cli nor `ACH_*`. In both modes every Secret variable it reads must be
 set in your shell; `run` stops at start and lists any that are not.
 
+The credential is read once, when the run starts. An `ach-cli login` token lasts 60 minutes, and the run
+cannot refresh it from inside the container: after that, model and tool calls fail, so restart `ach-agent
+run`. An `ek-` key does not expire this way, but it is bound to one Environment.
+
 Credentials reach the container by variable name only; their values never appear on a command line,
 and the TUI process does not get them.
 

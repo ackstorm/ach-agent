@@ -20,7 +20,8 @@ TUI. Test yourself with `curl`, as the page does:
   application/json' -H '<auth header>: <token>' -d '<the body the sender will send>'`. It answers `202`, or
   `422` with the reason (a key the body lacks).
 - Follow it: `curl -sS http://127.0.0.1:8090/runs` lists the runs, newest first, with state and reply. Ask
-  again every 15 seconds until the state is final.
+  again every 15 seconds while the state is `running`; any other state (`completed`, `failed`, `cancelled`)
+  is final.
 - Read what it did: `/runs/<id>/trace` is a list of log records, one per model call (`run step`), tool call
   (`run tool`) and the end (`invocation completed`, with tokens and cost). The tools it called:
   `curl -sS http://127.0.0.1:8090/runs/<id>/trace | jq -r '.[] | select(.message == "run tool") | "\(.tool) \(.outcome) \(.duration_ms)ms"'`.

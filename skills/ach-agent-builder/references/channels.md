@@ -21,7 +21,8 @@ An agent may have more than one. Copy the closest example from the reference ("T
 
 - **webhook**: `source` (`generic`, or `gitlab`/`github` for their events); `prompt`, the template that turns
   the body into the request (`{{ payload.<field> }}`); `routing`, which keeps one workspace and session per
-  subject (`workspaceKey: "ticket:{{ payload.ticket_id }}"`); `webhook.auth` with a `secretRef` (a header
+  subject (`workspaceKey` and `sessionKey: "ticket:{{ payload.ticket_id }}"`; `sessionKey` is required with
+  `source: generic`, and a body without that field is rejected); `webhook.auth` with a `secretRef` (a header
   token, or `hmac` when the sender signs the body).
 - **a2a** / **openai**: `a2a.auth` or `openai.auth` with a `secretRef` for the bearer the caller sends;
   add `spec.engine.denyTools: [question]`.

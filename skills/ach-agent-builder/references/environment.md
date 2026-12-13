@@ -10,8 +10,8 @@ Only what the agent uses, not everything the folder hydrated (the Environment th
 grants many models, tools and plugins the agent never touches):
 
 - `models`: the model in `spec.ach.model.name`, and any other the agent calls.
-- `mcpServers`: the servers whose tools the agent called. `curl http://127.0.0.1:8090/runs/<id>/trace` lists
-  each run's tool calls, and an MCP tool's name starts with its server's; run the real requests first.
+- `mcpServers`: the servers whose tools the agent called: the `ach-agent: run:` line an `--event` run ends
+  with lists them ([run](run.md)); run the real requests first.
 - `skills` and `plugins`: the ones `AGENTS.md` tells it to load.
 - `prompts`: `agent-<name>`, the Prompt `spec.prompt` reads, created from `AGENTS.md`.
 
@@ -37,7 +37,7 @@ spec:
     plugins: [<plugin>]
   authorizedTeams: [CHANGE_ME]    # the team that runs the agent's identity; the deployer knows it
   budget:
-    maxBudget: CHANGE_ME          # the deployer sets it; a run's cost is in its trace
+    maxBudget: CHANGE_ME          # the deployer sets it; a run's cost is on its last line
     budgetDuration: 30d
   description: |
     Agent <name>: <what it does, in one line>.

@@ -85,6 +85,19 @@ def _settle(run: dict[str, Any], done: Any) -> None:
         run.update(state=getattr(status, "state", "failed"), text=text, error=getattr(status, "error", None))
 
 
+def cron_event(channel: Any) -> Event:
+    """A tick of `channel`, as CronScheduler._fire builds it."""
+    tick = datetime.now(UTC).isoformat()
+    return Event(event_id=f"{channel.name}:{tick}", channel=channel.name, type="cron", source="cron",
+                 payload={"scheduled_tick": tick}, context={"cron": {"scheduledTick": tick}})
+
+
+def queue_event(channel: Any, fields: dict[str, Any]) -> Event:
+    """A message on `channel`, as QueueConsumer._handle_message builds it."""
+    return Event(event_id=uuid.uuid4().hex, channel=channel.name, type="queue", source="queue",
+                 payload=dict(fields))
+
+
 def force_one_session(control: Any, runs: DevRuns) -> None:
     """Route every channel but the TUI's into the TUI's workspace and session, and record the runs."""
     admission = control.admission
@@ -174,13 +187,7 @@ def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[st
     @app.post("/cron/{name}")
     async def cron(name: str, request: Request) -> JSONResponse:
         json_only(request)
-        tick = datetime.now(UTC).isoformat()  # as CronScheduler._fire builds it
-
-        def event_for(channel) -> Event:
-            return Event(event_id=f"{channel.name}:{tick}", channel=channel.name, type="cron", source="cron",
-                         payload={"scheduled_tick": tick}, context={"cron": {"scheduledTick": tick}})
-
-        return await fire(name, "cron", event_for)
+        return await fire(name, "cron", cron_event)
 
     @app.post("/queue/{name}")
     async def queue(name: str, request: Request) -> JSONResponse:
@@ -191,12 +198,7 @@ def dev_app(control: Any, runs: DevRuns, *, ui: bool = False, generated: dict[st
             fields = None
         if not isinstance(fields, dict):
             raise HTTPException(400, "the body must be a JSON object")
-
-        def event_for(channel) -> Event:  # as QueueConsumer._handle_message builds it
-            return Event(event_id=uuid.uuid4().hex, channel=channel.name, type="queue", source="queue",
-                         payload=dict(fields))
-
-        return await fire(name, "queue", event_for)
+        return await fire(name, "queue", lambda channel: queue_event(channel, fields))
 
     if ui:
         page = resources.files("ach_runtime.harness").joinpath("dev_ui.html").read_text(encoding="utf-8")

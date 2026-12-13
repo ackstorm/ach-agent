@@ -55,6 +55,15 @@ prints the agent's final reply on stdout and exits. It exits 0 when the run comp
 (the error and the log tail go to stderr), and 2 on a usage error. No TUI opens and no TTY is needed. The
 request reaches the agent as a webhook message, not through an A2A channel. `limits` apply.
 
+With `--channel <name>`, the event is that channel's body: a JSON object for a webhook or queue channel
+(`ach-agent run --event @body.json --channel webhook`), `{}` for a cron one, which ignores it. It goes
+through the channel's routing and prompt as the real sender's would, and a body the routing cannot read
+fails before the agent starts, with the reason. The webhook's auth is not checked. An a2a or openai
+channel takes plain `--event`.
+
+The run ends with one line on stderr: steps, tool calls by server, seconds and cost, as in
+`ach-agent: run: 44 steps, 53 tool calls (mcp-zoho-desk-ro 32, mcp-gitlab-ro 17, mcp-slack 1), 229 s, $0.31`.
+
 ## The Agent CR
 
 `ach-agent init` writes a first Agent CR to `./agent.yaml` (`--config <path>` picks another) and stops if the

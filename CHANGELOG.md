@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `ach-agent run --event <body> --channel <name>`: one event through a webhook, queue or cron channel's routing and prompt, the reply on stdout; a body the routing cannot read fails before the agent starts. Every `--event` run ends with one line on stderr: steps, tool calls by server, seconds and cost.
+
+### Documentation
+
+- `ach-agent-builder` skill: tests a channel with one `ach-agent run --event --channel` command instead of the page's ports, `curl` and polling; the run's last line gives the limits and the Environment's servers.
+
 ## [0.9.3] - 2026-12-13
 
 ### Documentation

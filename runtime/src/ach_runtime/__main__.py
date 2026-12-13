@@ -34,6 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--workspace", type=Path, default=Path.cwd(), help="the agent's working directory (default: cwd)")
     run.add_argument("--data-dir", type=Path, default=Path("/tmp/ach-run"))
     run.add_argument("--event", default=None, help="run this one request instead of opening the TUI")
+    run.add_argument("--channel", default=None, help="with --event: the event is this channel's body")
     run.add_argument("--ui", action="store_true", help="serve the dev page")
     run.add_argument("--no-tui", action="store_true", help="with --ui: no TUI and no warm-up turn")
     return parser
@@ -42,6 +43,8 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == "run" and args.channel and args.event is None:
+        parser.error("--channel needs --event")
     if args.command == "execution":
         from ach_runtime.execution.boot import run_execution
 
@@ -70,7 +73,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             return asyncio.run(run_local(
                 args.config, workspace=args.workspace, data_dir=args.data_dir, log_path=log_path,
-                event_text=args.event, ui=args.ui, with_tui=not args.no_tui,
+                event_text=args.event, event_channel=args.channel, ui=args.ui, with_tui=not args.no_tui,
             ))
         except (ConfigError, HydrationError, ManifestError, RunError) as exc:
             # run_local has restored the terminal's stderr by now (its finally block). The log

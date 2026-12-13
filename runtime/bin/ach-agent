@@ -6,12 +6,13 @@ set -eu
 
 usage() {
   cat >&2 <<'USAGE'
-usage: ach-agent run --tui|--ui|--event <text|@file> [--config <agent-cr.yaml>] [--port N] [--dev-port N]
+usage: ach-agent run --tui|--ui|--event <text|@file> [--channel <name>] [--config <agent-cr.yaml>] [--port N] [--dev-port N]
        ach-agent init [--config <agent-cr.yaml>]
 --config defaults to ./agent.yaml.
 init writes a first Agent CR (never over an existing file); replace every CHANGE_ME.
 A run publishes its channels on 127.0.0.1:--port (8080) and dev calls on --dev-port (8090);
 --ui serves a page there that drives the channels (with --tui too, or alone until Ctrl-C).
+--event --channel <name>: the event is that webhook, queue or cron channel's JSON body.
 USAGE
   exit 2
 }
@@ -19,6 +20,7 @@ cmd=${1:-}
 case "$cmd" in run|init) shift ;; *) usage ;; esac
 config=agent.yaml
 event=""
+channel=""
 tui=""
 ui=""
 port=8080
@@ -31,6 +33,7 @@ while [ $# -gt 0 ]; do
     run:--port) [ $# -ge 2 ] || usage; port=$2; shift 2 ;;
     run:--dev-port) [ $# -ge 2 ] || usage; devport=$2; shift 2 ;;
     run:--event) [ $# -ge 2 ] && [ -n "$2" ] || usage; event=$2; shift 2 ;;
+    run:--channel) [ $# -ge 2 ] && [ -n "$2" ] || usage; channel=$2; shift 2 ;;
     *) echo "ach-agent: unknown argument: $1" >&2; usage ;;
   esac
 done
@@ -80,6 +83,7 @@ case "$event" in @*) event=$(cat -- "${event#@}") || exit 2; [ -n "$event" ] || 
 case "$PWD" in /|/tmp) echo "ach-agent: refusing to use $PWD as the workspace" >&2; exit 2 ;; esac
 
 [ -z "$ui" ] || [ -z "$event" ] || { echo "ach-agent: --ui and --event do not go together" >&2; usage; }
+[ -z "$channel" ] || [ -n "$event" ] || { echo "ach-agent: --channel needs --event" >&2; usage; }
 # The operator image renders it. Line 1: ach|standalone, 2: ach profile (may be empty),
 # 3: the shell variables to pass, 4: the runtime config as JSON (handed over in ACH_AGENT_RENDER).
 [ -n "$tui$ui$event" ] || { echo "ach-agent: a run needs --tui, --ui or --event" >&2; usage; }
@@ -126,4 +130,4 @@ fi
 exec docker run --rm $tty --user "$(id -u):$(id -g)" "$@" --add-host=host.docker.internal:host-gateway \
   -v "$PWD:$PWD" -w "$PWD" -v "$dir:/agent:ro" "$image" \
   run --config "/agent/$file" --workspace "$PWD" --data-dir /tmp/ach-run \
-  ${event:+"--event=$event"} ${ui:+--ui} ${notui:+--no-tui}
+  ${event:+"--event=$event"} ${channel:+"--channel=$channel"} ${ui:+--ui} ${notui:+--no-tui}

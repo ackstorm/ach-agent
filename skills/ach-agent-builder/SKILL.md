@@ -26,9 +26,9 @@ https://github.com/ackstorm/ach-agent/blob/main/docs/local-agent.md. Read only t
 ## Before anything: ach-agent
 
 Run `command -v ach-agent && ach-agent 2>&1 | head -3`. The usage must list `run --tui|--ui|--event` and
-`init`, and `grep -q 'environments:' "$(command -v ach-agent)"` must succeed. Missing or older (it lists
-`promote`, or the grep fails: its `init` writes fields the current Agent CR rejects): do not search the disk
-for it. Ask the user, then install
+`init`, and `grep -q -- '--channel' "$(command -v ach-agent)"` must succeed. Missing or older (it lists
+`promote`, or the grep fails: it cannot test a channel the way [run](references/run.md) does): do not search
+the disk for it. Ask the user, then install
 the latest release:
 
 ```sh

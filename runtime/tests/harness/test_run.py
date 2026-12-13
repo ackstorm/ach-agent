@@ -46,7 +46,8 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def _render(monkeypatch, *, mcp: dict | None = None, secrets: dict | None = None) -> None:
+def _render(monkeypatch, *, mcp: dict | None = None, secrets: dict | None = None,
+            channels: list | None = None) -> None:
     """Hand `run_local` what the launcher hands it: `operator render --dev`'s document in ACH_AGENT_RENDER."""
     monkeypatch.setattr("ach_runtime.harness.run.INGRESS_PORT", _free_port())  # the host's 8080 may be taken
     monkeypatch.setattr("ach_runtime.harness.run.DEV_PORT", _free_port())
@@ -70,7 +71,7 @@ def _render(monkeypatch, *, mcp: dict | None = None, secrets: dict | None = None
         "workspace": {"idleTimeoutSeconds": 86400, "shutdownTimeoutSeconds": 30, "maxConcurrentSessions": 1,
                       "persistence": {"type": "none"}, "session": {"idleTimeoutSeconds": 86400}},
         "artifacts": {"enabled": False, "maxArtifactBytes": 104857600, "retentionDays": 0},
-        "channels": [],
+        "channels": channels or [],
     }
     monkeypatch.setenv("ACH_AGENT_RENDER", json.dumps({"config": wire, "secrets": secrets or {}}))
 
@@ -131,8 +132,8 @@ async def test_run_keeps_ach_variables_and_the_secrets_out_of_the_tui_env(tmp_pa
     assert "OPENCODE_SERVER_PASSWORD" in seen  # what the engine's TUI needs still arrives
 
 
-def _fake_admit(monkeypatch, state: str, *, text: str | None = None, error: str | None = None) -> list[str]:
-    """Replace admission with a ticket that is already finished, and record the request text."""
+def _fake_admit(monkeypatch, state: str, *, text: str | None = None, error: str | None = None) -> list:
+    """Replace admission with a ticket that is already finished, and record what was admitted."""
     import asyncio
 
     from ach_runtime.execution.wire import RunStatus
@@ -144,6 +145,7 @@ def _fake_admit(monkeypatch, state: str, *, text: str | None = None, error: str 
     class Ticket:
         def __init__(self) -> None:
             loop = asyncio.get_running_loop()
+            self.invocation_id = "inv-1"
             self.started, self.completed = loop.create_future(), loop.create_future()
             self.started.set_result(None)
             self.completed.set_result(RunStatus.model_validate({
@@ -153,7 +155,7 @@ def _fake_admit(monkeypatch, state: str, *, text: str | None = None, error: str 
             }))
 
     def admit(self, routed, *, rate_limited: bool = True):
-        seen.append(routed.event.payload["text"])
+        seen.append(routed)
         return Ticket()
 
     monkeypatch.setattr(Admission, "admit", admit)
@@ -171,8 +173,10 @@ async def test_run_event_prints_only_the_reply(tmp_path, monkeypatch, capfd) -> 
         event_text="ping", ach_transport=httpx.MockTransport(_catalog),
     )
     assert rc == 0
-    assert seen == ["ping"]
-    assert capfd.readouterr().out == "pong\n"  # no access log, no harness line
+    assert [routed.event.payload["text"] for routed in seen] == ["ping"]
+    captured = capfd.readouterr()
+    assert captured.out == "pong\n"  # no access log, no harness line
+    assert "ach-agent: run: 0 steps, 0 tool calls" in captured.err
 
 
 async def test_run_event_raises_the_run_error(tmp_path, monkeypatch, capfd) -> None:
@@ -197,3 +201,58 @@ async def test_run_without_the_launcher_is_refused(tmp_path, monkeypatch) -> Non
     monkeypatch.delenv("ACH_AGENT_RENDER", raising=False)
     with pytest.raises(RunError, match="start it with the ach-agent launcher"):
         await run_local(tmp_path / "agent.yaml", workspace=tmp_path, data_dir=tmp_path / "data")
+
+
+HOOK = {"name": "hook", "type": "webhook", "source": "generic", "prompt": "Ticket {{ payload.ticket_id }}",
+        "routing": {"workspaceKey": "t:{{ payload.ticket_id }}", "sessionKey": "t:{{ payload.ticket_id }}"},
+        "webhook": {"auth": {"type": "header_token", "env": "ACH_SECRET_HOOK", "header": "x-t"}}}
+
+
+async def test_run_event_channel_admits_the_body_on_that_channel(tmp_path, monkeypatch, capfd) -> None:
+    seen = _fake_admit(monkeypatch, "completed", text="done")
+    monkeypatch.setenv("HOOK_TOKEN", "test-hook-token")
+    _render(monkeypatch, channels=[HOOK], secrets={"ACH_SECRET_HOOK": "HOOK_TOKEN"})
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    rc = await run_local(
+        tmp_path / "agent.yaml", workspace=workspace, data_dir=tmp_path / "data", log_path=tmp_path / "run.log",
+        event_text='{"ticket_id": "7"}', event_channel="hook", ach_transport=httpx.MockTransport(_catalog),
+    )
+    assert rc == 0
+    [routed] = seen
+    assert (routed.channel, routed.event.type, routed.event.payload) == ("hook", "webhook", {"ticket_id": "7"})
+    assert capfd.readouterr().out == "done\n"
+
+
+@pytest.mark.parametrize(("channel", "body", "error"), [
+    ("hook", '{"id": "7"}', r"--channel hook: .*ticket_id"),  # the routing cannot read the body
+    ("hook", "[1]", "--channel hook: the event must be a JSON object"),
+    ("nope", "{}", r"--channel nope: no such channel \(channels: hook\)"),
+])
+async def test_run_event_channel_refuses_before_starting(tmp_path, monkeypatch, channel, body, error) -> None:
+    from ach_runtime.harness.run import RunError
+
+    seen = _fake_admit(monkeypatch, "completed", text="done")
+    monkeypatch.setenv("HOOK_TOKEN", "test-hook-token")
+    _render(monkeypatch, channels=[HOOK], secrets={"ACH_SECRET_HOOK": "HOOK_TOKEN"})
+    with pytest.raises(RunError, match=error):
+        await run_local(
+            tmp_path / "agent.yaml", workspace=tmp_path, data_dir=tmp_path / "data",
+            event_text=body, event_channel=channel, ach_transport=httpx.MockTransport(_catalog),
+        )
+    assert seen == []
+
+
+async def test_run_summary_counts_steps_tools_by_server_time_and_cost() -> None:
+    from ach_runtime.harness.run import run_summary
+
+    trace = [
+        {"message": "run started"},
+        {"message": "run step"}, {"message": "run tool", "tool": "mcp-desk_get_ticket"},
+        {"message": "run step"}, {"message": "run tool", "tool": "mcp-desk_get_tickets"},
+        {"message": "run tool", "tool": "read"},
+        {"message": "run step"},
+        {"message": "invocation completed", "duration_ms": 229400, "usage_cost_usd": 0.3124},
+    ]
+    assert run_summary(trace) == "3 steps, 3 tool calls (mcp-desk 2, read 1), 229 s, $0.31"
+    assert run_summary([]) == "0 steps, 0 tool calls"

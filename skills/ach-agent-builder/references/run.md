@@ -19,8 +19,11 @@ TUI. Test yourself with `curl`, as the page does:
 - Send an event: `curl -sS -X POST http://127.0.0.1:8080/channels/<channel>/events -H 'content-type:
   application/json' -H '<auth header>: <token>' -d '<the body the sender will send>'`. It answers `202`, or
   `422` with the reason (a key the body lacks).
-- Follow it: `curl -sS http://127.0.0.1:8090/runs` lists the runs, newest first, with state and reply;
-  `/runs/<id>/trace` has each model and tool call. Ask again every 15 seconds until the state is final.
+- Follow it: `curl -sS http://127.0.0.1:8090/runs` lists the runs, newest first, with state and reply. Ask
+  again every 15 seconds until the state is final.
+- Read what it did: `/runs/<id>/trace` is a list of log records, one per model call (`run step`), tool call
+  (`run tool`) and the end (`invocation completed`, with tokens and cost). The tools it called:
+  `curl -sS http://127.0.0.1:8090/runs/<id>/trace | jq -r '.[] | select(.message == "run tool") | "\(.tool) \(.outcome) \(.duration_ms)ms"'`.
 - An agent with no channel: `ach-agent run --event`.
 
 Each run starts a new session; files in the workspace stay.
@@ -31,6 +34,8 @@ Each run starts a new session; files in the workspace stay.
   completes can still be wrong.
 - A request that writes (a ticket comment, a message, a file in a shared drive) writes for real. Point it
   at a test item, or tell the user before running it.
+- The trace says what the agent did. Never check it where it was delivered (the message, the ticket): that
+  takes minutes and reads data that is not the agent's.
 - A run signed in with `ach-cli login` lasts as long as that token, 60 minutes: after that, model and tool
   calls fail. Restart `ach-agent run`; files in the workspace stay.
 - Locally the agent acts with the user's own identity and permissions. In the cluster it acts with the

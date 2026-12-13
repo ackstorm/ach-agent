@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ach-agent-builder` skill: basic tools only (shell, `curl`, `docker`, `ach-cli`, `ach-agent`, Python or `jq` when installed), never a browser; tests with `curl` to the channels and the dev port, never by driving the page or the TUI, which are for the user; in the cluster the prompt is the ACH Prompt `agent-<name>`; the identity, teams and budget stay `CHANGE_ME` for the deployer.
 - `ach-agent-builder` skill: the identity, teams and budget are never copied from another agent's files; a run is checked by its trace (with the `jq` that lists its tool calls), never where its result was delivered.
 - `ach-agent-builder` skill: a `generic` webhook's `routing` example sets `sessionKey`, which that source requires.
+- `ach-agent-builder` skill: a run is followed while its state is `running`; any other state is final.
 
 ## [0.9.2] - 2026-12-10
 

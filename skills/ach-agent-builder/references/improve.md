@@ -39,7 +39,7 @@ files inside its sandbox) and overstates gains.
 
 ## 4. Check
 
-Re-run the request that failed (`ach-agent run --event`, or with `curl` to its channel, [run](run.md))
+Re-run the request that failed (`ach-agent run --event`, with `--channel` for a channel's body, [run](run.md))
 and confirm the fixed steps no longer stall. A request that writes (a deck, a ticket, a message)
 runs against a copy, never the user's live data; delete what it created there afterwards.
 Note what the fix removed: turns, calls, tokens.

@@ -19,6 +19,7 @@ import secrets
 import signal
 import time
 import uuid
+from collections import Counter
 from collections.abc import MutableMapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,9 +29,13 @@ import httpx
 
 from ach_runtime.channels.event import Event, RoutedEvent
 from ach_runtime.channels.openai import _retrieve
+from ach_runtime.channels.routing import RoutingError, route
+from ach_runtime.channels.webhook import normalize_webhook
 from ach_runtime.harness.agent import AGENT_FACADE_PORT, SINGLE_UNIT_WARNING, make_agent_assembly
 from ach_runtime.harness.boot import run_control
-from ach_runtime.harness.dev import DevLog, DevRuns, ShownDelivery, dev_app, dev_server, force_one_session
+from ach_runtime.harness.dev import (
+    DevLog, DevRuns, ShownDelivery, cron_event, dev_app, dev_server, force_one_session, queue_event,
+)
 from ach_runtime.harness.local import LocalRoutingTransport, LocalSource
 from ach_runtime.harness.refs import session_ref, workspace_name, workspace_ref
 from ach_runtime.config.canonical import compute_config_version
@@ -113,6 +118,48 @@ def rendered_to_wire(
     return wire
 
 
+def channel_event(channels: Sequence[Any], name: str, body: str) -> RoutedEvent:
+    """`body` as channel `name`'s own source would deliver it, routed by that channel: what
+    `--event <body> --channel <name>` admits. A cron channel ignores the body."""
+    channel = next((c for c in channels if c.name == name and c.name != TUI_CHANNEL), None)
+    if channel is None:
+        names = ", ".join(c.name for c in channels if c.name != TUI_CHANNEL) or "none"
+        raise RunError(f"--channel {name}: no such channel (channels: {names})")
+    if channel.type not in {"webhook", "queue", "cron"}:
+        raise RunError(f"--channel {name}: a {channel.type} channel takes --event without --channel")
+    try:
+        payload = json.loads(body)
+    except ValueError as exc:
+        raise RunError(f"--channel {name}: the event is not JSON: {exc}") from None
+    if not isinstance(payload, dict):
+        raise RunError(f"--channel {name}: the event must be a JSON object")
+    try:
+        if channel.type == "cron":
+            event = cron_event(channel)
+        elif channel.type == "queue":
+            event = queue_event(channel, payload)
+        elif (event := normalize_webhook(payload, {}, channel)) is None:
+            raise RunError(f"--channel {name}: the {channel.source} source ignores this event")
+        return route(event, channel)
+    except (RoutingError, ValueError) as exc:
+        raise RunError(f"--channel {name}: {exc}") from None
+
+
+def run_summary(trace: Sequence[dict[str, Any]]) -> str:
+    """One line from a run's records: steps, tool calls by server, seconds and cost."""
+    steps = sum(1 for e in trace if e.get("message") == "run step")
+    tools = Counter(str(e.get("tool")).split("_", 1)[0] for e in trace if e.get("message") == "run tool")
+    line = f"{steps} steps, {sum(tools.values())} tool calls"
+    if tools:
+        line += " (" + ", ".join(f"{server} {n}" for server, n in tools.most_common()) + ")"
+    done = next((e for e in trace if e.get("message") == "invocation completed"), {})
+    if isinstance(ms := done.get("duration_ms"), (int, float)):
+        line += f", {ms / 1000:.0f} s"
+    if isinstance(cost := done.get("usage_cost_usd"), (int, float)):
+        line += f", ${cost:.2f}"
+    return line
+
+
 async def _wait(predicate, what: str, control: asyncio.Task[None], deadline: float):
     """Poll `predicate` until it returns a truthy value; fail if control dies or time runs out."""
     while time.monotonic() < deadline:
@@ -144,11 +191,12 @@ async def _reply(ticket: Any, control: asyncio.Task[None], stdout: int) -> int:
 async def run_local(
     manifest_path: Path, *, workspace: Path, data_dir: Path,
     tui: Sequence[str] | None = None, log_path: Path | None = None, event_text: str | None = None,
-    ui: bool = False, with_tui: bool = True,
+    event_channel: str | None = None, ui: bool = False, with_tui: bool = True,
     **assembly_kwargs: Any,
 ) -> int:
     """Run the agent with its TUI attached. With `event_text`, the request replaces the warm-up turn,
-    no TUI starts, and the final reply is written to stdout. `ui` serves the dev page; without `with_tui`
+    no TUI starts, and the final reply is written to stdout; with `event_channel` too, `event_text` is
+    that channel's body and goes through its routing and prompt. `ui` serves the dev page; without `with_tui`
     there is no TUI and no warm-up turn, and the run lasts until SIGINT/SIGTERM."""
     if not (rendered := os.environ.get("ACH_AGENT_RENDER")):
         raise RunError("ach-agent run: start it with the ach-agent launcher")
@@ -159,6 +207,8 @@ async def run_local(
     if doc["config"]["capability"]["server"] == "ach" and (not os.environ.get(KEY_ENV) or not os.environ.get(URL_ENV)):
         raise RunError(f"no ACH credential: set {URL_ENV} and {KEY_ENV} or run `ach-cli login`")
     wire = rendered_to_wire(doc, base_dir, os.environ, notes, generated)
+    # Checked before anything starts: a body the channel cannot route fails at once.
+    routed = channel_event(parse_config(wire).channels, event_channel, event_text) if event_channel else None
     name = wire["agent"]["name"]
     local_skills = local_skill_dirs(doc.get("skills", []), base_dir)
     assembly_kwargs["memory_off"] = True
@@ -182,10 +232,9 @@ async def run_local(
     created: list[LocalSource] = []
     controls: list[Any] = []
     runs = DevRuns()
-    devlog = DevLog(runs) if event_text is None else None
-    if devlog is not None:
-        configure_logging()  # first, or the handler on root hides the warning from lastResort
-        logging.getLogger().addHandler(devlog)
+    devlog = DevLog(runs)  # the page's view, and the records an --event run's summary reads
+    configure_logging()  # first, or the handler on root hides the warning from lastResort
+    logging.getLogger().addHandler(devlog)
     dev: Any = None
     dev_task: asyncio.Task[None] | None = None
     task: asyncio.Task[None] | None = None
@@ -244,16 +293,19 @@ async def run_local(
                 return 1
             return 0
         say(f"{name} ready; starting the session")
-        event = Event(event_id=f"tui:{uuid.uuid4().hex}", channel=TUI_CHANNEL, type="webhook",
-                      source="generic", payload={"text": WARMUP_PROMPT if event_text is None else event_text})
-        ticket = controls[0].admission.admit(
-            RoutedEvent(event=event, workspace_key=TUI_WORKSPACE, session_key=TUI_SESSION)
-        )
+        if routed is None:
+            event = Event(event_id=f"tui:{uuid.uuid4().hex}", channel=TUI_CHANNEL, type="webhook",
+                          source="generic", payload={"text": WARMUP_PROMPT if event_text is None else event_text})
+            routed = RoutedEvent(event=event, workspace_key=TUI_WORKSPACE, session_key=TUI_SESSION)
+        ticket = controls[0].admission.admit(routed)
         # Admission owns both outcomes; retrieve a failure so it is never "unretrieved".
         ticket.started.add_done_callback(_retrieve)
         ticket.completed.add_done_callback(_retrieve)
         if event_text is not None:
-            return await _reply(ticket, task, stdout)
+            try:
+                return await _reply(ticket, task, stdout)
+            finally:
+                say(f"run: {run_summary(devlog.trace.get(ticket.invocation_id, []))}")
 
         wref = workspace_ref(LOCAL_NAMESPACE, wire["agent"]["uid"], TUI_WORKSPACE)
         unit, sref = workspace_name(name, wref), session_ref(wref, TUI_SESSION)
@@ -307,8 +359,7 @@ async def run_local(
                 task.cancel()
         for source in created:  # stops engine processes; the workspace directory is kept
             await source.aclose()
-        if devlog is not None:
-            logging.getLogger().removeHandler(devlog)
+        logging.getLogger().removeHandler(devlog)
         say("stopped")
         if log_path is not None:
             os.dup2(terminal, 2)

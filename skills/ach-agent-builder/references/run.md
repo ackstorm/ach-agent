@@ -9,23 +9,19 @@ From the agent's folder:
   the agent: on a remote workspace, forward port 8090.
 - `ach-agent run --ui`: the page alone, no terminal needed.
 - `ach-agent run --event "<request>"` (or `@file`): one request, the reply on stdout; exit 0 when it
-  completed, 1 when it failed, 2 on a usage error.
+  completed, 1 when it failed, 2 on a usage error. With `--channel <name>`, the request is that channel's
+  body.
 
 The TUI and the page are for the user. Tell the user the page's address; never open or drive it, nor the
-TUI. Test yourself with `curl`, as the page does:
+TUI. Test yourself with one command per request; it waits for the run and exits:
 
-- Start `ach-agent run --ui` in the background, its output in a file; it is up when that file says `ready`.
-  The file also prints the token of each channel secret not set in the shell.
-- Send an event: `curl -sS -X POST http://127.0.0.1:8080/channels/<channel>/events -H 'content-type:
-  application/json' -H '<auth header>: <token>' -d '<the body the sender will send>'`. It answers `202`, or
-  `422` with the reason (a key the body lacks).
-- Follow it: `curl -sS http://127.0.0.1:8090/runs` lists the runs, newest first, with state and reply. Ask
-  again every 15 seconds while the state is `running`; any other state (`completed`, `failed`, `cancelled`)
-  is final.
-- Read what it did: `/runs/<id>/trace` is a list of log records, one per model call (`run step`), tool call
-  (`run tool`) and the end (`invocation completed`, with tokens and cost). The tools it called:
-  `curl -sS http://127.0.0.1:8090/runs/<id>/trace | jq -r '.[] | select(.message == "run tool") | "\(.tool) \(.outcome) \(.duration_ms)ms"'`.
-- An agent with no channel: `ach-agent run --event`.
+- `ach-agent run --event @body.json --channel <channel>`: the body the sender will send, through the
+  channel's routing and prompt ([channels](channels.md)). A body the routing cannot read fails at once,
+  with the reason. An agent with no channel, or an a2a or openai one: `ach-agent run --event "<request>"`.
+- The reply is on stdout. The last line on stderr says what the run did:
+  `ach-agent: run: 44 steps, 53 tool calls (mcp-zoho-desk-ro 32, mcp-gitlab-ro 17, mcp-slack 1), 229 s, $0.31`.
+  Its numbers set the limits ([create](create.md)), its servers the Environment's `mcpServers`
+  ([environment](environment.md)).
 
 Each run starts a new session; files in the workspace stay.
 
@@ -35,8 +31,8 @@ Each run starts a new session; files in the workspace stay.
   completes can still be wrong.
 - A request that writes (a ticket comment, a message, a file in a shared drive) writes for real. Point it
   at a test item, or tell the user before running it.
-- The trace says what the agent did. Never check it where it was delivered (the message, the ticket): that
-  takes minutes and reads data that is not the agent's.
+- The run's last line and its reply say what the agent did. Never check it where it was delivered (the
+  message, the ticket): that takes minutes and reads data that is not the agent's.
 - A run signed in with `ach-cli login` lasts as long as that token, 60 minutes: after that, model and tool
   calls fail. Restart `ach-agent run`; files in the workspace stay.
 - Locally the agent acts with the user's own identity and permissions. In the cluster it acts with the

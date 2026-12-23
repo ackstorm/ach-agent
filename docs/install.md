@@ -10,7 +10,7 @@ reaches any IP.
 ## 1. Istio ambient 1.28.3
 
 ```bash
-helm repo add istio https://istio-release.storage.googleapis.com/charts --force-update
+helm repo add istio https://blob.istio.io/istio-release/charts --force-update
 helm upgrade --install istio-base istio/base --version 1.28.3 -n istio-system --create-namespace --wait
 helm upgrade --install istiod istio/istiod --version 1.28.3 -n istio-system --set profile=ambient --wait
 helm upgrade --install istio-cni istio/cni --version 1.28.3 -n istio-system \

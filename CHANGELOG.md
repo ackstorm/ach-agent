@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profile's `sandbox.openshell.resources.ephemeralStorage`: check that it fits the Workspace, the session HOMEs and
   the scratchpad together before turning it on.
 
+### Documentation
+
+- `docs/install.md` installs the Istio charts from `https://blob.istio.io/istio-release/charts`: Istio retired
+  `istio-release.storage.googleapis.com`, which answers 403.
+
 ## [0.9.4] - 2026-12-13
 
 ### Added

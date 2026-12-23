@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.9.5] - 2026-12-23
 
 ### Changed
 
@@ -19,9 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A session whose engine died (a failed start, a crash or a forced stop of opencode), or whose archive is refused, no
   longer keeps its sandbox up with a save retried forever: the save is refused once with one anomaly, the last
   snapshot stays and the session is retired. Turns after that snapshot are lost, as before (#149).
-- A run lost in an OpenShell gateway restart is retried while its deadline allows, however long the restart takes: `workspace.shutdownTimeoutSeconds`
-  no longer runs while the gateway is down. OpenShell 0.1.13 and later drain connections before they stop (about 50 s
-  down in the e2e), longer than the 30 s of the `docs/install.md` example.
+- A run lost in an OpenShell gateway restart is retried while its deadline allows, however long the restart takes:
+  `workspace.shutdownTimeoutSeconds` no longer runs while the gateway is down. OpenShell 0.1.13 and later drain
+  connections before they stop (about 50 s down in the e2e), longer than the 30 s of the `docs/install.md` example.
 
 ### Documentation
 

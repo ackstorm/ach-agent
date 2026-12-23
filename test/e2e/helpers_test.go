@@ -102,7 +102,10 @@ func until(t *testing.T, timeout time.Duration, msg string, dump func() string, 
 func agentYAML(name string) func() string {
 	return func() string {
 		out, _ := kubectl("", "-n", agentNS, "get", "agent", name, "-o", "yaml")
-		return out + "\n--- operator log ---\n" + operatorLog(0, 80)
+		control, _ := kubectl("", "-n", agentNS, "logs", "agent-"+name+"-0", "--all-containers", "--tail=200")
+		pods, _ := kubectl("", "-n", "openshell", "get", "pods", "-o", "wide")
+		return out + "\n--- control log ---\n" + control + "\n--- openshell pods ---\n" + pods +
+			"\n--- operator log ---\n" + operatorLog(0, 80)
 	}
 }
 

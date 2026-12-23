@@ -7,7 +7,7 @@ set -euo pipefail
 CLUSTER=ach-agent-e2e
 CTX=kind-$CLUSTER
 ISTIO_VERSION=1.28.3
-OPENSHELL_VERSION=0.1.10
+OPENSHELL_VERSION=0.1.14
 SANDBOX_VERSION=v1.0.8
 CERT_MANAGER_VERSION=v1.19.1
 AGENT_NS=ach-agent-e2e
@@ -69,7 +69,7 @@ install_prereqs() {
   k -n agent-sandbox-system rollout status deploy/agent-sandbox-controller --timeout=300s
 
   log "istio ambient $ISTIO_VERSION"
-  helm repo add istio https://istio-release.storage.googleapis.com/charts --force-update >/dev/null
+  helm repo add istio https://blob.istio.io/istio-release/charts --force-update >/dev/null
   h upgrade --install istio-base istio/base --version "$ISTIO_VERSION" -n istio-system --create-namespace --wait --timeout 6m
   h upgrade --install istiod istio/istiod --version "$ISTIO_VERSION" -n istio-system --set profile=ambient --wait --timeout 6m
   # dnsCapture=false: ztunnel's DNS proxy answers the sandbox supervisor's TCP DNS probe malformed.

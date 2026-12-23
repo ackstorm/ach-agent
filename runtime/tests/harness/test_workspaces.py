@@ -251,6 +251,35 @@ async def test_rejected_snapshot_keeps_the_workspace_serving() -> None:
 
 # 4 ---------------------------------------------------------------------------------------------
 
+async def test_the_retire_timeout_does_not_run_while_the_gateway_is_down(alarms: list[str]) -> None:
+    """The host confirms a stop through the gateway: a restart longer than the timeout must
+    not cost a lost run its replacement."""
+    h = _Harness(_config(capacity=1, shutdown=0.05))
+    ref = _ref(h.config, "wk-gateway-down")
+    old = await h.manager.ensure(ref)
+    h.source.retire_gate = asyncio.Event()
+    h.source.gateway = False
+    recovery = asyncio.ensure_future(h.manager.recover(ref, old.instance_id))
+    await asyncio.sleep(0.3)
+    assert not recovery.done() and "workspace_retire_timeout" not in alarms
+
+    h.source.gateway = True
+    h.source.retire_gate.set()
+    assert await recovery is not None
+    assert len(h.source.place_calls) == 2 and "workspace_retire_timeout" not in alarms
+
+
+async def test_a_stopping_control_does_not_wait_for_the_gateway_to_retire(alarms: list[str]) -> None:
+    h = _Harness(_config(capacity=1, shutdown=0.05))
+    ref = _ref(h.config, "wk-stopping")
+    await h.manager.ensure(ref)
+    h.source.retire_gate = asyncio.Event()
+    h.source.gateway = False
+    h.manager.stop()
+    await asyncio.wait_for(h.manager.close(ref), timeout=2.0)
+    assert alarms == ["workspace_retire_timeout"]
+
+
 async def test_retire_timeout_keeps_the_slot_and_late_completion_frees_it_once(alarms: list[str]) -> None:
     h = _Harness(_config(capacity=1, shutdown=0.05))
     ref = _ref(h.config, "wk-6")

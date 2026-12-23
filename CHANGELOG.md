@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profile's `sandbox.openshell.resources.ephemeralStorage`: check that it fits the Workspace, the session HOMEs and
   the scratchpad together before turning it on.
 
+### Fixed
+
+- A run lost in an OpenShell gateway restart is retried however long the restart takes: `workspace.shutdownTimeoutSeconds`
+  no longer runs while the gateway is down. OpenShell 0.1.13 and later drain connections before they stop (about 50 s
+  down in the e2e), longer than the 30 s of the `docs/install.md` example.
+
 ### Documentation
 
 - `docs/install.md` installs the Istio charts from `https://blob.istio.io/istio-release/charts`: Istio retired

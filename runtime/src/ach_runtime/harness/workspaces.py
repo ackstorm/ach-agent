@@ -457,13 +457,18 @@ class WorkspaceManager:
         """Ask the source to retire the unit. True, with the slot released, once the host
         confirmed it. After `shutdownTimeoutSeconds` the wait ends with anomaly
         `workspace_retire_timeout` and the slot stays held: the retire keeps running and
-        its completion releases the slot exactly once."""
+        its completion releases the slot exactly once. The time the gateway is down does not
+        count, since the host can confirm nothing then; a stopping control counts it."""
         task = asyncio.ensure_future(self._source.retire(name))
-        try:
-            await asyncio.wait_for(
-                asyncio.shield(task), self._config.workspace.shutdown_timeout_seconds
-            )
-        except TimeoutError:
+        left = float(self._config.workspace.shutdown_timeout_seconds)
+        while left > 0 and not task.done():
+            step = min(left, 1.0)
+            await asyncio.wait({task}, timeout=step)
+            if self._stopping or self._source.gateway_available():
+                left -= step
+        if task.done():
+            await task  # raises what the retire raised
+        else:
             alarm("workspace_retire_timeout", workspace_ref=key)
             timeout_error = WorkspaceRetireTimeout(f"{name}: the host has not confirmed the stop")
             self._errors[key] = timeout_error

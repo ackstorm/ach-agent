@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Ach-memory facade -- exposes exactly five agent-facing tools over the real `mcp` SDK,
+"""Ach-memory facade -- exposes exactly three agent-facing tools over the real `mcp` SDK,
 injects fixed `scope="project"`/`project_slug` on every call overriding any client-supplied
 value, and excludes the raw backend from the generic MCP facade even when degraded
 (contract §5/§10). Adapted from old-ach-agent `memory/{ach_memory,ach_memory_facade}.py`.
@@ -18,11 +18,12 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Annotated, Any, Literal
+from uuid import uuid4
 
 import httpx
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
-from pydantic import BaseModel, Field
+from pydantic import Field
 from starlette.applications import Starlette
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
@@ -30,11 +31,10 @@ from starlette.routing import Mount
 from starlette.types import Receive, Scope, Send
 
 from ach_runtime.facades._memory_client import (
-    ACH_MEMORY_GET_MENTAL_MODEL,
-    ACH_MEMORY_LIST_MENTAL_MODELS,
     ACH_MEMORY_RECALL,
     ACH_MEMORY_REFLECT,
     ACH_MEMORY_RETAIN,
+    MemoryToolError,
     _describe,
     call_ach_memory,
 )
@@ -54,10 +54,8 @@ OwnedWorkspace = Callable[[str], Awaitable[bool]]
 # wrong value fails locally instead of bouncing on the service's own validation.
 MemoryType = Literal["preference", "constraint", "decision", "convention", "fact", "gotcha"]
 EvidenceBasis = Literal["human_explicit", "agent_verified"]
-RetainTrigger = Literal["user_requested", "agent_proactive"]
-EvidenceKind = Literal["user_quote", "tool_result", "artifact_excerpt"]
 
-# One bank holds everything this agent knows, so tags are how it separates repositories
+# One bank holds everything this agent knows, so tags are how it marks repositories
 # inside that bank -- never by switching banks, which it cannot do.
 Tags = Annotated[
     list[str] | None,
@@ -66,16 +64,6 @@ Tags = Annotated[
         "memory — tag by repository when you work across several."
     ),
 ]
-
-
-class RetainEvidence(BaseModel):
-    """One bounded provenance excerpt. Never stored as searchable memory itself."""
-
-    kind: EvidenceKind
-    raw: Annotated[str, Field(max_length=1024, description="The excerpt, verbatim.")]
-    source_ref: Annotated[
-        str | None, Field(default=None, max_length=512, description="Where it came from.")
-    ] = None
 
 
 class _AuthGuard:
@@ -122,7 +110,7 @@ def guarded_mcp_app(
 
 
 class AchMemoryFacade:
-    """FastMCP server exposing 5 memory tools; proxies to ach-memory with scope + project."""
+    """FastMCP server exposing 3 memory tools; proxies to ach-memory with scope + project."""
 
     def __init__(
         self,
@@ -154,10 +142,10 @@ class AchMemoryFacade:
                 self._mcp.remove_tool(name)
 
     async def _invoke(self, tool: str, args: dict[str, Any]) -> str:
-        """Inject scope + project_slug, then call ach-memory. Fail-soft: return a short
-        note, never raise into the engine. The injection OVERRIDES anything in ``args``
-        rather than filling a gap -- a containment boundary, not a convenience for a
-        forgetful model. Keys whose value is None are dropped so an omitted optional (tags)
+        """Inject scope + project_slug, then call ach-memory. An error ach-memory answers with
+        reaches the model as a tool error it can act on; no answer at all returns a short note.
+        The injection OVERRIDES anything in ``args`` rather than filling a gap -- a
+        containment boundary, not a convenience for a forgetful model. Keys whose value is None are dropped so an omitted optional (tags)
         is never sent as an explicit null. A missing endpoint degrades with zero SDK
         traffic."""
         if not self._endpoint:
@@ -169,6 +157,9 @@ class AchMemoryFacade:
             return await call_ach_memory(
                 self._endpoint, self._headers, tool, payload, identity=self._identity, auth=self._auth
             )
+        except MemoryToolError as exc:
+            log.warning("ach-memory facade: call refused tool=%s error=%s", tool, exc)
+            raise ToolError(str(exc)) from None
         except Exception as exc:
             log.warning("ach-memory facade: call failed tool=%s error=%s", tool, _describe(exc))
             return "Memory temporarily unavailable."
@@ -183,8 +174,8 @@ class AchMemoryFacade:
                 "Returns plain text, or an 'unavailable' note if memory is down."
             ),
         )
-        async def memory_recall(query: str, tags: Tags = None) -> str:
-            return await self._invoke(ACH_MEMORY_RECALL, {"query": query, "tags_filter": tags})
+        async def memory_recall(query: str) -> str:
+            return await self._invoke(ACH_MEMORY_RECALL, {"query": query})
 
         @self._mcp.tool(
             name="memory_reflect",
@@ -199,36 +190,22 @@ class AchMemoryFacade:
             return await self._invoke(ACH_MEMORY_REFLECT, {"query": query})
 
         @self._mcp.tool(
-            name="memory_get_mental_model",
-            description=(
-                "Read one mental model — a living summary of a fixed topic that the service "
-                "refreshes as memories grow. Fetch by key when you need that topic's current "
-                "overview without searching. The available keys head your ## Memory section."
-            ),
-        )
-        async def memory_get_mental_model(
-            model_key: Annotated[str, Field(description="Logical key, e.g. 'project-context'.")],
-        ) -> str:
-            return await self._invoke(ACH_MEMORY_GET_MENTAL_MODEL, {"model_key": model_key})
-
-        @self._mcp.tool(
-            name="memory_list_mental_models",
-            description="List the mental models available to you, with their keys.",
-        )
-        async def memory_list_mental_models() -> str:
-            return await self._invoke(ACH_MEMORY_LIST_MENTAL_MODELS, {})
-
-        @self._mcp.tool(
             name="memory_retain",
             description=(
                 "Store ONE durable, independently-correctable claim for FUTURE sessions — a "
                 "decision, convention, constraint, recurring bug or gotcha — never transient "
-                "chatter about the current task. Every typed field is REQUIRED and a retain "
-                "missing any of them is rejected. Write content in English whatever language "
-                "the conversation is in: retrieval reranks in English only."
+                "chatter about the current task. Write title and content in English whatever "
+                "language the conversation is in: retrieval reranks in English only."
             ),
         )
         async def memory_retain(
+            title: Annotated[
+                str,
+                Field(
+                    max_length=80,
+                    description="One line naming what the claim is about: component, command, setting.",
+                ),
+            ],
             content: Annotated[
                 str,
                 Field(
@@ -241,21 +218,24 @@ class AchMemoryFacade:
                 EvidenceBasis,
                 Field(description="human_explicit: the user said it. agent_verified: you checked."),
             ],
-            trigger: Annotated[RetainTrigger, Field(description="Who initiated storing this.")],
-            evidence: Annotated[
-                list[RetainEvidence],
-                Field(min_length=1, max_length=4, description="1-4 provenance excerpts."),
-            ],
+            family: Annotated[
+                str | None,
+                Field(
+                    description="Project area it belongs to. Required once the project has a family "
+                    "list; a missing or unknown one is refused with the valid names."
+                ),
+            ] = None,
             tags: Tags = None,
         ) -> str:
             return await self._invoke(
                 ACH_MEMORY_RETAIN,
                 {
+                    "operation_id": str(uuid4()),
+                    "title": title,
+                    "family": family,
                     "content": content,
                     "memory_type": memory_type,
                     "basis": basis,
-                    "trigger": trigger,
-                    "evidence": [e.model_dump(exclude_none=True) for e in evidence],
                     "tags": tags,
                 },
             )

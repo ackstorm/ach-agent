@@ -13,7 +13,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from starlette.applications import Starlette
 
-# Every backend tool a fixture upstream can answer: the five agent-facing ones, plus
+# Every backend tool a fixture upstream can answer: the three agent-facing ones, plus
 # `load_context` (used by `_memory_client.fetch_context`) and `sync_retain` (a governance
 # tool that must never be dispatched -- present only so `advertised_name` negative tests
 # have something real to not match).
@@ -21,8 +21,6 @@ BARE_TOOLS = (
     "recall",
     "reflect",
     "retain",
-    "get_mental_model",
-    "list_mental_models",
     "load_context",
     "sync_retain",
 )
@@ -62,13 +60,12 @@ class RecordingUpstream:
         @self._mcp.tool(name=name)
         async def _tool(
             query: str | None = None,
-            tags_filter: list[str] | None = None,
-            model_key: str | None = None,
+            title: str | None = None,
+            family: str | None = None,
+            operation_id: str | None = None,
             content: str | None = None,
             memory_type: str | None = None,
             basis: str | None = None,
-            trigger: str | None = None,
-            evidence: list[dict[str, Any]] | None = None,
             tags: list[str] | None = None,
             project_slug: str | None = None,
             scope: str | None = None,
@@ -77,13 +74,12 @@ class RecordingUpstream:
                 k: v
                 for k, v in {
                     "query": query,
-                    "tags_filter": tags_filter,
-                    "model_key": model_key,
+                    "title": title,
+                    "family": family,
+                    "operation_id": operation_id,
                     "content": content,
                     "memory_type": memory_type,
                     "basis": basis,
-                    "trigger": trigger,
-                    "evidence": evidence,
                     "tags": tags,
                     "project_slug": project_slug,
                     "scope": scope,

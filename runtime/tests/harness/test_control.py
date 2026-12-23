@@ -2564,7 +2564,7 @@ async def test_assembled_memory_context_reaches_start_and_managed_system_once(
             "endpoint": endpoint, "headers": dict(headers), "tool": tool,
             "args": dict(args), "identity": identity, "auth": auth,
         })
-        return json.dumps({"text": f"standing-marker-{len(calls)}"})
+        return json.dumps({"result": {"text": f"standing-marker-{len(calls)}"}})
 
     monkeypatch.setattr(_memory_client, "call_ach_memory", fake_call)
 
@@ -2708,7 +2708,7 @@ async def test_assembled_memory_absent_and_degraded_match_legacy(monkeypatch) ->
     async def fail_without_headers(endpoint, headers, tool, args, *, identity, auth=None):
         if not headers:
             raise RuntimeError("unauthenticated")
-        return json.dumps({"text": "should not be reached"})
+        return json.dumps({"result": {"text": "should not be reached"}})
 
     monkeypatch.setattr(_memory_client, "call_ach_memory", fail_without_headers)
     control = await assemble(
@@ -2744,7 +2744,7 @@ async def test_assembled_memory_absent_and_degraded_match_legacy(monkeypatch) ->
     empty_config.memory.ach_memory.endpoint = "https://memory.example/mcp"
 
     async def empty_call(endpoint, headers, tool, args, *, identity, auth=None):
-        return json.dumps({"text": ""})
+        return json.dumps({"result": {"text": ""}})
 
     monkeypatch.setattr(_memory_client, "call_ach_memory", empty_call)
     await succeed(
@@ -2770,7 +2770,7 @@ async def test_concurrent_memory_availability_is_captured_per_start(monkeypatch,
         call_count["n"] += 1
         if call_count["n"] == 1:
             raise RuntimeError("backend unreachable for the first Start")
-        return json.dumps({"text": "standing context"})
+        return json.dumps({"result": {"text": "standing context"}})
 
     monkeypatch.setattr(_memory_client, "call_ach_memory", alternating_call)
 

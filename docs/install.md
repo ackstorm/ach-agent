@@ -28,12 +28,12 @@ kubectl apply --server-side -f https://github.com/kubernetes-sigs/agent-sandbox/
 kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller --timeout=300s
 ```
 
-## 3. OpenShell 0.1.10
+## 3. OpenShell 0.1.14
 
 ```bash
 kubectl create namespace openshell
 kubectl label namespace openshell istio.io/dataplane-mode=ambient
-helm upgrade --install openshell oci://quay.io/ai-openshell/charts/openshell --version 0.1.10 \
+helm upgrade --install openshell oci://quay.io/ai-openshell/charts/openshell --version 0.1.14 \
   -n openshell -f test/e2e/openshell-values.yaml --wait --timeout 6m
 ```
 
@@ -48,6 +48,9 @@ The values (`test/e2e/openshell-values.yaml`):
   namespace, so the gateway routes the per-sandbox ExternalName Services the operator creates.
 - `gatewayConfig."openshell.gateway".enable_gateway_service_routing: true`: the operator reaches every
   sandbox through those gateway-routed URLs, and the chart turns the routing off by default.
+- `gatewayConfig."openshell.drivers.kubernetes".workspace_volume: empty_dir`: a sandbox's `/sandbox` is an
+  emptyDir, not a PVC. `server.workspaceDefaultStorageSize` is its size limit; keep it above every profile's
+  `ephemeralStorage`, so that one is the limit that applies.
 
 ## 4. Mesh policy
 
@@ -106,10 +109,10 @@ for any sandbox volume configuration: it must never be able to mount a Secret vo
    ```
 
 3. OpenShell with `test/e2e/openshell-tls-values.yaml` layered after `test/e2e/openshell-values.yaml`
-   (the values of [OpenShell](#3-openshell-0110)):
+   (the values of [OpenShell](#3-openshell-0114)):
 
    ```bash
-   helm upgrade --install openshell oci://quay.io/ai-openshell/charts/openshell --version 0.1.10 \
+   helm upgrade --install openshell oci://quay.io/ai-openshell/charts/openshell --version 0.1.14 \
      -n openshell -f test/e2e/openshell-values.yaml -f test/e2e/openshell-tls-values.yaml --wait --timeout 6m
    ```
 
@@ -821,10 +824,12 @@ workspace:
 ```
 
 The runtime keeps its data under `/sandbox/ach`: the Workspace in `/sandbox/ach/workspace`, the
-session HOMEs in `/sandbox/ach/sessions`. With `none` and `s3` that is OpenShell's per-sandbox
-`/sandbox` PVC, deleted with the sandbox, so it is start-up cost only. OpenShell 0.1.10 cannot skip it per sandbox; the
-gateway-level `workspace_volume = "empty_dir"` setting proposed in NVIDIA/OpenShell#4473 replaces it
-with an emptyDir.
+session HOMEs in `/sandbox/ach/sessions`. With `none` and `s3`, `/sandbox` is an emptyDir deleted with the
+sandbox (`workspace_volume: empty_dir` in the gateway values above; without it OpenShell creates a PVC per
+sandbox, which only adds start-up time). The emptyDir counts against the profile's
+`sandbox.openshell.resources.ephemeralStorage` together with the scratchpad: with `ephemeralStorage: 2Gi`, the
+Workspace, the session HOMEs and the scratchpad share 2Gi, and past it Kubernetes evicts the sandbox and what
+was not in a snapshot is lost. With `volume`, the Workspace PVC is mounted at `/sandbox/ach` instead.
 
 #### The scratchpad
 

@@ -23,7 +23,7 @@ spec:
     session:
       idleTimeoutSeconds: 15
   hooks:
-    workspaceStart: {script: "echo start >> .e2e-starts"}
+    workspaceStart: {sandbox: {script: "echo start >> .e2e-starts"}}
   channels:
     - name: hook
       type: webhook

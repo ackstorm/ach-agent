@@ -80,6 +80,10 @@ class WorkspaceMismatch(ValueError):
     """The admitted Workspace does not belong to this execution process."""
 
 
+class UncleanExit(RuntimeError):
+    """The session's engine died without a clean exit: its HOME can never be saved."""
+
+
 class CapacityExceeded(RuntimeError):
     """The terminal-run registry is full and nothing is old enough to evict (finding #14)."""
 
@@ -1079,9 +1083,12 @@ class ExecutionService:
                 suspend_hook_failed = True
         session.suspend_hook_failed = suspend_hook_failed
 
+        was_active = (await self.session_info(session_ref))["active"]
         clean = await self._engine.suspend(session_ref)
         if require_clean and not clean:
-            raise RuntimeError(
+            # A stop that had to be forced is asked for again: pi can still be saved after one.
+            # An engine that was already dead gives the same answer every time.
+            raise (RuntimeError if was_active else UncleanExit)(
                 "native process did not confirm a clean exit before snapshot (forced stop)"
             )
         # The conversation ended: so does its scratchpad, whether the HOME stays or goes.

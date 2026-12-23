@@ -34,8 +34,8 @@ class SnapshotTransientFailure(Exception):
 
 
 class SnapshotRejected(Exception):
-    """The files cannot be archived as they stand (archive policy or size cap). Nothing was
-    committed and the unit is intact; the same files fail again."""
+    """The files cannot be archived as they stand (archive policy, size cap, or a session whose
+    engine died). Nothing was committed and the unit is intact; the same files fail again."""
 
 
 class WriterFenced(Exception):

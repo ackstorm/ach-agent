@@ -254,16 +254,17 @@ async def test_rejected_snapshot_keeps_the_workspace_serving() -> None:
 async def test_the_retire_timeout_does_not_run_while_the_gateway_is_down(alarms: list[str]) -> None:
     """The host confirms a stop through the gateway: a restart longer than the timeout must
     not cost a lost run its replacement."""
-    h = _Harness(_config(capacity=1, shutdown=0.05))
+    h = _Harness(_config(capacity=1, shutdown=0.4))
     ref = _ref(h.config, "wk-gateway-down")
     old = await h.manager.ensure(ref)
     h.source.retire_gate = asyncio.Event()
     h.source.gateway = False
     recovery = asyncio.ensure_future(h.manager.recover(ref, old.instance_id))
-    await asyncio.sleep(0.3)
+    await asyncio.sleep(0.6)
     assert not recovery.done() and "workspace_retire_timeout" not in alarms
 
     h.source.gateway = True
+    await asyncio.sleep(0.4)  # the whole timeout is left once the gateway is back
     h.source.retire_gate.set()
     assert await recovery is not None
     assert len(h.source.place_calls) == 2 and "workspace_retire_timeout" not in alarms

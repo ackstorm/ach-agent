@@ -463,8 +463,9 @@ class WorkspaceManager:
         left = float(self._config.workspace.shutdown_timeout_seconds)
         while left > 0 and not task.done():
             step = min(left, 1.0)
+            counts = self._stopping or self._source.gateway_available()
             await asyncio.wait({task}, timeout=step)
-            if self._stopping or self._source.gateway_available():
+            if counts:
                 left -= step
         if task.done():
             await task  # raises what the retire raised

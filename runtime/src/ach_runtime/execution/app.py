@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError, field_va
 from ach_runtime import __version__
 from ach_runtime.config.public import ExecutionBootstrap, PublicConfig
 from ach_runtime.engine.config import to_fixture
-from ach_runtime.execution.service import ConflictingStart, ExecutionService, WorkspaceMismatch
+from ach_runtime.execution.service import ConflictingStart, ExecutionService, UncleanExit, WorkspaceMismatch
 from ach_runtime.execution.sessions import SessionHookFailed
 from ach_runtime.execution.wire import CancelRequest, StartRequest
 from ach_runtime.harness.tokens import FACADE_TOKEN_HEADER
@@ -110,6 +110,8 @@ def _error_response(exc: Exception) -> JSONResponse:
     if isinstance(exc, (ArchiveTooLarge, tarfile.TarError)):
         # Deterministic archive-policy rejection: retrying the same tree cannot succeed.
         return JSONResponse({"type": "ArchiveRejected", "message": str(exc)}, status_code=422)
+    if isinstance(exc, UncleanExit):
+        return JSONResponse({"type": "UncleanExit", "message": str(exc)}, status_code=422)
     if isinstance(exc, SessionHookFailed):
         return JSONResponse({"type": "SessionHookFailed", "message": str(exc)}, status_code=502)
     if getattr(exc, "ambiguous", False):

@@ -663,6 +663,17 @@ async def test_stop_cleanly_rejects_nonzero_exit(loopback) -> None:
     assert session.clean_exit is False
 
 
+async def test_an_engine_that_died_on_its_own_can_be_retired(loopback) -> None:
+    """No clean exit, so it is never saved; its halt is confirmed, so it does not stay forever."""
+    session = loopback.session
+    await loopback.command({"op": "exit", "code": 7})
+    await asyncio.wait_for(session._proc.wait(), timeout=5.0)
+    assert not session.alive and session._confirmed_halted is False
+
+    assert await session.stop_cleanly(timeout_seconds=5.0) is False
+    assert session._confirmed_halted is True
+
+
 @pytest.mark.parametrize("failure", ["close", "unjoined-resource"])
 async def test_stop_cleanly_rejects_failed_or_unjoined_resource(loopback, monkeypatch, failure) -> None:
     session = loopback.session

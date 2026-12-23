@@ -793,6 +793,9 @@ class _NativeSession:
         stop always returns False, even when the forced halt itself succeeds; `clean_exit`
         is set only on proven-clean exit."""
         if not self.alive:
+            if not self._confirmed_halted:
+                # It died on its own: what it left running goes, so the session can be retired.
+                await self._kill(confirm_timeout=timeout_seconds)
             return self.clean_exit
         deadline_seconds = min(timeout_seconds, 10.0)
         deadline = time.monotonic() + deadline_seconds

@@ -2927,3 +2927,70 @@ def test_rejected_workspace_close_is_retried_after_the_cooldown(monkeypatch) -> 
         assert len(attempts) == 2
         await lifecycle.close()
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("persistence", ["s3", "none"])
+def test_a_session_that_can_never_be_saved_is_retired_and_frees_its_workspace(persistence) -> None:
+    """Its engine is dead (422): one try, one anomaly, nothing written over its last snapshot,
+    and the Workspace goes idle."""
+    import httpx
+    from ach_runtime.storage.api import WriterLease
+
+    async def scenario():
+        control = _Control()
+        control.config.workspace.persistence.type = persistence
+        control.config.workspace.idle_timeout_seconds = 0
+        endpoint = _ws_endpoint(control)
+        control.manager._active = {endpoint.ref.workspace_ref: endpoint}
+        control.manager.closed = []
+        control.manager.close = _close_record(control.manager)
+        control.delivery = _Delivery()
+        listed = ["b" * 64]
+        exports, retired, reports = [], [], []
+
+        class Storage:
+            async def acquire_writer(self, ref, pod):
+                return WriterLease(ref, pod, 2)
+
+            async def persist(self, *args, **kwargs):
+                raise AssertionError("a refused session must not be written")
+
+        control.storage = Storage()
+
+        async def mini(request):
+            exports.append(request.url.path)
+            return httpx.Response(422, headers={"X-ACH-Instance-Id": "pod"}, json={
+                "type": "UncleanExit", "message": "native process did not confirm a clean exit"})
+
+        control.mini_client = httpx.AsyncClient(transport=httpx.MockTransport(mini))
+        control._headers = lambda observed: {"X-ACH-Instance-Id": observed.instance_id}
+
+        async def mini_json(observed, method, path, payload=None):
+            if path == "/healthz":
+                return 200, {"status": "ok"}
+            if path == "/sessions":
+                return 200, [{"sessionRef": ref} for ref in listed]
+            if path.endswith("/retire"):
+                retired.append(path)
+                listed.clear()
+                return 200, {"status": "retired", "sessionRef": "b" * 64}
+            return 200, {"active": False, "initialized": True, "nativeSessionId": "sid"}
+
+        control._mini_json = mini_json
+        lifecycle = Lifecycle(control, alarm=reports.append)
+        start = datetime(2026, 10, 2, tzinfo=UTC)
+        await lifecycle.tick(start)
+        await lifecycle.tick(start)
+        if persistence == "s3":  # with none, only a live session is closed: nothing is saved
+            assert exports == [f"/sessions/{'b' * 64}/archive"]
+            assert len(retired) == 1
+            assert reports == ["Harness session persistence failed"]
+        else:
+            await lifecycle._close_live_session(endpoint, "b" * 64, None)
+            assert len(exports) == len(retired) == 1
+            assert reports == ["Harness session archive export failed"]
+        assert not lifecycle._failed_session_saves
+        assert control.manager.closed == [endpoint.ref] * len(control.manager.closed) != []
+        await control.mini_client.aclose()
+        await lifecycle.close()
+    asyncio.run(scenario())

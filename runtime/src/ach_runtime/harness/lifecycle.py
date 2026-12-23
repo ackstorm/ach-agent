@@ -87,6 +87,13 @@ def _retryable_archive_error(exc: BaseException) -> bool:
     }
 
 
+def _rejected(exc: BaseException) -> bool:
+    """The unit refuses to pack these files, or the archive is over a size cap."""
+    return isinstance(exc, ArchiveTooLarge) or (
+        isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 422
+    )
+
+
 class Lifecycle:
     """Connect the existing WorkspaceManager callbacks to global Storage."""
 
@@ -394,10 +401,7 @@ class Lifecycle:
                 timer["outcome"] = "ok"
             return receipt
         except Exception as exc:
-            if isinstance(exc, ArchiveTooLarge) or (
-                isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 422
-            ):
-                # The unit refuses to pack these files, or the archive is over a size cap.
+            if _rejected(exc):
                 rejected = SnapshotRejected(str(exc))
                 self._report_failure(rejected, "Harness Workspace persistence failed")
                 raise rejected from exc
@@ -555,7 +559,12 @@ class Lifecycle:
                 ):
                     pass
             except Exception as exc:
-                self._report_failure(exc, "Harness session archive export failed")
+                kind = SnapshotRejected if _rejected(exc) else \
+                    SnapshotTransientFailure if _retryable_archive_error(exc) else None
+                error = kind(str(exc)) if kind else exc
+                self._report_failure(error, "Harness session archive export failed")
+                if kind:
+                    raise error from exc
                 raise
         else:
             try:
@@ -566,6 +575,10 @@ class Lifecycle:
                     )
                     timer["outcome"] = "ok"
             except Exception as exc:
+                if _rejected(exc):
+                    rejected = SnapshotRejected(str(exc))
+                    self._report_failure(rejected, "Harness session persistence failed")
+                    raise rejected from exc
                 self._report_failure(exc, "Harness session persistence failed")
                 raise
         await self._report_suspend_hook(endpoint, session_ref)
@@ -617,12 +630,16 @@ class Lifecycle:
     ) -> bool:
         """Shared retry entry for both the idle-session and stopped-session close paths.
         A session already committed but stuck on a failed postcommit retire only retries
-        the idempotent retire call on the next tick — never another snapshot/commit."""
+        the idempotent retire call on the next tick — never another snapshot/commit.
+        A session that can never be saved is retired too: its last snapshot stays."""
         try:
             if failed_key in self._pending_session_retire:
                 await self._retire_session(endpoint, session_ref)
             else:
-                await self._save_session(endpoint, session_ref, keep_home=keep_home)
+                try:
+                    await self._save_session(endpoint, session_ref, keep_home=keep_home)
+                except SnapshotRejected:
+                    await self._retire_session(endpoint, session_ref)
         except Exception as exc:
             self._failed_session_saves.add(failed_key)
             retire_pending = getattr(exc, "_ach_retire_pending", False)

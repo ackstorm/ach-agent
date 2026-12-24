@@ -314,6 +314,8 @@ def test_a2a_session_defaults_to_context_then_task() -> None:
     assert route(with_context, channel).session_key == "c1"
     assert route(without_context, channel).session_key == "t2"
     assert route(with_context, channel).workspace_key == "a2a:chat"
+    per_task = route(with_context, _a2a_channel({"sessionKey": "{{ event.a2a.taskId }}"}))
+    assert (per_task.workspace_key, per_task.session_key) == ("a2a:chat", "t1")
 
 
 def test_header_template_routes_and_missing_header_rejects() -> None:

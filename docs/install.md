@@ -483,6 +483,9 @@ idempotent, or accept the duplicate.
 A turn that ended in `answer` or `skip` leaves no OpenAI session to continue. The next request carries the
 whole visible conversation instead. A queue message is acknowledged whatever the result.
 
+An A2A request the agent did not run ends `rejected`: queue full, rate limited, expired in the queue, a routing
+error, or a control that is not ready. `failed` means the run started or may have.
+
 **Input and environment.**
 - `stdin: prompt` gives the channel's `prompt` template rendered. Without a template it gives the payload's
   text, else the payload as JSON. It never includes the runtime's blocks: memory, A2A instructions, OpenAI
@@ -778,6 +781,10 @@ Recovery has limits:
 - The runs a unit of an earlier release finished before the upgrade count as delivered. They are not delivered again or resumed.
 - A unit of an earlier release keeps its Workspace's new events until it is idle, then it is retired. A Workspace with steady traffic keeps its old-release unit until it goes idle.
 
+An `a2a` channel keeps one session per `contextId` in one Workspace per channel, so a caller starts a fresh
+session by sending a new `contextId`. For a fresh session per task with the same files, set
+`routing.sessionKey: "{{ event.a2a.taskId }}"`.
+
 `routing.workspaceKey` decides how often a message lands on a new sandbox. `session` gives every
 conversation its own sandbox, so every new conversation pays the full cold start. For a chat
 channel, a per-user key (`"{{ event.headers.x-litellm-user-id }}"`) sends a user's new conversations
@@ -947,7 +954,7 @@ is not: its caller holds the connection and retries when it drops.
 - An entry older than `limits.maxInvocationSeconds` is dropped.
 - A replayed event runs outside the channel's rate limits.
 - An `openai` or A2A caller has gone after a restart, so a replayed answer reaches only the session. With A2A on `persistence: s3`, `tasks/get` returns it too.
-- An A2A request still queued when the control stops stays `working` and runs after the restart. Without storage it ends `failed` and is sent again.
+- An A2A request still queued when the control stops stays `working` and runs after the restart. Without storage it ends `rejected` and is sent again.
 - If the control stops between a run's start and the removal of its entry, the event is matched to the adopted run or, when its sandbox is gone too, run again.
 - A stopping control does not replace a lost sandbox. The next control does when work needs it.
 - Replay waits for adopted units only when an entry still needs matching. An empty journal never delays readiness.

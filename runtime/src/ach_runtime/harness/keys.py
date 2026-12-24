@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The control process's ACH credential.
 
-`KeySource` holds a static ek_ (`keyFrom.secretKeyRef`) or a JWT exchanged for the pod's
+`KeySource` holds a static ek_ (`keyFrom.secretKeyRef`), a file `ach-agent run` keeps fresh, or a JWT exchanged for the pod's
 projected ServiceAccount token (`keyFrom.tokenExchange`). Every consumer reads it per request,
 through `current()` or through `auth` on its httpx client, so a rotation reaches clients and
 MCP sessions that are already open. A rotation replaces one reference: a request already sent
@@ -11,6 +11,7 @@ keeps its JWT, which ACH accepts until it expires.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -94,6 +95,7 @@ class KeySource:
         self,
         value: str = "",
         *,
+        path: str | None = None,
         exchange: Exchange | None = None,
         client: httpx.AsyncClient | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -101,6 +103,7 @@ class KeySource:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._value = value
+        self._path = path
         self._exchange = exchange
         self._client = client
         self._clock, self._wall, self._sleep = clock, wall, sleep
@@ -117,6 +120,10 @@ class KeySource:
         self.auth = KeyAuth(self)
 
     def current(self) -> str:
+        """With a `path`, the file's credential; the last one read while it has none."""
+        if self._path is not None:
+            with contextlib.suppress(OSError):
+                self._value = Path(self._path).read_text(encoding="utf-8").strip() or self._value
         return self._value
 
     def ready(self) -> bool:

@@ -18,6 +18,7 @@ from ach_runtime.config.schema import ChannelConfig
 from ach_runtime.execution.wire import RunStatus
 from ach_runtime.harness.admission import (
     AdmissionClosedError,
+    AdmissionExpiredError,
     AdmissionQueueFullError,
     AdmissionRateLimitedError,
     AdmissionTicket,
@@ -252,16 +253,16 @@ class A2AAgentExecutorBridge:
         if call_context is not None:
             headers = call_context.state.get("headers", {})
         if not _authorized(self._channel_cfg, headers):
-            await event_queue.enqueue_event(_status_event("failed", "Unauthorized", task_id, context_id))
+            await event_queue.enqueue_event(_status_event("rejected", "Unauthorized", task_id, context_id))
             return
         if not task_id:
             await event_queue.enqueue_event(
-                _status_event("failed", "Missing task identifier", task_id, context_id)
+                _status_event("rejected", "Missing task identifier", task_id, context_id)
             )
             return
         if not self._ready() or self._control._stopping:
             await event_queue.enqueue_event(
-                _status_event("failed", "Control is not ready", task_id, context_id)
+                _status_event("rejected", "Control is not ready", task_id, context_id)
             )
             return
 
@@ -279,7 +280,7 @@ class A2AAgentExecutorBridge:
         try:
             routed = route(event, self._channel_cfg)
         except RoutingError as exc:
-            await event_queue.enqueue_event(_status_event("failed", str(exc), task_id, context_id))
+            await event_queue.enqueue_event(_status_event("rejected", str(exc), task_id, context_id))
             return
         CHANNEL_INBOUND.labels(channel=self._channel_cfg.name, type="a2a").inc()
         cancel_event = self._cancel_events.setdefault(task_id, asyncio.Event())
@@ -314,7 +315,7 @@ class A2AAgentExecutorBridge:
                         await pulse.send("working", RESTARTING_REPLAYED)
                     else:
                         await event_queue.enqueue_event(
-                            _status_event("failed", RESTARTING_QUEUED, task_id, context_id))
+                            _status_event("rejected", RESTARTING_QUEUED, task_id, context_id))
                 return
             await pulse.send("working", None)
             result = await _wait_or_cancel(ticket.completed, cancel_event)
@@ -326,16 +327,19 @@ class A2AAgentExecutorBridge:
                 return
             state, text = _outcome_status(result, self._control.failures.get(invocation_id))
             await event_queue.enqueue_event(_status_event(state, text, task_id, context_id))
-        except (AdmissionClosedError, AdmissionQueueFullError, AdmissionRateLimitedError,
-                WorkspaceAssemblyUnavailable, TimeoutError) as exc:
+        except (AdmissionClosedError, AdmissionExpiredError, AdmissionQueueFullError,
+                AdmissionRateLimitedError) as exc:  # nothing ran
             await _stop(watcher)
-            failure = (
+            refusal = (
                 "Queue full" if isinstance(exc, AdmissionQueueFullError)
                 else "Rate limited" if isinstance(exc, AdmissionRateLimitedError)
                 else str(exc)
             )
+            await event_queue.enqueue_event(_status_event("rejected", refusal, task_id, context_id))
+        except (WorkspaceAssemblyUnavailable, TimeoutError) as exc:  # the run may have started
+            await _stop(watcher)
             await event_queue.enqueue_event(
-                _status_event("failed", failure or "Invocation failed", task_id, context_id)
+                _status_event("failed", str(exc) or "Invocation failed", task_id, context_id)
             )
         except asyncio.CancelledError:
             raise

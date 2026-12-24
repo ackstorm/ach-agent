@@ -269,3 +269,15 @@ async def test_retry_after_on_429_sets_the_retry_delay_within_the_clamps(tmp_pat
     # left to expiry (1085 -> 7.5); 30 by the same rule (1092.5 -> 3.75).
     assert time.sleeps == pytest.approx([80, 5, 7.5, 3.75])
     await keys.close()
+
+
+def test_a_key_file_is_read_again_and_its_last_value_survives_a_gap(tmp_path: Path) -> None:
+    path = tmp_path / "key"
+    keys = KeySource("boot", path=str(path))
+    assert keys.current() == "boot"
+    path.write_text("first\n")
+    assert keys.current() == "first"
+    path.write_text("second")
+    assert keys.current() == "second"
+    path.write_text("")
+    assert keys.current() == "second"

@@ -55,6 +55,7 @@ from ach_runtime.harness.admission import (
 from ach_runtime.harness.refs import invocation_digest
 from ach_runtime.harness.result_delivery import ResultDelivery
 from ach_runtime.harness.delivery import Delivery, GatewayUnavailable, StartOutcomeUnknown
+from ach_runtime.manifest import KEY_FILE_ENV
 from ach_runtime.observability.metrics import WORKSPACE_START_SECONDS
 from ach_runtime.observability.runs import log_started, register_secrets
 from ach_runtime.harness.hydrate import (
@@ -1362,7 +1363,7 @@ async def _ach_key(ach: AchServer, env: Mapping[str, str],
         value = env.get(ach.key.env, "")
         if not value:
             raise WorkspaceAssemblyUnavailable("ACH identity credential is not configured")
-        return KeySource(value)
+        return KeySource(value, path=env.get(KEY_FILE_ENV))
     params = ach.key.exchange
     key = KeySource(exchange=Exchange(ach.base_url, params.identity, params.environment, params.token_path),
                     client=httpx.AsyncClient(transport=transport, timeout=30))

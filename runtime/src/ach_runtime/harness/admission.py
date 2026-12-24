@@ -188,6 +188,10 @@ class ChannelRateLimit:
     per_key: tuple[int, ...] = ()
 
 
+class AdmissionExpiredError(TimeoutError):
+    """The deadline passed before the event was delivered: nothing ran."""
+
+
 class AdmissionClosedError(RuntimeError):
     """`admit()` called after `close()` — close() is terminal, not just a drain."""
 
@@ -709,7 +713,7 @@ class Admission:
             ticket.completed.set_exception(exc)
 
     def _expire(self, ticket: AdmissionTicket, reason: str) -> None:
-        self._fail(ticket, TimeoutError(f"admission deadline_at exceeded: {reason}"))
+        self._fail(ticket, AdmissionExpiredError(f"admission deadline_at exceeded: {reason}"))
         if self._alarm is not None:
             self._alarm(reason, ticket)
 

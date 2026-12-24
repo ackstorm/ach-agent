@@ -28,8 +28,6 @@ log = logging.getLogger(__name__)
 ACH_MEMORY_RECALL = "recall"
 ACH_MEMORY_REFLECT = "reflect"
 ACH_MEMORY_RETAIN = "retain"
-ACH_MEMORY_GET_MENTAL_MODEL = "get_mental_model"
-ACH_MEMORY_LIST_MENTAL_MODELS = "list_mental_models"
 ACH_MEMORY_LOAD_CONTEXT = "load_context"
 
 # ---------------------------------------------------------------------------
@@ -153,6 +151,10 @@ def _describe(exc: BaseException) -> str:
 # ---------------------------------------------------------------------------
 
 
+class MemoryToolError(RuntimeError):
+    """ach-memory answered the call with an error; the message is its own text."""
+
+
 async def call_ach_memory(
     endpoint: str,
     headers: dict[str, str],
@@ -169,9 +171,9 @@ async def call_ach_memory(
     The tool is named by asking the server rather than assuming, since the same ach-memory
     is reachable both directly and behind a gateway that renames what it proxies (see
     `advertised_name`). A tool-level error arrives as a normal result with `isError=True`,
-    not an exception -- raised here so every caller degrades loudly instead of the error
-    text masquerading as a valid memory or standing-context section (legacy
-    `call_ach_memory`).
+    not an exception -- raised here as `MemoryToolError` so the error text never masquerades
+    as a valid memory or standing-context section. Raised after the session closes: inside
+    it the SDK's TaskGroup would wrap it in an ExceptionGroup.
     """
     async with mcp_session(endpoint, with_identity_headers(headers, identity), auth) as session:
         try:
@@ -180,27 +182,27 @@ async def call_ach_memory(
             log.warning("ach-memory: tools/list failed -- calling by bare name (%s)", _describe(exc))
             wire_name = tool
         result = await session.call_tool(wire_name, args)
-        text: str = getattr(result.content[0], "text", "") if result.content else ""
-        if getattr(result, "isError", False):
-            raise RuntimeError(f"ach-memory tool {tool!r} errored: {text}")
-        return text
+    text: str = getattr(result.content[0], "text", "") if result.content else ""
+    if result.isError:
+        raise MemoryToolError(text)
+    return text
 
 
 async def fetch_context(
     endpoint: str, headers: dict[str, str], project: str, *, identity: ProcessIdentity,
     auth: httpx.Auth | None = None,
 ) -> tuple[bool, str]:
-    """(available, the ``## Memory`` prompt section), from one ``load_context`` call. The
-    service has already ordered sections, neutralised forged headings and applied every
-    budget; the text is taken VERBATIM. Never raises -- any failure yields the degraded note
-    (legacy `fetch_context`, D-02 fail-open)."""
+    """(available, the ``## Memory`` prompt section), from one ``load_context`` call,
+    ``scope="project"``: the key owner's own memories never reach an agent. The
+    service has already ordered sections, neutralised forged headings and applied every budget;
+    the text is taken VERBATIM. Never raises -- any failure yields the degraded note (legacy
+    `fetch_context`, D-02 fail-open)."""
     try:
         raw = await call_ach_memory(
-            endpoint, headers, ACH_MEMORY_LOAD_CONTEXT, {"project_slug": project}, identity=identity,
-            auth=auth,
+            endpoint, headers, ACH_MEMORY_LOAD_CONTEXT, {"scope": "project", "project_slug": project},
+            identity=identity, auth=auth,
         )
-        payload = json.loads(raw) if raw else {}
-        text = payload.get("text", "") if isinstance(payload, dict) else ""
+        text = json.loads(raw)["result"]["text"]
         if not text:
             return True, "## Memory\n\nNo standing context yet."
         return True, f"## Memory\n\n{text}"
@@ -221,24 +223,19 @@ async def prepare_ach_memory(
     return await fetch_context(endpoint, headers, project, identity=identity, auth=auth)
 
 
-# Boot-static harness text appended to the system prompt (legacy memory/ach_memory.py;
-# copied unchanged -- not wired into any prompt/engine assembly here).
+# Boot-static harness text appended to the system prompt.
 TOOLS_SPEC = """\
 Memory tools (the harness fills project and scope for you — never pass them):
-- `memory_recall(query, tags?)`: search past memories by topic, file or decision.
+- `memory_recall(query)`: search past memories by topic, file or decision.
 - `memory_reflect(query)`: synthesize across memories — patterns, not single facts.
-- `memory_get_mental_model(model_key)`: read one pre-built summary (ids head ## Memory).
-- `memory_list_mental_models()`: list the summaries available to you.
-- `memory_retain(content, memory_type, basis, trigger, evidence, tags?)`: save ONE durable,
-  independently-correctable claim. ALL of memory_type, basis, trigger and evidence are
-  REQUIRED — a retain missing any of them is rejected.
+- `memory_retain(title, content, memory_type, basis, family?, tags?)`: save ONE durable,
+  independently-correctable claim.
+  - title: one line, at most 80 characters, naming what the claim is about
   - memory_type: preference | constraint | decision | convention | fact | gotcha
   - basis: human_explicit (the user said it) | agent_verified (you checked it)
-  - trigger: user_requested | agent_proactive
-  - evidence: 1-4 excerpts, each {kind, raw, source_ref?} with
-    kind: user_quote | tool_result | artifact_excerpt
-Write content in English whatever language the conversation is in — retrieval reranks in
-English only. Content is capped at 4 KiB and secrets are rejected. Retain durable insights
+  - family: the project area; if a retain is refused for it, retry with a name the error lists
+Write title and content in English whatever language the conversation is in — retrieval
+reranks in English only. Content is capped at 4 KiB and secrets are rejected. Retain durable insights
 (decisions, conventions, recurring bugs, gotchas), never transient chatter about this task.
 Working across several repositories? Tag them, e.g. tags=["repo:<group>/<name>"] — one bank
 holds all of your memory."""

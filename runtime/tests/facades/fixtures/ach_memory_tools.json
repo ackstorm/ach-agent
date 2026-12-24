@@ -1,0 +1,258 @@
+{
+  "load_context": {
+    "properties": {
+      "project_slug": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Project Slug"
+      },
+      "scope": {
+        "default": "all",
+        "enum": [
+          "project",
+          "all"
+        ],
+        "title": "Scope",
+        "type": "string"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Session Id"
+      }
+    },
+    "title": "load_contextArguments",
+    "type": "object"
+  },
+  "recall": {
+    "properties": {
+      "basis": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "title": "Basis",
+        "type": "array"
+      },
+      "max_results": {
+        "default": 10,
+        "title": "Max Results",
+        "type": "integer"
+      },
+      "memory_types": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "title": "Memory Types",
+        "type": "array"
+      },
+      "project_slug": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Project Slug"
+      },
+      "query": {
+        "title": "Query",
+        "type": "string"
+      },
+      "scope": {
+        "enum": [
+          "user",
+          "project",
+          "all"
+        ],
+        "title": "Scope",
+        "type": "string"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Session Id"
+      }
+    },
+    "required": [
+      "scope",
+      "query"
+    ],
+    "title": "recallArguments",
+    "type": "object"
+  },
+  "reflect": {
+    "properties": {
+      "basis": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "title": "Basis",
+        "type": "array"
+      },
+      "memory_types": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "title": "Memory Types",
+        "type": "array"
+      },
+      "project_slug": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Project Slug"
+      },
+      "query": {
+        "title": "Query",
+        "type": "string"
+      },
+      "scope": {
+        "enum": [
+          "user",
+          "project"
+        ],
+        "title": "Scope",
+        "type": "string"
+      }
+    },
+    "required": [
+      "scope",
+      "query"
+    ],
+    "title": "reflectArguments",
+    "type": "object"
+  },
+  "retain": {
+    "properties": {
+      "basis": {
+        "enum": [
+          "human_explicit",
+          "agent_verified"
+        ],
+        "title": "Basis",
+        "type": "string"
+      },
+      "content": {
+        "title": "Content",
+        "type": "string"
+      },
+      "family": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Family"
+      },
+      "memory_type": {
+        "enum": [
+          "constraint",
+          "preference",
+          "decision",
+          "convention",
+          "fact",
+          "gotcha",
+          "briefing"
+        ],
+        "title": "Memory Type",
+        "type": "string"
+      },
+      "operation_id": {
+        "format": "uuid",
+        "title": "Operation Id",
+        "type": "string"
+      },
+      "pin": {
+        "default": false,
+        "title": "Pin",
+        "type": "boolean"
+      },
+      "project_slug": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Project Slug"
+      },
+      "scope": {
+        "enum": [
+          "user",
+          "project"
+        ],
+        "title": "Scope",
+        "type": "string"
+      },
+      "tags": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "title": "Tags",
+        "type": "array"
+      },
+      "title": {
+        "maxLength": 80,
+        "title": "Title",
+        "type": "string"
+      },
+      "wait": {
+        "default": false,
+        "title": "Wait",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "scope",
+      "title",
+      "content",
+      "memory_type",
+      "basis",
+      "operation_id"
+    ],
+    "title": "retainArguments",
+    "type": "object"
+  }
+}

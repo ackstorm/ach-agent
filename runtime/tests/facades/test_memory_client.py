@@ -331,18 +331,21 @@ async def test_call_ach_memory_stamps_identity_and_credential_headers(
 
 async def test_fetch_context_wraps_text_verbatim(monkeypatch: pytest.MonkeyPatch) -> None:
     upstream = RecordingUpstream()
-    upstream.responses[ACH_MEMORY_LOAD_CONTEXT] = '{"text": "## project-context\\n\\nStuff."}'
+    upstream.responses[ACH_MEMORY_LOAD_CONTEXT] = '{"result": {"text": "## project-context\\n\\nStuff."}}'
     async with _routed_to(monkeypatch, upstream.app()):
         available, section = await fetch_context(UPSTREAM, {}, "acme-agent", identity=IDENTITY)
     assert available is True
     assert section == "## Memory\n\n## project-context\n\nStuff."
+    assert upstream.calls == [
+        (ACH_MEMORY_LOAD_CONTEXT, {"scope": "project", "project_slug": "acme-agent"})
+    ]
 
 
 async def test_fetch_context_empty_text_reports_no_standing_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     upstream = RecordingUpstream()
-    upstream.responses[ACH_MEMORY_LOAD_CONTEXT] = '{"text": ""}'
+    upstream.responses[ACH_MEMORY_LOAD_CONTEXT] = '{"result": {"text": ""}}'
     async with _routed_to(monkeypatch, upstream.app()):
         available, section = await fetch_context(UPSTREAM, {}, "acme-agent", identity=IDENTITY)
     assert available is True
@@ -366,7 +369,7 @@ async def test_prepare_ach_memory_no_endpoint_reports_unavailable_without_sdk_tr
 
 async def test_prepare_ach_memory_available_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
     upstream = RecordingUpstream()
-    upstream.responses[ACH_MEMORY_LOAD_CONTEXT] = '{"text": "hi"}'
+    upstream.responses[ACH_MEMORY_LOAD_CONTEXT] = '{"result": {"text": "hi"}}'
     async with _routed_to(monkeypatch, upstream.app()):
         available, section = await prepare_ach_memory(UPSTREAM, "acme-agent", {}, identity=IDENTITY)
     assert available is True
@@ -462,7 +465,7 @@ async def test_excluded_server_id_aliases_stay_404_and_absent_from_catalog_when_
     ok, auth_headers = resolve_ach_memory_auth(AchMemoryAuthAch(type="ach"), "ek-xyz")
     assert ok is True
     memory_upstream = RecordingUpstream()
-    memory_upstream.responses[ACH_MEMORY_LOAD_CONTEXT] = '{"text": "hi"}'
+    memory_upstream.responses[ACH_MEMORY_LOAD_CONTEXT] = '{"result": {"text": "hi"}}'
     sdk_requests: list[httpx.Request] = []
     async with _routed_to(monkeypatch, memory_upstream.app(), capture_requests=sdk_requests):
         available, _ = await prepare_ach_memory(UPSTREAM, "acme-agent", auth_headers, identity=IDENTITY)

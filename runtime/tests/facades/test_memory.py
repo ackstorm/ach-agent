@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""facades/memory.py -- the exact five typed ach-memory tools over the real `mcp` SDK,
+"""facades/memory.py -- the exact three typed ach-memory tools over the real `mcp` SDK,
 fixed project/scope injection, and raw-MCP-server exclusion even when degraded
 (contract §5/§10; old-ach-agent memory/{ach_memory,ach_memory_facade}.py).
 """
@@ -9,9 +9,12 @@ from __future__ import annotations
 import contextlib
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
+import jsonschema
 import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -21,6 +24,7 @@ from ach_runtime.facades import _mcp_session
 from ach_runtime.facades._proxy import ProcessIdentity
 from ach_runtime.facades._memory_client import (
     excluded_mcp_server_ids,
+    fetch_context,
     resolve_ach_memory_auth,
     resolve_endpoint,
 )
@@ -30,6 +34,7 @@ from fixtures.memory_mcp import RecordingUpstream
 
 KEY = b"fixture-key"
 IDENTITY = ProcessIdentity(agent="classifier", environment="platform")
+RETAIN = {"title": "t", "content": "x", "memory_type": "fact", "basis": "human_explicit"}
 
 # The upstream fixture is loopback-bound. The Harness facade also serves cluster DNS;
 # the regression cases below exercise both addresses using the real MCP transport.
@@ -240,7 +245,7 @@ def test_resolve_ach_memory_auth_bearer_degrades_when_secret_env_unset() -> None
 
 
 @pytest.mark.parametrize("base_url", [FACADE_BASE, "http://ach-control-agent.ach.svc:8081"])
-async def test_tools_list_returns_exactly_five_typed_tools_without_any_upstream_call(
+async def test_tools_list_returns_exactly_three_typed_tools_without_any_upstream_call(
     monkeypatch: pytest.MonkeyPatch,
     base_url: str,
 ) -> None:
@@ -258,8 +263,6 @@ async def test_tools_list_returns_exactly_five_typed_tools_without_any_upstream_
         "memory_recall",
         "memory_reflect",
         "memory_retain",
-        "memory_get_mental_model",
-        "memory_list_mental_models",
     }
     assert upstream.calls == []
 
@@ -271,7 +274,7 @@ async def test_tools_list_returns_exactly_five_typed_tools_without_any_upstream_
 
     retain = next(t for t in result.tools if t.name == "memory_retain")
     required = set(retain.inputSchema.get("required", []))
-    assert required == {"content", "memory_type", "basis", "trigger", "evidence"}
+    assert required == {"title", "content", "memory_type", "basis"}
     properties = retain.inputSchema["properties"]
 
     # Exact enums/bounds (review I4): the typed schema matches the legacy vocabulary, not
@@ -285,23 +288,8 @@ async def test_tools_list_returns_exactly_five_typed_tools_without_any_upstream_
         "gotcha",
     ]
     assert properties["basis"]["enum"] == ["human_explicit", "agent_verified"]
-    assert properties["trigger"]["enum"] == ["user_requested", "agent_proactive"]
+    assert properties["title"]["maxLength"] == 80
     assert properties["content"]["maxLength"] == 4096
-    evidence_schema = properties["evidence"]
-    assert evidence_schema["minItems"] == 1
-    assert evidence_schema["maxItems"] == 4
-
-    evidence_item_schema = retain.inputSchema.get("$defs", {}).get("RetainEvidence", {})
-    assert evidence_item_schema["properties"]["kind"]["enum"] == [
-        "user_quote",
-        "tool_result",
-        "artifact_excerpt",
-    ]
-    assert evidence_item_schema["properties"]["raw"]["maxLength"] == 1024
-    # `source_ref: str | None` renders as anyOf[{maxLength}, {type: null}], not a bare
-    # maxLength key.
-    source_ref_variants = evidence_item_schema["properties"]["source_ref"]["anyOf"]
-    assert any(variant.get("maxLength") == 512 for variant in source_ref_variants)
 
 
 # --- AchMemoryFacade: containment / injection (real upstream round-trip) ------------
@@ -322,11 +310,10 @@ async def test_retain_injects_fixed_scope_and_project_overriding_client_values(
                 await session.call_tool(
                     "memory_retain",
                     {
+                        "title": "t",
                         "content": "x",
                         "memory_type": "fact",
                         "basis": "human_explicit",
-                        "trigger": "user_requested",
-                        "evidence": [{"kind": "user_quote", "raw": "said it"}],
                         "scope": "global",
                         "project_slug": "someone-elses-bank",
                     },
@@ -338,23 +325,8 @@ async def test_retain_injects_fixed_scope_and_project_overriding_client_values(
     assert args["scope"] == "project"
     assert args["project_slug"] == "acme-agent"
     assert args["content"] == "x"
-    assert args["evidence"] == [{"kind": "user_quote", "raw": "said it"}]
-
-
-async def test_recall_translates_tags_to_tags_filter(monkeypatch: pytest.MonkeyPatch) -> None:
-    upstream = RecordingUpstream()
-    async with _routed_to(monkeypatch, upstream.app()):
-        facade = _facade()
-        app = facade.app()
-        token = facade_token(KEY, "owned-ws")
-        async with app.router.lifespan_context(app):
-            async with _client_session(app, token) as session:
-                await session.call_tool("memory_recall", {"query": "q", "tags": ["repo:x"]})
-
-    tool, args = upstream.calls[0]
-    assert tool == "recall"
-    assert args["tags_filter"] == ["repo:x"]
-    assert "tags" not in args
+    assert args["title"] == "t"
+    assert UUID(args["operation_id"])
 
 
 async def test_call_rejects_unregistered_tool_with_zero_upstream_egress(
@@ -373,22 +345,49 @@ async def test_call_rejects_unregistered_tool_with_zero_upstream_egress(
     assert upstream.calls == []
 
 
-async def test_upstream_is_error_degrades_to_a_tool_result_not_a_raw_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_upstream_error_reaches_the_model_as_a_tool_error(monkeypatch: pytest.MonkeyPatch) -> None:
     upstream = RecordingUpstream()
-    upstream.raises.add("recall")
+    upstream.raises.add("retain")
     async with _routed_to(monkeypatch, upstream.app()):
-        facade = _facade()
-        app = facade.app()
-        token = facade_token(KEY, "owned-ws")
+        app = _facade().app()
         async with app.router.lifespan_context(app):
-            async with _client_session(app, token) as session:
-                result = await session.call_tool("memory_recall", {"query": "q"})
+            async with _client_session(app, facade_token(KEY, "owned-ws")) as session:
+                result = await session.call_tool("memory_retain", RETAIN)
 
-    assert result.isError is False
-    text = getattr(result.content[0], "text", "")
-    assert text == "Memory temporarily unavailable."
+    assert result.isError is True
+    assert "fixture: retain failed" in getattr(result.content[0], "text", "")
+
+
+# --- ach-memory's published contract ------------------------------------------------
+
+
+async def test_every_call_matches_ach_memorys_published_schemas(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`fixtures/ach_memory_tools.json` is ach-memory's own `tools/list`. Unknown arguments fail
+    too: the service ignores them silently."""
+    published = json.loads((Path(__file__).parent / "fixtures/ach_memory_tools.json").read_text())
+    calls: dict[str, dict[str, Any]] = {
+        "memory_recall": {"query": "q"},
+        "memory_reflect": {"query": "q"},
+        "memory_retain": {**RETAIN, "family": "ops", "tags": ["repo:x"]},
+    }
+    bodies: list[bytes] = []
+    upstream = RecordingUpstream()
+    async with _routed_to(monkeypatch, upstream.app(), capture_bodies=bodies):
+        app = _facade().app()
+        async with app.router.lifespan_context(app):
+            async with _client_session(app, facade_token(KEY, "owned-ws")) as session:
+                tools = (await session.list_tools()).tools
+                assert {t.name for t in tools} == set(calls)
+                for tool in tools:
+                    assert set(calls[tool.name]) == set(tool.inputSchema["properties"])
+                    await session.call_tool(tool.name, calls[tool.name])
+        await fetch_context(UPSTREAM, {}, "acme-agent", identity=IDENTITY)
+
+    sent = [m["params"] for m in map(json.loads, filter(None, bodies)) if m.get("method") == "tools/call"]
+    assert [p["name"] for p in sent] == ["recall", "reflect", "retain", "load_context"]
+    for params in sent:
+        schema = {**published[params["name"]], "additionalProperties": False}
+        jsonschema.validate(params["arguments"], schema, format_checker=jsonschema.FormatChecker())
 
 
 async def test_transport_failure_degrades_to_the_exact_unavailable_note(
@@ -592,29 +591,26 @@ async def test_route_outside_the_mount_is_404() -> None:
     assert resp.status_code == 404
 
 
-# --- AchMemoryFacade: typed validation and wire-null evidence (review I4) ------------
+# --- AchMemoryFacade: typed validation and wire nulls (review I4) ------------
 
 
 async def test_retain_invalid_typed_values_reject_locally_with_zero_upstream_egress(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An invalid enum, an over-length content string, and an evidence list outside 1-4
-    items each reject LOCALLY (SDK isError from the facade's own typed schema) with zero
+    """An invalid enum, and an over-length content or title each reject LOCALLY (SDK isError from the facade's own typed schema) with zero
     upstream calls -- the schema is enforced, not just advertised."""
     upstream = RecordingUpstream()
     outgoing: list[httpx.Request] = []
     base_args: dict[str, Any] = {
+        "title": "t",
         "content": "x",
         "memory_type": "fact",
         "basis": "human_explicit",
-        "trigger": "user_requested",
-        "evidence": [{"kind": "user_quote", "raw": "said it"}],
     }
     invalid_variants = [
         {**base_args, "memory_type": "not-a-real-type"},
         {**base_args, "content": "x" * 4097},
-        {**base_args, "evidence": []},
-        {**base_args, "evidence": [{"kind": "user_quote", "raw": "r"}] * 5},
+        {**base_args, "title": "t" * 81},
     ]
     async with _routed_to(monkeypatch, upstream.app(), capture_requests=outgoing):
         facade = _facade()
@@ -629,14 +625,13 @@ async def test_retain_invalid_typed_values_reject_locally_with_zero_upstream_egr
     assert outgoing == []
 
 
-async def test_retain_wire_arguments_omit_top_level_and_evidence_nulls(
+async def test_retain_wire_arguments_omit_nulls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Review I4: capture the actual outgoing `tools/call` JSON-RPC body -- before FastMCP
     on the upstream side binds it against the tool's own Python defaults, which would make
-    an omitted field and an explicit wire null indistinguishable. An omitted top-level
-    `tags` and an omitted evidence `source_ref` must both be ABSENT keys, never explicit
-    nulls; retain's own `tags` (when given) keeps its name, unlike recall's rename."""
+    an omitted field and an explicit wire null indistinguishable. Omitted
+    `tags` and `family` must be ABSENT keys, never explicit nulls."""
     upstream = RecordingUpstream()
     bodies: list[bytes] = []
     async with _routed_to(monkeypatch, upstream.app(), capture_bodies=bodies):
@@ -645,26 +640,22 @@ async def test_retain_wire_arguments_omit_top_level_and_evidence_nulls(
         token = facade_token(KEY, "owned-ws")
         async with app.router.lifespan_context(app):
             async with _client_session(app, token) as session:
-                # No `tags`, and no evidence `source_ref`: both omitted, neither given.
                 await session.call_tool(
                     "memory_retain",
                     {
+                        "title": "t",
                         "content": "x",
                         "memory_type": "fact",
                         "basis": "human_explicit",
-                        "trigger": "user_requested",
-                        "evidence": [{"kind": "user_quote", "raw": "said it"}],
                     },
                 )
-                # `tags` given this time: retain must keep the key name, never rename it.
                 await session.call_tool(
                     "memory_retain",
                     {
+                        "title": "t",
                         "content": "x",
                         "memory_type": "fact",
                         "basis": "human_explicit",
-                        "trigger": "user_requested",
-                        "evidence": [{"kind": "user_quote", "raw": "said it"}],
                         "tags": ["repo:x"],
                     },
                 )
@@ -679,11 +670,11 @@ async def test_retain_wire_arguments_omit_top_level_and_evidence_nulls(
 
     without_tags = tool_calls[0]["params"]["arguments"]
     assert "tags" not in without_tags  # omitted -- never sent as an explicit wire null
-    assert "source_ref" not in without_tags["evidence"][0]
+    assert "family" not in without_tags
     assert without_tags["scope"] == "project"  # _invoke's injection, verified wire-side too
 
     with_tags = tool_calls[1]["params"]["arguments"]
-    assert with_tags["tags"] == ["repo:x"]  # retain keeps "tags", never renamed
+    assert with_tags["tags"] == ["repo:x"]
 
 
 async def test_exclude_tools_removes_memory_tools_by_bare_name() -> None:
@@ -701,6 +692,4 @@ async def test_exclude_tools_removes_memory_tools_by_bare_name() -> None:
     assert names == {
         "memory_recall",
         "memory_reflect",
-        "memory_get_mental_model",
-        "memory_list_mental_models",
     }

@@ -89,6 +89,7 @@ case "$PWD" in /|/tmp) echo "ach-agent: refusing to use $PWD as the workspace" >
 [ -n "$tui$ui$event" ] || { echo "ach-agent: a run needs --tui, --ui or --event" >&2; usage; }
 op=${ACH_AGENT_OPERATOR_IMAGE:-ghcr.io/ackstorm/ach-agent-operator:latest}
 info=$(docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/agent:ro" "$op" render --dev -f "/agent/$file") || exit 2
+refresh=""  # the key comes from ach-cli: keep it fresh while the run lives
 mode=$(printf '%s\n' "$info" | sed -n 1p)
 profile=$(printf '%s\n' "$info" | sed -n 2p)
 [ "$mode" != ach ] || [ -n "$profile" ] || echo "ach-agent: WARN no dev.ach.profile; ach-cli's default profile" >&2
@@ -102,6 +103,7 @@ if [ "$mode" = ach ]; then
     command -v ach-cli >/dev/null 2>&1 || { echo "ach-agent: set ACH_URL and ACH_KEY, or install ach-cli" >&2; exit 1; }
     ACH_URL=$(ach-cli profile show ${profile:+"$profile"} | awk '$1 == "URL" { print $2 }')
     ACH_KEY=$(ach-cli token ${profile:+--profile "$profile"} 2>/dev/null) || ACH_KEY=""
+    refresh=1
   fi
   [ -n "${ACH_URL:-}" ] && [ -n "${ACH_KEY:-}" ] || {
     echo "ach-agent: no ACH credential: set ACH_URL and ACH_KEY or run \`ach-cli login\`" >&2; exit 1;
@@ -126,6 +128,19 @@ if [ -z "$event" ]; then
   set -- "$@" -p "127.0.0.1:$port:8080" -p "127.0.0.1:$devport:8090"
   echo "ach-agent: channels on http://127.0.0.1:$port, dev calls on http://127.0.0.1:$devport" >&2
   [ -z "$ui" ] || echo "ach-agent: page on http://127.0.0.1:$devport/" >&2
+fi
+if [ -n "$refresh" ]; then
+  # A login token lasts 60 minutes. `exec` below keeps this PID, so the loop ends with the run.
+  keydir=$(mktemp -d)
+  printf '%s' "$ACH_KEY" > "$keydir/key"
+  (
+    trap '' INT HUP
+    while sleep 60 && kill -0 $$ 2>/dev/null; do
+      if ach-cli token ${profile:+--profile "$profile"} > "$keydir/new"; then mv "$keydir/new" "$keydir/key"; fi
+    done
+    rm -rf "$keydir"
+  ) </dev/null >/dev/null 2>&1 &
+  set -- "$@" -v "$keydir:/run/ach-key:ro" -e ACH_KEY_FILE=/run/ach-key/key
 fi
 exec docker run --rm $tty --user "$(id -u):$(id -g)" "$@" --add-host=host.docker.internal:host-gateway \
   -v "$PWD:$PWD" -w "$PWD" -v "$dir:/agent:ro" "$image" \

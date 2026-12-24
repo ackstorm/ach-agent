@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 KEY_ENV = "ACH_KEY"
+KEY_FILE_ENV = "ACH_KEY_FILE"  # set by the launcher, which keeps the file fresh
 URL_ENV = "ACH_URL"
 LOCAL_NAMESPACE = "local"
 TUI_CHANNEL = "tui"

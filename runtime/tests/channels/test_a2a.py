@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from a2a.types.a2a_pb2 import TASK_STATE_FAILED, TASK_STATE_REJECTED
 from fastapi import FastAPI
 
 from ach_runtime.channels.a2a import (
@@ -22,9 +23,12 @@ from ach_runtime.channels.event import Event
 from ach_runtime.channels.routing import route
 from ach_runtime.config.schema import ChannelConfig
 from ach_runtime.execution.wire import RunStatus
-from ach_runtime.harness.admission import Admission
+from ach_runtime.harness.admission import (
+    Admission, AdmissionClosedError, AdmissionQueueFullError, AdmissionRateLimitedError,
+)
 from ach_runtime.harness.refs import session_ref, workspace_ref
 from ach_runtime.harness.app import create_app
+from ach_runtime.harness.workspaces import WorkspaceAssemblyUnavailable
 
 SECRET = "test-a2a-secret"
 
@@ -179,7 +183,7 @@ def test_ingress_mounts_a2a_sdk_and_uses_live_readiness(monkeypatch) -> None:
             )
             assert response.status_code == 200, response.text
             failed = response.json()["result"]["task"]
-            assert failed["status"]["state"] == "TASK_STATE_FAILED"
+            assert failed["status"]["state"] == "TASK_STATE_REJECTED"
             assert failed["status"]["message"]["parts"][0]["text"] == "Control is not ready"
             assert control.admission.queued_total == 0
             app.state.ready = True
@@ -191,7 +195,7 @@ def test_ingress_mounts_a2a_sdk_and_uses_live_readiness(monkeypatch) -> None:
             )
             assert draining.status_code == 200, draining.text
             failed = draining.json()["result"]["task"]
-            assert failed["status"]["state"] == "TASK_STATE_FAILED"
+            assert failed["status"]["state"] == "TASK_STATE_REJECTED"
             assert failed["status"]["message"]["parts"][0]["text"] == "Control is not ready"
             assert control.admission.queued_total == 0
 
@@ -521,24 +525,24 @@ def test_bridge_rejects_not_ready_and_draining_without_admission(monkeypatch) ->
     bridge = A2AAgentExecutorBridge(control, config, ready=lambda: False)
     queue = _Queue()
     asyncio.run(bridge.execute(_Context("not-ready"), queue))
-    assert queue.events[-1].status.state == 4
+    assert queue.events[-1].status.state == TASK_STATE_REJECTED
     assert control.admission.queued_total == 0
     bridge = A2AAgentExecutorBridge(control, config)
     control._stopping = True
     queue = _Queue()
     asyncio.run(bridge.execute(_Context("draining"), queue))
-    assert queue.events[-1].status.state == 4
+    assert queue.events[-1].status.state == TASK_STATE_REJECTED
     assert control.admission.queued_total == 0
     asyncio.run(control.admission.close())
 
 
-def test_missing_task_identifier_fails_before_admission(monkeypatch) -> None:
+def test_missing_task_identifier_is_rejected_before_admission(monkeypatch) -> None:
     monkeypatch.setenv("A2A_TEST_SECRET", SECRET)
     config = _channel()
     control = _control(config, lambda *_: None)
     queue = _Queue()
     asyncio.run(A2AAgentExecutorBridge(control, config).execute(_Context(""), queue))
-    assert queue.events[-1].status.state == 4
+    assert queue.events[-1].status.state == TASK_STATE_REJECTED
     assert queue.events[-1].status.message.parts[0].text == "Missing task identifier"
     assert control.admission.queued_total == 0
     asyncio.run(control.admission.close())
@@ -565,7 +569,7 @@ def test_channel_secret_is_resolved_again_for_each_request(monkeypatch) -> None:
         old.call_context.state["headers"]["x-a2a-custom-api-key"] = "first-secret"
         rejected = _Queue()
         await bridge.execute(old, rejected)
-        assert rejected.events[-1].status.state == 4
+        assert rejected.events[-1].status.state == TASK_STATE_REJECTED
         current = _Context("auth-current")
         current.call_context.state["headers"]["x-a2a-custom-api-key"] = "rotated-secret"
         accepted = _Queue()
@@ -853,16 +857,58 @@ def test_headers_reach_routing_without_credentials(monkeypatch) -> None:
     asyncio.run(control.admission.close())
 
 
-def test_routing_error_fails_the_task_instead_of_raising(monkeypatch) -> None:
+def test_routing_error_rejects_the_task_instead_of_raising(monkeypatch) -> None:
     monkeypatch.setenv("A2A_TEST_SECRET", SECRET)
     config = _channel(routing={"sessionKey": "{{ event.headers.x-litellm-user-id }}"})
     control = _control(config, lambda *_: None)
     queue = _Queue()
     asyncio.run(A2AAgentExecutorBridge(control, config).execute(_Context("task-r"), queue))
-    assert queue.events[-1].status.state == 4  # failed
+    assert queue.events[-1].status.state == TASK_STATE_REJECTED
     assert "x-litellm-user-id" in queue.events[-1].status.message.parts[0].text
     assert control.admission.queued_total == 0
     asyncio.run(control.admission.close())
+
+
+@pytest.mark.parametrize("exc, state, text", [
+    (AdmissionQueueFullError("full"), TASK_STATE_REJECTED, "Queue full"),
+    (AdmissionRateLimitedError("limit"), TASK_STATE_REJECTED, "Rate limited"),
+    (AdmissionClosedError("admission is closed"), TASK_STATE_REJECTED, "admission is closed"),
+    (WorkspaceAssemblyUnavailable("no sandbox"), TASK_STATE_FAILED, "no sandbox"),
+    (TimeoutError("start timed out"), TASK_STATE_FAILED, "start timed out"),
+])
+def test_only_a_request_that_cannot_have_run_is_rejected(exc, state, text, monkeypatch) -> None:
+    monkeypatch.setenv("A2A_TEST_SECRET", SECRET)
+    config = _channel()
+    control = _control(config, lambda *_: None)
+
+    async def refuse(routed):
+        raise exc
+
+    control.admission.accept = refuse
+    queue = _Queue()
+    asyncio.run(A2AAgentExecutorBridge(control, config).execute(_Context("t"), queue))
+    status = queue.events[-1].status
+    assert (status.state, status.message.parts[0].text) == (state, text)
+
+
+def test_a_request_that_expires_in_the_queue_is_rejected(monkeypatch) -> None:
+    monkeypatch.setenv("A2A_TEST_SECRET", SECRET)
+
+    async def runner(event, ticket):
+        raise AssertionError("must not run")
+
+    async def scenario() -> _Queue:
+        config = _channel()
+        control = _control(config, runner)
+        control.admission._max_invocation_seconds = 0
+        queue = _Queue()
+        await A2AAgentExecutorBridge(control, config).execute(_Context("t"), queue)
+        await control.admission.close()
+        return queue
+
+    status = asyncio.run(scenario()).events[-1].status
+    assert status.state == TASK_STATE_REJECTED
+    assert "deadline" in status.message.parts[0].text
 
 
 async def _stop_run(*, outlive: bool, started: bool, stop: str, journal=None):
@@ -904,10 +950,10 @@ def test_shutdown_tells_the_caller_a_started_run_keeps_running(monkeypatch) -> N
     assert last.status.message.parts[0].text == RESTARTING_RUNNING
 
 
-def test_shutdown_fails_a_queued_run_so_the_caller_resends(monkeypatch) -> None:
+def test_shutdown_rejects_a_queued_run_so_the_caller_resends(monkeypatch) -> None:
     monkeypatch.setenv("A2A_TEST_SECRET", SECRET)
     queue = asyncio.run(_stop_run(outlive=True, started=False, stop="shutdown"))
-    assert queue.events[-1].status.state == 4
+    assert queue.events[-1].status.state == TASK_STATE_REJECTED
     assert queue.events[-1].status.message.parts[0].text == RESTARTING_QUEUED
 
 

@@ -42,7 +42,7 @@ from ach_runtime.config.canonical import compute_config_version
 from ach_runtime.config.schema import parse_config
 from ach_runtime.observability.runs import configure_logging
 from ach_runtime.manifest import (
-    _TUI_CHANNEL, KEY_ENV, LOCAL_NAMESPACE, TUI_CHANNEL, TUI_SESSION, TUI_TOKEN_ENV, TUI_WORKSPACE, URL_ENV,
+    _TUI_CHANNEL, KEY_ENV, KEY_FILE_ENV, LOCAL_NAMESPACE, TUI_CHANNEL, TUI_SESSION, TUI_TOKEN_ENV, TUI_WORKSPACE, URL_ENV,
     local_skill_dirs,
 )
 
@@ -320,7 +320,7 @@ async def run_local(
             return None
 
         command = await _wait(target, "the TUI session to start", task, deadline)
-        if (expires := token_expiry(os.environ.get(KEY_ENV, ""))) is not None:
+        if KEY_FILE_ENV not in os.environ and (expires := token_expiry(os.environ.get(KEY_ENV, ""))) is not None:
             minutes = int((expires - datetime.now(UTC)).total_seconds() // 60)
             say(f"warning: the ACH session token expires at {expires:%H:%M} UTC (in {minutes} min); "
                 "restart ach-agent run after that")

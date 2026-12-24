@@ -33,8 +33,8 @@ Each run starts a new session; files in the workspace stay.
   at a test item, or tell the user before running it.
 - The run's last line and its reply say what the agent did. Never check it where it was delivered (the
   message, the ticket): that takes minutes and reads data that is not the agent's.
-- A run signed in with `ach-cli login` lasts as long as that token, 60 minutes: after that, model and tool
-  calls fail. Restart `ach-agent run`; files in the workspace stay.
+- A run signed in with `ach-cli login` keeps its token fresh. When model and tool calls fail with 401, the login
+  itself ended: `ach-cli login` again; the run picks it up within a minute.
 - Locally the agent acts with the user's own identity and permissions. In the cluster it acts with the
   identity its `keyFrom` gives it, which may see less: anything it must read or edit has to be shared with
   that identity.

@@ -5,6 +5,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.7] - 2026-12-24
+
+### Changed
+
+- An agent with ach-memory needs ach-memory 0.13.25 or later: deploy it first. An older server may answer with the
+  memories of the user who owns the key.
+- The standing context reaches the agent's prompt: the project's purpose, pinned memories and index, never the key
+  owner's. Every prompt said "No standing context yet." before; expect a longer one.
+- An error ach-memory answers with reaches the model as it is. "Memory temporarily unavailable." is only for no answer.
+- An A2A request the agent did not run ends `rejected`, not `failed`: queue full, rate limited, expired in the queue,
+  a routing error or a control that is not ready. A client that treats only `failed` as an error has to accept
+  `rejected` too (#146).
+- `ach-agent run` signed in with `ach-cli login` keeps its token fresh, so a run lasts longer than 60 minutes (#135).
+
+### Fixed
+
+- `memory_retain` stores again: it takes `title` and `family`, and the harness generates `operation_id` (#154).
+
+### Removed
+
+- `memory_get_mental_model`, `memory_list_mental_models` and the `tags` of `memory_recall`: ach-memory has none of them.
+
 ## [0.9.6] - 2026-12-23
 
 ### Changed
